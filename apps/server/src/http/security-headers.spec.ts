@@ -19,6 +19,9 @@ describe('setFormTargets', () => {
     ['https://app.example.com/callback?x=1', "'self' https://app.example.com"],
     ['http://127.0.0.1:8123/cb', "'self' http://127.0.0.1:8123"],
     ['com.example.app:/callback', "'self' com.example.app:"],
+    // CSP has no syntax for an IPv6 host.
+    ['http://[::1]:8123/cb', "'self' http:"],
+    ['https://[2001:db8::1]/cb', "'self' https:"],
   ])('%s', (uri, expected) => {
     const { res, header } = response();
     setFormTargets(res, uri);

@@ -33,8 +33,10 @@ export function securityHeaders(req: IncomingMessage, res: ServerResponse): void
  * follows a post. `uri` must already be validated.
  */
 export function setFormTargets(res: Response, uri: string): void {
-  const { protocol, origin } = new URL(uri);
-  const source = protocol === 'http:' || protocol === 'https:' ? origin : protocol;
+  const { protocol, origin, hostname } = new URL(uri);
+  // CSP can name neither a private-use origin nor an IPv6 host: there, the whole scheme.
+  const nameable = /^https?:$/.test(protocol) && !hostname.startsWith('[');
+  const source = nameable ? origin : protocol;
   const csp = String(res.getHeader('Content-Security-Policy'));
   res.setHeader('Content-Security-Policy', csp.replace(FORM_ACTION, `${FORM_ACTION} ${source}`));
 }

@@ -2,7 +2,7 @@ import type { OAuthClient } from './client.js';
 import { OAuthError, type OAuthErrorCode } from './errors.js';
 import { isS256Challenge } from './pkce.js';
 import { matchesRedirectUri } from './redirect-uri.js';
-import { resolveScope } from './scope.js';
+import { allowedScopes, resolveScope } from './scope.js';
 
 export interface AuthorizationRequest {
   clientId: string;
@@ -23,6 +23,8 @@ export type AuthorizeOutcome =
   | { kind: 'redirect'; redirectUri: string; state?: string; error: OAuthError };
 
 const MAX_AGE = /^\d{1,10}$/;
+// Every request is stored, and anyone can make one.
+const MAX_VALUE_LENGTH = 4096;
 
 export function validateAuthorizeRequest(
   params: URLSearchParams,
@@ -50,6 +52,16 @@ export function validateAuthorizeRequest(
     if (!(error instanceof OAuthError)) throw error;
     return { kind: 'redirect', redirectUri, ...returnableState(params), error };
   }
+}
+
+/** Whether a stored request would still be accepted, with the app as it is now. */
+export function isStillValid(request: AuthorizationRequest, client: OAuthClient): boolean {
+  const allowed = allowedScopes(client);
+  return (
+    matchesRedirectUri(request.redirectUri, client) &&
+    request.audience === client.audience &&
+    request.scope.every(scope => allowed.has(scope))
+  );
 }
 
 /** Appended as text: parsing and re-serializing would change what the app registered. */
@@ -96,7 +108,12 @@ function page(code: OAuthErrorCode, description: string): AuthorizeOutcome {
 /** A repeated or unstorable state is not echoed. */
 function returnableState(params: URLSearchParams): { state?: string } {
   const [state, ...others] = values(params, 'state');
-  return state === undefined || others.length > 0 || state.includes('\0') ? {} : { state };
+  return state === undefined || others.length > 0 || !isStorable(state) ? {} : { state };
+}
+
+/** The request is stored as jsonb, which rejects NUL. */
+function isStorable(value: string): boolean {
+  return value.length <= MAX_VALUE_LENGTH && !value.includes('\0');
 }
 
 /** Throws the `OAuthError` to send back to the redirect URI. */
@@ -169,11 +186,10 @@ function readCodeChallenge(params: URLSearchParams): string {
   return challenge;
 }
 
-/** The request is stored as jsonb, which rejects NUL. */
 function storable(params: URLSearchParams, name: string): string | undefined {
   const value = single(params, name);
-  if (value?.includes('\0')) {
-    throw new OAuthError('invalid_request', 'A parameter contains a NUL character.');
+  if (value !== undefined && !isStorable(value)) {
+    throw new OAuthError('invalid_request', 'A parameter is too long or contains a NUL character.');
   }
   return value;
 }

@@ -12,6 +12,9 @@ const LOOPBACK_HTTP = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[
 const USERINFO = /^[^:/?]+:\/\/[^/?]*@/;
 // The loopback IP literals whose port a native app cannot choose in advance (RFC 8252 7.3).
 const PORT_OF_LOOPBACK_IP = /^(http:\/\/(?:127\.0\.0\.1|\[::1\]))(?::\d+)?(?=[/?]|$)/;
+// What the authorization response adds. An app reads the first one it finds, so a registered one
+// would hide the real one.
+const RESPONSE_PARAMETERS = ['code', 'state', 'iss', 'error', 'error_description', 'error_uri'];
 
 export function isRegistrableRedirectUri(uri: string, type: AppType): boolean {
   if (type === 'service' || uri.length > MAX_LENGTH) return false;
@@ -20,6 +23,7 @@ export function isRegistrableRedirectUri(uri: string, type: AppType): boolean {
   if (USERINFO.test(uri)) return false;
   const url = new URL(uri);
   if (url.hostname.includes('*')) return false;
+  if (RESPONSE_PARAMETERS.some(name => url.searchParams.has(name))) return false;
   if (url.protocol === 'https:') return HTTPS.test(uri);
   if (url.protocol === 'http:') return LOOPBACK_HTTP.test(uri);
   // A private-use scheme is a reversed domain name, which `javascript:` or `data:` are not.

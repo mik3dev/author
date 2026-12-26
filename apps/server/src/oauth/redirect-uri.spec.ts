@@ -63,6 +63,16 @@ describe('isRegistrableRedirectUri', () => {
     expect(isRegistrableRedirectUri(uri, type)).toBe(ok),
   );
 
+  it.each(['code', 'state', 'iss', 'error', 'error_description', 'error_uri', 'c%6Fde'])(
+    'refuses a query that already has %s: the app would read it before the real one',
+    name => {
+      expect(isRegistrableRedirectUri(`https://app.example/cb?a=1&${name}=x`, 'web')).toBe(false);
+      expect(isRegistrableRedirectUri(`https://app.example/cb?${name}`, 'web')).toBe(false);
+      expect(isRegistrableRedirectUri(`com.example.app:/cb?${name}=x`, 'public')).toBe(false);
+      expect(isRegistrableRedirectUri(`https://app.example/${name}?x=${name}`, 'web')).toBe(true);
+    },
+  );
+
   it('accepts 2000 characters and refuses 2001', () => {
     expect(isRegistrableRedirectUri(long(2000), 'web')).toBe(true);
     expect(isRegistrableRedirectUri(long(2001), 'web')).toBe(false);

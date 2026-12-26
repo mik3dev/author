@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { client } from '../../test/oauth-client.js';
 import {
   authorizationResponseUrl,
+  isStillValid,
   nextStep,
   validateAuthorizeRequest,
   type AuthorizationRequest,
@@ -117,17 +118,33 @@ describe('validateAuthorizeRequest', () => {
     [{ display: ['page', 'page'] }, 'invalid_request'],
     [{ nonce: 'a\u0000' }, 'invalid_request'],
     [{ login_hint: '\u0000' }, 'invalid_request'],
+    [{ nonce: 'a'.repeat(4097) }, 'invalid_request'],
+    [{ login_hint: 'a'.repeat(4097) }, 'invalid_request'],
   ])('redirects %o with %s and keeps state', (change, code) =>
     expect(run(change)).toEqual(redirected(code)),
   );
 
-  it.each([{ state: ['a', 'b'] }, { state: 'a\u0000' }])('redirects %o without state', change =>
+  it.each<Change>([
+    { state: ['a', 'b'] },
+    { state: 'a\u0000' },
+    { state: 'a'.repeat(4097) },
+    { state: 'a'.repeat(4097), response_type: null }, // whatever the error is
+  ])('redirects %o without state', change =>
     expect(run(change)).toStrictEqual({
       kind: 'redirect',
       redirectUri: REDIRECT,
       error: expect.objectContaining({ code: 'invalid_request' }),
     }),
   );
+
+  it('accepts 4096 characters of state, nonce and login_hint', () => {
+    const long = 'a'.repeat(4096);
+    expect(accepted({ state: long, nonce: long, login_hint: long })).toMatchObject({
+      state: long,
+      nonce: long,
+      loginHint: long,
+    });
+  });
 
   it('refuses a resource when the app has no audience', () =>
     expect(run({ resource: 'https://api.example' }, client({ redirectUris: [REDIRECT] }))).toEqual(
@@ -178,6 +195,33 @@ describe('validateAuthorizeRequest', () => {
     expect(accepted({ max_age: '300' }).maxAgeSec).toBe(300);
     expect(accepted({ prompt: 'consent other' })).not.toHaveProperty('prompt');
     expect(accepted({ prompt: 'none' }).prompt).toBe('none');
+  });
+});
+
+describe('isStillValid', () => {
+  const app = client({
+    type: 'public',
+    redirectUris: [REDIRECT, 'http://127.0.0.1/cb'],
+    audience: 'https://api.example',
+    extraScopes: ['notes:read', 'notes:write'],
+  });
+  const stored = accepted({ scope: 'openid notes:read' }, app);
+
+  it.each([
+    ['nothing changed', {}, true],
+    ['what it does not use changed', { extraScopes: ['notes:read'], refreshEnabled: false }, true],
+    ['the redirect URI is gone', { redirectUris: ['https://app.example/other'] }, false],
+    ['the audience changed', { audience: 'https://api.example/' }, false],
+    ['the audience is gone', { audience: null }, false],
+    ['one of its scopes is gone', { extraScopes: ['notes:write'] }, false],
+  ])('%s: %s', (_, change: Partial<OAuthClient>, valid) =>
+    expect(isStillValid(stored, { ...app, ...change })).toBe(valid),
+  );
+
+  it('keeps the free port of a loopback redirect URI', () => {
+    const request = accepted({ redirect_uri: 'http://127.0.0.1:51004/cb' }, app);
+    expect(isStillValid(request, app)).toBe(true);
+    expect(isStillValid(request, { ...app, redirectUris: [REDIRECT] })).toBe(false);
   });
 });
 
