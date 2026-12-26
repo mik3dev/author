@@ -1,4 +1,5 @@
 <h1{{#if boosted}} tabindex="-1" autofocus{{/if}}>{{title}}</h1>
+{{#if appName}}<p class="continue-to">to continue to <strong>{{appName}}</strong></p>{{/if}}
 {{#if notice}}<p class="notice" role="status">{{notice}}</p>{{/if}}
 {{#if failed}}<p class="error" id="login-error" role="alert">The email or the password is not correct.</p>{{/if}}
 <form method="post" action="/login">

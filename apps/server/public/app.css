@@ -60,6 +60,17 @@ a {
   color: var(--accent);
 }
 
+/* Reads as the end of the heading above it. */
+.continue-to {
+  margin: -0.25rem 0 1.25rem;
+  color: var(--muted);
+}
+
+.continue-to strong {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
 .field {
   margin-bottom: 1rem;
 }

@@ -450,3 +450,44 @@ describe('/login/password', () => {
     await browser.get('/login').expect(200, /<form/);
   });
 });
+
+describe('the app on the sign-in page', () => {
+  const NAMED = /to continue to <strong>([^<]*)<\/strong>/;
+
+  async function pendingFor(name: string): Promise<{ id: string; clientId: string }> {
+    const app = await addApp(server, { name });
+    const { headers } = await open().get(authorizeUrl(app)).expect(303);
+    const id = String(headers.location).replace('/login?request=', '');
+    return { id, clientId: app.clientId };
+  }
+
+  it('is named under the heading, also after a wrong password', async () => {
+    const { id } = await pendingFor('Payroll');
+    const page = await open().get(`/login?request=${id}`).expect(200);
+    expect(NAMED.exec(page.text)?.[1]).toBe('Payroll');
+    expect(page.text.indexOf('</h1>')).toBeLessThan(page.text.indexOf('to continue to'));
+    const account = await addAccount(server);
+    const refused = await login(open(), { ...account, password: 'not it' }, { request: id });
+    expect(refused.status).toBe(401);
+    expect(NAMED.exec(refused.text)?.[1]).toBe('Payroll');
+  });
+
+  it('is not named without a pending request, whatever the address says', async () => {
+    for (const path of ['/login', '/login?appName=Payroll&app=Payroll']) {
+      const { text } = await open().get(path).expect(200);
+      expect(text).not.toContain('to continue to');
+      expect(text).not.toContain('Payroll');
+    }
+    const account = await addAccount(server);
+    const refused = await login(open(), { ...account, password: 'not it' });
+    expect(refused.text).not.toContain('to continue to');
+  });
+
+  it('is escaped, and is the stored name and not one from the address', async () => {
+    const { id } = await pendingFor('<b>"Evil" & co</b>');
+    const { text } = await open().get(`/login?request=${id}&appName=Other`).expect(200);
+    expect(text).not.toContain('<b>');
+    expect(text).not.toContain('Other');
+    expect(NAMED.exec(text)?.[1]).toBe('&lt;b&gt;&quot;Evil&quot; &amp; co&lt;/b&gt;');
+  });
+});

@@ -165,7 +165,8 @@ export class LoginController {
     pending: Pending | undefined,
     fields: { email?: string; failed?: boolean; error?: string; notice?: string },
   ): void {
-    res.render(view, { title: TITLES[view], request: pending?.id, ...fields });
+    const appName = pending?.app.name;
+    res.render(view, { title: TITLES[view], request: pending?.id, appName, ...fields });
   }
 
   /** Checks the credentials and starts the session. Undefined, and logged, when either fails. */
