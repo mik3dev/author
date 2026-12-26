@@ -7,6 +7,7 @@ export interface ClientAuth {
 }
 
 const BASIC = /^basic +([A-Za-z0-9+/]+={0,2})$/i;
+const CONTROL_CHARACTER = /\p{Cc}/u;
 
 /** Reads who the client says it is; checking the secret is the caller's job. */
 export function parseClientAuth(
@@ -35,7 +36,15 @@ function singleParam(body: URLSearchParams, name: string): string | undefined {
   if (values.length > 1) {
     throw new OAuthError('invalid_request', 'A client authentication parameter is repeated.');
   }
-  return values[0] || undefined;
+  return values[0] ? printable(values[0]) : undefined;
+}
+
+// Postgres rejects NUL in text, so it must not reach the client lookup.
+function printable(value: string): string {
+  if (CONTROL_CHARACTER.test(value)) {
+    throw new OAuthError('invalid_client', 'The client credentials contain control characters.');
+  }
+  return value;
 }
 
 function parseBasic(authorization: string): { clientId: string; secret: string } {
@@ -46,8 +55,8 @@ function parseBasic(authorization: string): { clientId: string; secret: string }
   const colon = decoded.indexOf(':');
   if (colon < 1) throw malformed();
   return {
-    clientId: formDecode(decoded.slice(0, colon)),
-    secret: formDecode(decoded.slice(colon + 1)),
+    clientId: printable(formDecode(decoded.slice(0, colon))),
+    secret: printable(formDecode(decoded.slice(colon + 1))),
   };
 }
 

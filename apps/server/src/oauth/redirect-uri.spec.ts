@@ -47,6 +47,18 @@ describe('isRegistrableRedirectUri', () => {
     ['http://localhost.evil.example/cb', 'web', false],
     ['https://app.example:99999/cb', 'web', false],
     ['https://app.example/cb', 'service', false],
+    ['https://[2001:db8::1]:8443/cb', 'web', true],
+    ['https://a;sandbox/cb', 'web', false],
+    ['https://a"b.example/cb', 'web', false],
+    ["https://a'b.example/cb", 'web', false],
+    ['https://app%2Eexample/cb', 'web', false],
+    ['https://app.example:/cb', 'web', false],
+    ['https://app.example;/cb', 'web', false],
+    ['com.example.app://@host/cb', 'public', false],
+    ['com.example.app:/a@b', 'public', true],
+    ['com.example.app://host/cb?u=a@b', 'public', true],
+    ['HTTP://127.0.0.1/cb', 'public', false],
+    ['Http://localhost/cb', 'web', false],
   ] as const)('registrable %j for %s: %s', (uri, type, ok) =>
     expect(isRegistrableRedirectUri(uri, type)).toBe(ok),
   );

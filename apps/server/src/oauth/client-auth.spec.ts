@@ -79,4 +79,16 @@ describe('parseClientAuth', () => {
     expect(() => parseClientAuth(undefined, body())).toThrow(invalidClient);
     expect(() => parseClientAuth(undefined, body({ client_secret: 's' }))).toThrow(invalidClient);
   });
+
+  // Postgres rejects NUL in text, which would surface as a 500
+  it.each([
+    ['NUL in the body client_id', undefined, { client_id: 'a\u0000' }],
+    ['a newline in the body secret', undefined, { client_id: 'a', client_secret: 's\n' }],
+    ['DEL in the body client_id', undefined, { client_id: 'a\u007f' }],
+    ['NUL in the Basic client_id', basic('a%00:s'), {}],
+    ['a raw NUL in the Basic secret', basic('a:s\u0000'), {}],
+    ['NUL in a body client_id beside Basic', basic('a:s'), { client_id: 'a\u0000' }],
+  ])('refuses %s', (_, header, params) =>
+    expect(() => parseClientAuth(header, body(params))).toThrow(invalidClient),
+  );
 });
