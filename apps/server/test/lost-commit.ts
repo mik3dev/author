@@ -10,11 +10,13 @@ const textOf = (query: unknown): unknown =>
 /** `lose` stands for that query of the next connection of the pool. */
 function onNext(pool: Pool, text: string, lose: Lose): void {
   const connect = pool.connect.bind(pool) as () => Promise<PoolClient>;
+  // As a word: `BEGIN ISOLATION LEVEL READ COMMITTED` is no COMMIT.
+  const word = new RegExp(`\\b${text}\\b`);
   vi.spyOn(pool, 'connect').mockImplementationOnce((async () => {
     const client = await connect();
     const query = client.query.bind(client) as Query;
     client.query = ((...args: unknown[]) =>
-      String(textOf(args[0])).includes(text) ? lose(client, query, args) : query(...args)) as never;
+      word.test(String(textOf(args[0]))) ? lose(client, query, args) : query(...args)) as never;
     return client;
   }) as never);
 }

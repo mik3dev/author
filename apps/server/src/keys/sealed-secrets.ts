@@ -51,7 +51,9 @@ export async function withKeyLock<T>(
   const queries = limited(client, queryMs);
   let committed = false;
   try {
-    await queries.query('BEGIN');
+    // Whatever the database defaults to: a snapshot older than the lock would miss what the one
+    // before committed.
+    await queries.query('BEGIN ISOLATION LEVEL READ COMMITTED');
     // Local to the transaction: the pool's connections keep their settings.
     await queries.query(
       `SELECT set_config('lock_timeout', $1, true),

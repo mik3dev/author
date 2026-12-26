@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { createEnvelope, generateKek } from '@mik3dev/auth-envelope';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { untilBlockedBy } from '../../test/locks.js';
 import { silenceNextReply } from '../../test/lost-commit.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { createPool } from '../db/pool.js';
@@ -135,4 +136,30 @@ describe('withKeyLock', () => {
       await expect(run).rejects.toThrow('Query read timeout');
     },
   );
+
+  it('reads what was committed while it waited, whatever the database defaults to', async () => {
+    const url = await db.freshUrl();
+    const pool = await db.freshPool(url);
+    const strict = new URL(url);
+    const options = strict.searchParams.get('options');
+    strict.searchParams.set(
+      'options',
+      `${options} -c default_transaction_isolation=repeatable\\ read`,
+    );
+    const waiter = await db.freshPool(strict.href);
+    expect((await waiter.query('SHOW default_transaction_isolation')).rows).toEqual([
+      { default_transaction_isolation: 'repeatable read' },
+    ]);
+
+    const held = Promise.withResolvers<void>();
+    const holder = withKeyLock(pool, async client => {
+      held.resolve();
+      await untilBlockedBy(pool, client as PoolClient);
+      await client.query(`INSERT INTO sealed_secrets (name, sealed) VALUES ('late', 'x')`);
+    });
+    await held.promise;
+    const read = withKeyLock(waiter, client => client.query('SELECT name FROM sealed_secrets'));
+    await holder;
+    expect((await read).rows).toEqual([{ name: 'late' }]);
+  });
 });
