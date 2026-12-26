@@ -20,6 +20,5 @@ Found by reading the library's source and the published `1.0.0-alpha.3` types. *
 | G12 | `refreshSession` does not tell the app that a token was reused | Library issue [#37](https://github.com/mik3dev/nestjs-authentication-module/issues/37); `onAuthEvent` is already designed there | `nestjs-auth` | `author`'s own store logs it when `consume` returns `reused` | | |
 | G13 | No OAuth/OIDC server protocol | Not in the library's scope today | New package, strong candidate | `src/oauth/` (spec §8.1) | | |
 | G14 | `importKey` accepts key material only as strings, so an opened private key cannot be zeroed after import | `src/keys/db-key-store.ts` (`importRow`) | `auth-crypto` | None: only the opened bytes are zeroed | | |
-| G15 | The example's body-parser error filter misses `parameters.too.many`: a urlencoded body with more than 1000 fields gets a non-constant body | `PARSER_ERROR_TYPES` in `examples/auth-server/src/http-errors.ts` | The library's examples | | | |
 
 Gaps that stay in the app have no pinning test, because there is no library behaviour to wait for.
