@@ -1,9 +1,9 @@
-import { setTimeout } from 'node:timers/promises';
 import { Logger } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ParamChanges } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
 import { exchange, newCode, newScene, partsOf, type Scene } from '../../test/token-client.js';
 import { AppsService } from '../apps/apps.service.js';
 import { SsoService } from '../sso/sso.service.js';
@@ -228,8 +228,10 @@ describe('a change that lands while the code is being exchanged', () => {
   });
 
   describe('and holds the session', () => {
-    /** Runs `during` while an exchange waits for a logout that has not ended yet. */
-    async function whileWaiting(during: (logout: PoolClient) => Promise<unknown>) {
+    /** Runs `during` while an exchange, in `waiting`, waits for a logout that has not ended yet. */
+    async function whileWaiting(
+      during: (logout: PoolClient, waiting: number[]) => Promise<unknown>,
+    ) {
       const scene = await newExchange();
       const code = await newCode(server, scene);
       const issue = vi.spyOn(server.app.get(TokenIssuer), 'issueForUser');
@@ -238,8 +240,7 @@ describe('a change that lands while the code is being exchanged', () => {
         await logout.query('BEGIN');
         await logout.query('DELETE FROM sso_sessions WHERE sid = $1', [scene.grant.sid]);
         const answer = exchange(server, scene, code).then(res => res);
-        expect(await Promise.race([answer, setTimeout(300, 'waiting')])).toBe('waiting');
-        await during(logout);
+        await during(logout, await untilBlockedBy(server.pool, logout));
         const issued = issue.mock.results[0]!.value as Promise<IssuedTokens>;
         return { scene, code, issued, answer: await answer };
       } finally {
@@ -257,11 +258,8 @@ describe('a change that lands while the code is being exchanged', () => {
     it('answers a plain 500 when the connection is lost meanwhile', async () => {
       vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
       watchReplays();
-      const { scene, code, answer } = await whileWaiting(logout =>
-        logout.query(
-          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-            WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
-        ),
+      const { scene, code, answer } = await whileWaiting((logout, waiting) =>
+        logout.query('SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid', [waiting]),
       );
       expect(answer.status).toBe(500);
       expect(answer.body).toEqual({ message: 'invalid request' });
@@ -290,6 +288,20 @@ describe('a change that lands while the code is being exchanged', () => {
       return result;
     });
     await exchange(server, scene, code).expect(200);
+    expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 0 });
+  });
+
+  // The login puts a new row with the same `sid` in place of the one that the exchange waits for.
+  it('gives tokens when the same user is just signing in again', async () => {
+    const scene = await newExchange();
+    const code = await newCode(server, scene);
+    const login = await loginUntilWaitedFor(server.app.get(SsoService), server.pool, {
+      userId: scene.grant.userId,
+      previous: scene.cookieValue,
+    });
+    const [answer, { session }] = await Promise.all([exchange(server, scene, code), login.done]);
+    expect(session.sid).toBe(scene.grant.sid);
+    expect(answer.status).toBe(200);
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 0 });
   });
 

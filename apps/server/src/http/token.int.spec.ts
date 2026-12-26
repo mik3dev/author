@@ -20,6 +20,7 @@ import { AppsService } from '../apps/apps.service.js';
 import { providerMetadata } from '../oauth/metadata.js';
 import { newOpaque } from '../opaque.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
+import { UsersRepository } from '../users/users.repository.js';
 
 const API = 'https://api.example';
 const DISCOVERY = ['/.well-known/openid-configuration', '/.well-known/oauth-authorization-server'];
@@ -257,6 +258,20 @@ describe('/token with a request that is not good', () => {
     expect(inBody.headers['cache-control']).toBe('no-store');
     const ok = await postToken(server, params, basic(clientId, scene.secret!)).expect(200);
     expect(ok.headers['cache-control']).toBe('no-store');
+  });
+
+  it('refuses a user disabled after login', async () => {
+    const scene = await newScene(server);
+    const code = await newCode(server, scene);
+    await server.app.get(UsersRepository).setDisabled(scene.grant.userId, true);
+    const { body } = await exchange(server, scene, code).expect(400);
+    expect(body).toEqual({ error: 'invalid_grant', error_description: expect.any(String) });
+    const { rows } = await server.pool.query(
+      `SELECT FROM refresh_tokens t LEFT JOIN revoked_families r USING (family_id)
+        WHERE t.subject = $1 AND r.family_id IS NULL`,
+      [scene.grant.userId],
+    );
+    expect(rows).toEqual([]);
   });
 
   it('refuses a disabled app like an unknown one', async () => {

@@ -3,6 +3,7 @@ import { setTimeout } from 'node:timers/promises';
 import type { Pool } from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { appInput, CALLBACK, CHALLENGE } from '../../test/apps.js';
+import { loginUntilWaitedFor } from '../../test/locks.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import type { AppInput } from '../apps/app-input.js';
@@ -47,6 +48,7 @@ interface Scene {
   app: AppRecord;
   input: AppInput;
   session: SsoSession;
+  cookieValue: string;
   request: AuthorizationRequest;
   id: string;
 }
@@ -63,7 +65,7 @@ async function scene(changes: Partial<AuthorizationRequest> = {}): Promise<Scene
     mustChangePassword: false,
   });
   if (user === 'duplicate') return expect.unreachable();
-  const { session } = await sso.start(user.id, { passwordHash: 'hash' });
+  const { session, cookieValue } = await sso.start(user.id, { passwordHash: 'hash' });
   const request: AuthorizationRequest = {
     clientId: app.clientId,
     redirectUri: CALLBACK,
@@ -74,7 +76,7 @@ async function scene(changes: Partial<AuthorizationRequest> = {}): Promise<Scene
     audience: 'https://api.example',
     ...changes,
   };
-  return { app, input, session, request, id: await flow.save(request) };
+  return { app, input, session, cookieValue, request, id: await flow.save(request) };
 }
 
 const codesOf = async ({ app }: Scene) =>
@@ -280,6 +282,21 @@ describe('a completion that races a change', () => {
     }
     expect(await codesOf(current)).toEqual([]);
     expect(await isStored(current)).toBe(true);
+  });
+
+  // As when the login had ended just before: the session goes on, with a new cookie.
+  it('waits for a login of the same user in progress, and gives a code', async () => {
+    const current = await scene();
+    const login = await loginUntilWaitedFor(sso, pool, {
+      userId: current.session.userId,
+      previous: current.cookieValue,
+    });
+    const completed = flow.complete(current.id, current.session);
+    const [url] = await Promise.all([completed, login.done]);
+    expect(url).toContain('code=');
+    expect(await codesOf(current)).toMatchObject([
+      { sid: current.session.sid, auth_time_ms: current.session.authTimeMs },
+    ]);
   });
 
   it.each(RACES)('leaves no code behind after %s', async (_, change) => {

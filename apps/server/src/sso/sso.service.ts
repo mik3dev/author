@@ -127,13 +127,18 @@ export class SsoService {
       userId,
     ]);
     if (user.rowCount === 0) return false;
-    const session = await client.query(
-      `SELECT FROM sso_sessions
-        WHERE sid = $1 AND user_id = $2 AND NOT restricted AND expires_at > $3
-          FOR SHARE`,
-      [sid, userId, Date.now()],
-    );
-    return session.rowCount === 1;
+    const holdSession = async (): Promise<boolean> => {
+      const { rowCount } = await client.query(
+        `SELECT FROM sso_sessions
+          WHERE sid = $1 AND user_id = $2 AND NOT restricted AND expires_at > $3
+            FOR SHARE`,
+        [sid, userId, Date.now()],
+      );
+      return rowCount === 1;
+    };
+    // Twice: a new login of the same user replaces the row and keeps the `sid`. Whoever waited for
+    // the old row finds it gone, and only a new statement sees the new one.
+    return (await holdSession()) || holdSession();
   }
 
   /** With every refresh token issued under it, in all apps. */
