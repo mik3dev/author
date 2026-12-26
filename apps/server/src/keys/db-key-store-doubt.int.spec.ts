@@ -148,6 +148,30 @@ describe('the published keys while a rotation is in doubt', () => {
     expect(await published(store.access)).toEqual(inDatabase);
   });
 
+  it('are served well before a client gives up, while the reading still waits', async () => {
+    const { store, pool, url, open } = await opened();
+    captureEvents('keys.rotated');
+    const loaded = await published(store.access);
+    loseReplyAndReading(pool);
+    await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
+    const inDatabase = await published((await open()).access);
+
+    const held = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    const holder = withKeyLock(await db.freshPool(url), async () => {
+      held.resolve();
+      await done.promise;
+    });
+    await held.promise;
+    const started = Date.now();
+    expect(await published(store.access)).toEqual(loaded);
+    expect(Date.now() - started).toBeLessThan(3_000);
+
+    done.resolve();
+    await holder;
+    expect(await published(store.access)).toEqual(inDatabase);
+  }, 20_000);
+
   it.each(['access', 'id'] as const)(
     'are the loaded ones while the database cannot be read (%s store)',
     async line => {

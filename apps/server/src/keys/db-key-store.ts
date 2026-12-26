@@ -1,4 +1,5 @@
 import { generateKeyPair } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import {
   importKey,
@@ -70,6 +71,8 @@ const ALGORITHMS = { access: 'Ed25519', id: 'RS256' } as const satisfies Record<
 const RSA_BITS = 3072;
 // Who reads the keys again keeps signatures waiting: it gives up sooner than a rotation does.
 const RELOAD_LIMITS = { lockMs: 5000 };
+// Clients give up on the JWKS after 5 s (jose, the library's `RemoteJwks`): it waits less than that.
+const PUBLISH_WAIT_MS = 1000;
 // Longer than clients cache the JWKS, so they know a key before it signs.
 const MIN_ROTATION_INTERVAL_MS = 15 * 60_000;
 
@@ -376,10 +379,16 @@ export class DbKeyStore {
 
   /**
    * The keys to publish and to verify with. Read again while a rotation is in doubt, so that a new
-   * `next` is known before it signs; the loaded ones while that fails, and `read` logs it.
+   * `next` is known before it signs; the loaded ones while that fails, and `read` logs it, or takes
+   * long: the reading then goes on for later calls.
    */
   private async published(): Promise<readonly LoadedKey[]> {
-    await this.reload().catch(() => undefined);
+    const waited = new AbortController();
+    const reading = this.reload().catch(() => undefined);
+    // Aborted to clear the timer, which rejects it: nothing to report.
+    const limit = setTimeout(PUBLISH_WAIT_MS, undefined, { signal: waited.signal });
+    await Promise.race([reading, limit.catch(() => undefined)]);
+    waited.abort();
     return this.current();
   }
 
