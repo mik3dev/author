@@ -77,17 +77,21 @@ export function authorizationResponseUrl(
   return `${redirectUri}${separator}${new URLSearchParams(defined).toString()}`;
 }
 
+/**
+ * A login made after the request was created was made for it, so it satisfies `prompt=login` and any
+ * `max_age`, however long ago it is by now: asking again would never end with a small one.
+ */
 export function nextStep(
   request: AuthorizationRequest,
   createdAtMs: number,
   session: { authTimeMs: number } | undefined,
   nowMs: number,
 ): 'issue' | 'login' | 'login_required' {
+  const { prompt, maxAgeSec = Infinity } = request;
   const usable =
     session !== undefined &&
-    // `prompt=login` is satisfied only by a login made for this request.
-    !(request.prompt === 'login' && session.authTimeMs < createdAtMs) &&
-    !(request.maxAgeSec !== undefined && nowMs - session.authTimeMs > request.maxAgeSec * 1000);
+    (session.authTimeMs >= createdAtMs ||
+      (prompt !== 'login' && nowMs - session.authTimeMs <= maxAgeSec * 1000));
   if (usable) return 'issue';
   return request.prompt === 'none' ? 'login_required' : 'login';
 }

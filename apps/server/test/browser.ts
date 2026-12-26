@@ -55,3 +55,11 @@ export const changePassword = (
     .post('/login/password')
     .type('form')
     .send({ password, ...hidden });
+
+/** Where the page after a login for an app goes on: its refresh and its link say the same. */
+export function continuation({ text }: { text: string }): string {
+  const refresh = /<meta http-equiv="refresh" content="0;url=([^"]*)">/.exec(text)?.[1];
+  const link = /<a href="([^"]*)">Continue<\/a>/.exec(text)?.[1];
+  if (refresh === undefined || refresh !== link) throw new Error('not a page that continues');
+  return refresh.replaceAll('&#x3D;', '=');
+}

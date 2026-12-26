@@ -256,20 +256,26 @@ describe('authorizationResponseUrl', () => {
 describe('nextStep', () => {
   const request = accepted();
 
-  // createdAt = 1000, now = 1000
+  // Created at 1000.
   it.each([
-    [{}, undefined, 'login'],
-    [{}, 500, 'issue'],
-    [{ prompt: 'none' }, undefined, 'login_required'],
-    [{ prompt: 'none' }, 500, 'issue'],
-    [{ prompt: 'login' }, 999, 'login'],
-    [{ prompt: 'login' }, 1000, 'issue'], // logged in after the request was made
-    [{ maxAgeSec: 1 }, -500, 'login'],
-    [{ maxAgeSec: 10 }, 500, 'issue'],
-    [{ maxAgeSec: 1 }, 0, 'issue'], // exactly max_age old is not older than it
-    [{ prompt: 'none', maxAgeSec: 1 }, -500, 'login_required'],
-  ] as const)('%o with login at %s: %s', (change, authTimeMs, step) => {
+    [{}, undefined, 1000, 'login'],
+    [{}, 500, 1000, 'issue'],
+    [{ prompt: 'none' }, undefined, 1000, 'login_required'],
+    [{ prompt: 'none' }, 500, 1000, 'issue'],
+    [{ prompt: 'login' }, 999, 1000, 'login'],
+    [{ prompt: 'login' }, 1000, 1000, 'issue'], // logged in after the request was made
+    [{ maxAgeSec: 1 }, -500, 1000, 'login'],
+    [{ maxAgeSec: 10 }, 500, 1000, 'issue'],
+    [{ maxAgeSec: 1 }, 0, 1000, 'issue'], // exactly max_age old is not older than it
+    [{ prompt: 'none', maxAgeSec: 1 }, -500, 1000, 'login_required'],
+    // A login 5 seconds old, for a max_age of 1: what counts is that it came after the request.
+    [{ maxAgeSec: 1 }, 1000, 6000, 'issue'],
+    [{ maxAgeSec: 1 }, 999, 6000, 'login'],
+    [{ prompt: 'login', maxAgeSec: 1 }, 1000, 6000, 'issue'],
+    [{ prompt: 'login', maxAgeSec: 10 }, 999, 1000, 'login'], // recent enough, but not asked again
+    [{ prompt: 'none', maxAgeSec: 0 }, 999, 1000, 'login_required'],
+  ] as const)('%o with login at %s, now %s: %s', (change, authTimeMs, nowMs, step) => {
     const session = authTimeMs === undefined ? undefined : { authTimeMs };
-    expect(nextStep({ ...request, ...change }, 1000, session, 1000)).toBe(step);
+    expect(nextStep({ ...request, ...change }, 1000, session, nowMs)).toBe(step);
   });
 });

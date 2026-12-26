@@ -6,6 +6,7 @@ import {
   addAccount,
   type Browser,
   changePassword,
+  continuation,
   login as postLogin,
   openBrowser,
 } from '../../test/browser.js';
@@ -43,6 +44,11 @@ const requestOf = (location: string): string => LOGIN.exec(location)![1]!;
 /** Sends the login form of the page at `location`. */
 const login = (browser: Browser, account: Account, location: string) =>
   postLogin(browser, account, { request: requestOf(location) });
+/** From the page after a login to wherever that takes the browser. */
+const follow = (browser: Browser, page: Page) => browser.get(continuation(page));
+/** Sends the login form, and lets the browser go on to the app. */
+const loginAndFollow = async (browser: Browser, account: Account, location: string) =>
+  follow(browser, await login(browser, account, location).expect(200));
 const formAction = (res: Page) =>
   /form-action ([^;]*)/.exec(String(res.headers['content-security-policy']))?.[1];
 
@@ -85,7 +91,10 @@ describe('/authorize', () => {
     const location = await begin(browser);
     const page = await browser.get(location).expect(200);
     expect(page.text).toContain(`name="request" value="${requestOf(location)}"`);
-    const res = await login(browser, ada, location);
+    const signedIn = await login(browser, ada, location).expect(200);
+    expect(signedIn.headers).not.toHaveProperty('location');
+    expect(continuation(signedIn)).toBe(location);
+    const res = await browser.get(location).expect(303);
     const back = new URL(locationOf(res));
     expect(back.origin + back.pathname).toBe('https://app.example/cb');
     expect([...back.searchParams.keys()].sort()).toEqual(['code', 'iss', 'state']);
@@ -109,7 +118,7 @@ describe('/authorize', () => {
     const browser = await signedIn();
     const location = await begin(browser, app, { prompt: 'login' });
     expect((await browser.get(location).expect(200)).text).toContain('<form');
-    expect(received(await login(browser, ada, location))).toMatchObject({ code });
+    expect(received(await loginAndFollow(browser, ada, location))).toMatchObject({ code });
     // Signed in for that request only: the next one asks again.
     await browser.get(await begin(browser, app, { prompt: 'login' })).expect(200, /<form/);
   });
@@ -122,17 +131,9 @@ describe('/authorize', () => {
     expect(received(await browser.get(await begin(browser, app, { max_age: '60' })))).toMatchObject(
       { code },
     );
-    // By the time the code is made, this login is older than max_age as well.
-    const start = SsoService.prototype.start;
-    vi.spyOn(server.app.get(SsoService), 'start').mockImplementationOnce(async function (
-      this: SsoService,
-      ...args
-    ) {
-      const started = await start.apply(this, args);
-      vi.setSystemTime(Date.now() + 5000);
-      return started;
-    });
-    expect(received(await login(browser, ada, location))).toMatchObject({ code });
+    const page = await login(browser, ada, location).expect(200);
+    vi.setSystemTime(Date.now() + 5000); // older than max_age, but made for this request
+    expect(received(await follow(browser, page))).toMatchObject({ code });
   });
 
   it('returns login_required for prompt=none without a session', async () => {
@@ -255,6 +256,17 @@ describe('/authorize', () => {
     expect(await requestCount()).toBe(before);
     await open().get(authorizeUrl(app)).expect(303); // another address
   });
+
+  it('counts the addresses of one IPv6 /64 as one', async () => {
+    const from = (address: string) =>
+      open().get(authorizeUrl(app)).set('x-forwarded-for', address).redirects(0);
+    for (let i = 0; i < 30; i++) {
+      await from('2001:db8:1:2::1').expect(303);
+      await from(`2001:db8:1:2:${i.toString(16)}:ffff:0:9`).expect(303);
+    }
+    await from('2001:db8:1:2:abcd::').expect(429);
+    await from('2001:db8:1:3::1').expect(303);
+  });
 });
 
 describe('a login for an app', () => {
@@ -277,19 +289,21 @@ describe('a login for an app', () => {
     }
   });
 
-  it('issues nothing when the app changes after the password was checked', async () => {
+  it('issues nothing when the app changes while the code is being made', async () => {
     const edited = await addApp(server);
     const browser = open();
     const location = await begin(browser, edited);
-    const start = SsoService.prototype.start;
-    vi.spyOn(server.app.get(SsoService), 'start').mockImplementationOnce(async function (
+    const page = await login(browser, ada, location).expect(200);
+    const find = SsoService.prototype.find;
+    // After the request was read and found valid.
+    vi.spyOn(server.app.get(SsoService), 'find').mockImplementationOnce(async function (
       this: SsoService,
       ...args
     ) {
       await server.app.get(AppsService).setDisabled(edited.clientId, true);
-      return start.apply(this, args);
+      return find.apply(this, args);
     });
-    await login(browser, ada, location).expect(400, START_AGAIN);
+    await follow(browser, page).expect(400, START_AGAIN);
     expect(await codesOf(edited)).toEqual([]);
     await browser.get('/login').expect(200, /You are signed in/);
   });
@@ -298,9 +312,24 @@ describe('a login for an app', () => {
     const own = await addApp(server);
     const browser = open();
     const location = await begin(browser, own);
-    expect(received(await login(browser, ada, location))).toMatchObject({ code });
+    expect(received(await loginAndFollow(browser, ada, location))).toMatchObject({ code });
     await login(browser, ada, location).expect(400, START_AGAIN);
     await browser.get(location).expect(400, START_AGAIN);
+    expect(await codesOf(own)).toHaveLength(1);
+  });
+
+  it('ends at the app, with one code, when the form is sent twice', async () => {
+    const own = await addApp(server);
+    const browser = open();
+    const location = await begin(browser, own);
+    // A double click: both posts start without a session.
+    const pages = await Promise.all([1, 2].map(() => login(browser, ada, location)));
+    expect(pages.map(page => page.status)).toEqual([200, 200]);
+    // Slower, but the request still waits.
+    pages.push(await login(browser, ada, location).expect(200));
+    for (const page of pages) expect(continuation(page)).toBe(location);
+    expect(await codesOf(own)).toEqual([]);
+    expect(received(await browser.get(location))).toMatchObject({ code });
     expect(await codesOf(own)).toHaveLength(1);
   });
 
@@ -329,7 +358,8 @@ describe('a login for an app', () => {
     await login(browser, eve, location).expect(303).expect('location', next);
     await browser.get(next).expect(200);
     await changePassword(browser, 'short', { request }).expect(400);
-    expect(received(await changePassword(browser, NEW_PASSWORD, { request }))).toEqual({
+    const changed = await changePassword(browser, NEW_PASSWORD, { request }).expect(200);
+    expect(received(await follow(browser, changed))).toEqual({
       code,
       state: 'xyz',
       iss: server.url,
@@ -348,36 +378,31 @@ describe('a login for an app', () => {
     });
     await browser.get(location).expect(303).expect('location', location);
     await browser.get(location).expect(200, /<form/);
-    expect(received(await login(browser, ada, location))).toMatchObject({ code });
+    expect(received(await loginAndFollow(browser, ada, location))).toMatchObject({ code });
   });
 });
 
 describe('form-action', () => {
-  it('allows the app origin in form-action on the login page only', async () => {
-    const native = await addApp(server, { type: 'public', redirectUris: ['http://[::1]/cb'] });
+  // Chromium and WebKit apply it to every redirect that follows a post, also those of the app.
+  it("is 'self' on every page of a login for an app", async () => {
     const eve = await addAccount(server, { mustChangePassword: true });
     const browser = open();
-    const allowed = "'self' https://app.example";
-    const start = await browser.get(authorizeUrl(app));
-    expect(formAction(start)).toBe("'self'");
-    const location = locationOf(start);
+    const location = await begin(browser);
     const request = requestOf(location);
-
-    expect(formAction(await browser.get(location))).toBe(allowed);
-    expect(formAction(await login(browser, { ...eve, password: 'x' }, location))).toBe(allowed);
-    await login(browser, eve, location).expect(303);
-    expect(formAction(await browser.get(`/login/password?request=${request}`))).toBe(allowed);
-    expect(formAction(await changePassword(browser, 'short', { request }))).toBe(allowed);
-
-    expect(formAction(await browser.get('/login/password'))).toBe("'self'");
-    expect(formAction(await changePassword(browser, 'short'))).toBe("'self'");
-    expect(formAction(await open().get('/login'))).toBe("'self'");
-    expect(formAction(await postLogin(open(), { ...ada, password: 'x' }))).toBe("'self'");
-    expect(formAction(await open().get(`/login?request=${newOpaque()}`))).toBe("'self'");
-    expect(formAction(await open().get('/authorize'))).toBe("'self'");
-
-    const loopback = await begin(browser, native, { redirect_uri: 'http://[::1]:51004/cb' });
-    expect(formAction(await open().get(loopback))).toBe("'self' http:");
+    const pages = [
+      await browser.get(location).expect(200),
+      await login(browser, { ...eve, password: 'x' }, location).expect(401),
+      await login(browser, eve, location).expect(303),
+      await browser.get(`/login/password?request=${request}`).expect(200),
+      await changePassword(browser, 'short', { request }).expect(400),
+      await changePassword(browser, NEW_PASSWORD, { request }).expect(200),
+    ];
+    expect(pages.map(formAction)).toEqual(pages.map(() => "'self'"));
+    // Only the last one goes on by itself.
+    const refreshes = pages.map(({ text }) => text.includes('http-equiv="refresh"'));
+    expect(refreshes).toEqual([false, false, false, false, false, true]);
+    // Nor does any of them send the browser to another site from a post.
+    for (const page of pages) expect(page.headers.location ?? '/').toMatch(/^\/(?!\/)/);
   });
 });
 
@@ -391,12 +416,12 @@ describe('the logs', () => {
     const state = 'state-not-to-log';
     const location = await begin(browser, app, { state });
     await login(browser, { ...ada, password: 'x' }, location).expect(401);
-    const res = await login(browser, ada, location);
+    const signedIn = await login(browser, ada, location).expect(200);
     const secrets = [
       state,
-      received(res).code!,
+      received(await follow(browser, signedIn)).code!,
       requestOf(location),
-      /author=([^;]+)/.exec(String(res.headers['set-cookie']))![1]!,
+      /author=([^;]+)/.exec(String(signedIn.headers['set-cookie']))![1]!,
     ];
     await login(browser, ada, location).expect(400);
     await browser.get(await begin(browser, app, { state, prompt: 'none' })).expect(303);

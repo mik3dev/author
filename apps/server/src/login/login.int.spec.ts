@@ -7,6 +7,7 @@ import {
   addAccount,
   type Browser,
   changePassword,
+  continuation,
   login,
   openBrowser,
 } from '../../test/browser.js';
@@ -366,8 +367,12 @@ describe('/login/password', () => {
       await changePassword(browser, NEW_PASSWORD, { request: other }).expect(400, START_AGAIN);
     }
     expect(await users.findById(account.id)).toMatchObject({ mustChangePassword: true });
-    const changed = await changePassword(browser, NEW_PASSWORD, { request }).expect(303);
-    expect(changed.headers.location).toMatch(/^https:\/\/app\.example\/cb\?code=/);
+    const changed = await changePassword(browser, NEW_PASSWORD, { request }).expect(200);
+    expect(continuation(changed)).toBe(`/login?request=${request}`);
+    await browser
+      .get(continuation(changed))
+      .expect(303)
+      .expect('location', /^https:\/\/app\.example\/cb\?code=/);
   });
 
   it('goes to the login page without a restricted session, with the request', async () => {
