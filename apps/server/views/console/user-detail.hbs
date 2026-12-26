@@ -8,7 +8,7 @@
 {{#if password}}
 <section class="panel secret" aria-labelledby="secret-title">
   <h2 id="secret-title">Temporary password</h2>
-  <p>Copy it now: it will not be shown again. {{#if self}}You are still signed in here: you need it at your next sign-in, and choose a new one then.{{else}}Give it to {{user.name}}, who chooses a new one at the next sign-in.{{/if}}</p>
+  <p>Copy it now: it will not be shown again. {{#if self}}You need it to sign in again, and choose a new one then.{{else}}Give it to {{user.name}}, who chooses a new one at the next sign-in.{{/if}}</p>
   <code class="value" id="temporary-password">{{password}}</code>
 </section>
 {{/if}}
@@ -30,7 +30,15 @@
   </dl>
 </section>
 {{#if password}}
+{{#if self}}
+{{!-- A button and not the answer itself: if this page is lost, the session is still there to reset again. --}}
+<form method="post" action="/console/users/{{user.id}}/end-sessions" hx-sync="this:drop">
+  <p>This session stays open until then, so copy the password first.</p>
+  <p class="actions"><button type="submit">I have copied it: sign in again</button></p>
+</form>
+{{else}}
 <p class="actions"><a class="button" href="/console/users/{{user.id}}">Done</a></p>
+{{/if}}
 {{else}}
 <section class="panel rows" aria-labelledby="access-title">
   <h2 id="access-title">Access</h2>

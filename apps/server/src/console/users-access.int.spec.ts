@@ -241,8 +241,8 @@ describe('resetting a password', () => {
     expect(asked.text).toContain('You stay signed in here');
     expect(asked.text).not.toContain('You will be signed out');
     const res = await act(account, 'reset-password', { confirm: 'yes' }, browser).expect(200);
-    expect(res.text).toContain('You are still signed in here');
-    expect(res.text).toContain(`href="${pathOf(account)}">Done</a>`);
+    expect(res.text).toContain('This session stays open until then');
+    expect(res.text).not.toContain('>Done</a>');
     await browser.get(pathOf(account)).expect(200);
     await elsewhere.get('/console').expect(303).expect('location', '/login');
 
@@ -256,6 +256,44 @@ describe('resetting a password', () => {
       .expect('location', '/login/password');
     await changePassword(next, 'a password of my own').expect(303).expect('location', '/console');
     await users.setAdmin(account.id, false);
+  });
+
+  it('ends every session once the administrator says the password is copied', async () => {
+    const { account, browser } = await signedIn({ isAdmin: true });
+    const sidOf = async (): Promise<string[]> => {
+      const sql = 'SELECT sid FROM sso_sessions WHERE user_id = $1';
+      return (await server.pool.query<{ sid: string }>(sql, [account.id])).rows.map(r => r.sid);
+    };
+    const before = await sidOf();
+    const res = await act(account, 'reset-password', { confirm: 'yes' }, browser).expect(200);
+    const password = TEMPORARY.exec(res.text)![1]!;
+    // The same cookie, under a new sid: what was being issued under the old one is refused.
+    expect(res.headers['set-cookie']).toBeUndefined();
+    expect(await sidOf()).toHaveLength(1);
+    expect(await sidOf()).not.toEqual(before);
+    expect(res.text).toMatch(
+      new RegExp(`<form[^>]*action="${pathOf(account)}/end-sessions" hx-sync="this:drop">`),
+    );
+    expect(res.text).toContain('I have copied it: sign in again');
+
+    const elsewhere = openBrowser(server);
+    await login(elsewhere, { email: account.email, password }).expect(303);
+    const { headers } = await act(account, 'end-sessions', {}, browser).expect(303);
+    await browser.get(headers.location!).expect(303).expect('location', '/login');
+    await browser.get('/console').expect(303).expect('location', '/login');
+    expect(await sidOf()).toEqual([]);
+    const next = openBrowser(server);
+    await login(next, { email: account.email, password })
+      .expect(303)
+      .expect('location', '/login/password');
+    await users.setAdmin(account.id, false);
+  });
+
+  it("keeps Done on the page of another user's reset", async () => {
+    const account = await addAccount(server);
+    const { text } = await act(account, 'reset-password', { confirm: 'yes' }).expect(200);
+    expect(text).toContain(`href="${pathOf(account)}">Done</a>`);
+    expect(text).not.toContain('I have copied it');
   });
 
   it('closes its own tokens and unused codes all the same', async () => {

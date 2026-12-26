@@ -59,6 +59,20 @@ async function endWhere(
   ]);
 }
 
+/**
+ * A new sid for a session that goes on, with its cookie. So whatever is being issued under the old
+ * one finds no session and is refused, like after a logout. Not DELETE and INSERT: see `insert`.
+ */
+async function renewSid(client: PoolClient, userId: string, sid: string): Promise<string> {
+  const renewed = randomUUID();
+  await client.query('UPDATE sso_sessions SET sid = $3 WHERE sid = $1 AND user_id = $2', [
+    sid,
+    userId,
+    renewed,
+  ]);
+  return renewed;
+}
+
 /** The browser sessions of this server: an opaque cookie, stored as its hash. */
 @Injectable()
 export class SsoService {
@@ -147,14 +161,16 @@ export class SsoService {
 
   /**
    * With every refresh token of the user, also those that outlived their session, and every unused
-   * code. With `db`, as part of its transaction. The session `keptSid` stays, and nothing else.
+   * code. With `db`, as part of its transaction. The session `keptSid` stays, under a new sid, and
+   * nothing that was issued under it.
    */
   endAllForUser(userId: string, db?: PoolClient, keptSid?: string): Promise<void> {
     const run = async (client: PoolClient): Promise<void> => {
       // The user first, like `start`: a login that is starting commits, and its session ends too.
       await client.query('SELECT FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
+      const kept = keptSid === undefined ? null : await renewSid(client, userId, keptSid);
       const revoke = () => this.refreshTokens.revokeSubject(userId, client);
-      await endWhere(client, 'user_id', userId, revoke, keptSid);
+      await endWhere(client, 'user_id', userId, revoke, kept);
     };
     return db === undefined ? inTransaction(this.pool, run) : run(db);
   }

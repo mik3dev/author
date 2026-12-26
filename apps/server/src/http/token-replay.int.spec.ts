@@ -163,9 +163,9 @@ describe('a change that lands while the code is being exchanged', () => {
   const apps = () => server.app.get(AppsService);
   const users = () => server.app.get(UsersRepository);
   const endAll =
-    ({ userId }: Scene['grant']) =>
+    ({ userId }: Scene['grant'], keptSid?: string) =>
     (client: PoolClient) =>
-      server.app.get(SsoService).endAllForUser(userId, client);
+      server.app.get(SsoService).endAllForUser(userId, client, keptSid);
   const edit =
     (changes: Partial<Scene['input']>): Change =>
     ({ app, input }) =>
@@ -177,6 +177,11 @@ describe('a change that lands while the code is being exchanged', () => {
     [
       'a password reset',
       ({ grant }) => users().resetPassword(grant.userId, 'hash', 'temporary', endAll(grant)),
+    ],
+    [
+      "a reset of one's own password",
+      ({ grant }) =>
+        users().resetPassword(grant.userId, 'hash', 'temporary', endAll(grant, grant.sid)),
     ],
     ['a disabled app', ({ app }) => apps().setDisabled(app.clientId, true)],
     ['a deleted app', ({ app }) => apps().delete(app.clientId)],
