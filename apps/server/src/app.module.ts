@@ -23,8 +23,10 @@ class HealthController {
   async health(): Promise<{ ok: true }> {
     try {
       await this.pool.query(PING);
-    } catch {
-      this.logger.warn('Postgres did not answer');
+    } catch (error) {
+      // The code only: the message may name the host or the user.
+      const code = (error as { code?: unknown }).code;
+      this.logger.warn(`Postgres did not answer${typeof code === 'string' ? ` (${code})` : ''}`);
       throw new ServiceUnavailableException({ ok: false });
     }
     return { ok: true };

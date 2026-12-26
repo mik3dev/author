@@ -17,13 +17,13 @@ describe('schema', () => {
   const insertApp = (type: string, secretHash: string | null, audience: string | null) =>
     pool.query(
       `INSERT INTO apps (client_id, name, type, secret_hash, audience) VALUES ($1, 'app', $2, $3, $4)
-       RETURNING redirect_uris, post_logout_redirect_uris, cors_origins, extra_scopes`,
+       RETURNING client_id, redirect_uris, post_logout_redirect_uris, cors_origins, extra_scopes`,
       [randomUUID(), type, secretHash, audience],
     );
 
   it('defaults the app lists to empty arrays', async () => {
     const { rows } = await insertApp('public', null, null);
-    expect(rows[0]).toEqual({
+    expect(rows[0]).toMatchObject({
       redirect_uris: [],
       post_logout_redirect_uris: [],
       cors_origins: [],
@@ -77,13 +77,7 @@ describe('schema', () => {
       [randomUUID(), userId],
     );
     const addCode = async (hash: string): Promise<string> => {
-      const { rows } = await insertApp('public', null, null);
-      expect(rows).toHaveLength(1);
-      const app = await pool.query<{ client_id: string }>(
-        `INSERT INTO apps (client_id, name, type) VALUES ($1, 'c', 'public') RETURNING client_id`,
-        [randomUUID()],
-      );
-      const clientId = app.rows[0]!.client_id;
+      const clientId: string = (await insertApp('public', null, null)).rows[0].client_id;
       await pool.query(
         `INSERT INTO authorization_codes (code_hash, client_id, redirect_uri, code_challenge, scope,
            user_id, sid, auth_time_ms, amr, expires_at)

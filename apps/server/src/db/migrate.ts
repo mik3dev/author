@@ -13,7 +13,7 @@ type Migration = { version: number; path: string };
 /** The `.sql` files of `dir`, ordered by their numeric prefix. */
 async function listMigrations(dir: string): Promise<Migration[]> {
   const names = (await readdir(dir)).filter(name => name.endsWith('.sql'));
-  return names
+  const migrations = names
     .map(name => {
       const prefix = /^[0-9]+/.exec(name)?.[0];
       // Skipping it silently would leave the database behind the code.
@@ -21,6 +21,10 @@ async function listMigrations(dir: string): Promise<Migration[]> {
       return { version: Number(prefix), path: join(dir, name) };
     })
     .sort((a, b) => a.version - b.version);
+  // On a database that already has that number, the second file would be skipped silently.
+  const repeated = migrations.find((m, i) => m.version === migrations[i - 1]?.version);
+  if (repeated) throw new Error(`two migrations have the number ${repeated.version}`);
+  return migrations;
 }
 
 async function apply(client: PoolClient, { version, path }: Migration): Promise<void> {

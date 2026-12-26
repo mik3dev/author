@@ -1,11 +1,14 @@
 import { once } from 'node:events';
 import { type AddressInfo, connect, createServer, type Server, type Socket } from 'node:net';
+import { Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import type { Pool } from 'pg';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { testConfig } from '../test/test-config.js';
 import { usePgTestDb } from '../test/test-db.js';
 import { createApp } from './create-app.js';
+import { PG_POOL } from './db/pool.js';
 
 const db = usePgTestDb();
 
@@ -47,6 +50,9 @@ describe('/healthz', () => {
     proxy = await relay(new URL(await db.freshUrl()));
     app = await createApp(testConfig(proxy.url), { logger: false });
   });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   afterAll(async () => {
     await app.close();
     proxy.close();
@@ -63,10 +69,22 @@ describe('/healthz', () => {
   });
 
   it('answers 503 with a constant body when Postgres does not answer', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn');
     proxy.silence(true);
     const res = await health();
     proxy.silence(false);
     expect(res.status).toBe(503);
     expect(res.body).toEqual({ ok: false });
+    expect(warn.mock.calls).toEqual([['Postgres did not answer']]);
   }, 15_000);
+
+  // Last: it closes the proxy.
+  it('logs the error code, and nothing else of the error, when Postgres is unreachable', async () => {
+    proxy.close();
+    // The pool drops its idle connections, with its own warnings, before the check.
+    await vi.waitFor(() => expect(app.get<Pool>(PG_POOL).totalCount).toBe(0));
+    const warn = vi.spyOn(Logger.prototype, 'warn');
+    await health().expect(503, { ok: false });
+    expect(warn.mock.calls).toEqual([['Postgres did not answer (ECONNREFUSED)']]);
+  });
 });

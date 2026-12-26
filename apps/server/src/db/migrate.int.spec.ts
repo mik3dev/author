@@ -93,4 +93,13 @@ describe('migrate', () => {
     const dir = await migrationsDir({ 'extra.sql': 'SELECT 1;' });
     await expect(migrateFrom(pool, dir)).rejects.toThrow('extra.sql');
   });
+
+  it('refuses two files with the same number instead of skipping the second one', async () => {
+    const dir = await migrationsDir({
+      '1_one.sql': 'CREATE TABLE one (id int);',
+      '001_other.sql': 'CREATE TABLE other (id int);',
+    });
+    await expect(migrateFrom(pool, dir)).rejects.toThrow('two migrations have the number 1');
+    expect(await tableNames(pool)).toEqual([]);
+  });
 });
