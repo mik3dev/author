@@ -5,8 +5,8 @@
   {{#if errors.name}}<p class="error" id="name-error">{{errors.name}}</p>{{/if}}
 </div>
 {{#if types}}
-<fieldset class="field" id="type" {{#if errors.type}}aria-describedby="type-error"{{/if}}>
-  <legend>Type</legend>
+<fieldset class="field" id="type"{{#if errors.type}} role="radiogroup" aria-invalid="true" aria-labelledby="type-legend" aria-describedby="type-error"{{/if}}>
+  <legend id="type-legend">Type</legend>
   {{#each types}}
   <label class="choice">
     <input type="radio" name="type" value="{{value}}" aria-describedby="type-{{value}}-hint"{{#if checked}} checked{{/if}}>

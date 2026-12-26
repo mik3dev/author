@@ -3,13 +3,9 @@
   <h1 tabindex="-1"{{#if boosted}}{{#unless problems}} autofocus{{/unless}}{{/if}}>{{app.name}}</h1>
   {{#if app.disabled}}<span class="badge">Disabled</span>{{/if}}
 </div>
+{{#if notice}}<p class="notice" role="status">{{notice}}</p>{{/if}}
 {{#if problems}}
-<div class="summary" role="alert" tabindex="-1" autofocus>
-  <p><strong>Nothing was saved.</strong> Check these fields:</p>
-  <ul>
-    {{#each problems}}<li><a href="#{{field}}">{{label}}</a></li>{{/each}}
-  </ul>
-</div>
+{{> error-summary lead="Nothing was saved."}}
 {{/if}}
 {{#if secret}}
 <section class="panel secret" aria-labelledby="secret-title">
@@ -37,44 +33,42 @@
 {{#if secret}}
 <p class="actions"><a class="button" href="/console/apps/{{app.clientId}}">Done</a></p>
 {{else}}
-<section aria-labelledby="settings-title">
+<section class="panel" aria-labelledby="settings-title">
   <h2 id="settings-title">Settings</h2>
-  <form class="panel" method="post" action="/console/apps/{{app.clientId}}">
+  <form method="post" action="/console/apps/{{app.clientId}}">
 {{> app-fields}}
     <div class="actions">
       <button type="submit">Save changes</button>
     </div>
   </form>
 </section>
-<section aria-labelledby="access-title">
+<section class="panel rows" aria-labelledby="access-title">
   <h2 id="access-title">Access</h2>
-  <div class="panel rows">
-    {{#unless app.public}}
-    <form class="row" method="post" action="/console/apps/{{app.clientId}}/secret">
-      <p><strong>Client secret</strong><br><span class="hint">A new one replaces the old: the old secret stops working at once.</span></p>
-      <button class="secondary" type="submit">Regenerate secret</button>
-    </form>
-    {{/unless}}
-    {{#if app.disabled}}
-    <form class="row" method="post" action="/console/apps/{{app.clientId}}/enable">
-      <p><strong>Disabled</strong><br><span class="hint">Every endpoint refuses this app until it is enabled again.</span></p>
-      <button class="secondary" type="submit">Enable app</button>
-    </form>
-    {{else}}
-    <form class="row" method="post" action="/console/apps/{{app.clientId}}/disable">
-      <p><strong>Enabled</strong><br><span class="hint">A disabled app is refused by every endpoint until it is enabled again.</span></p>
-      <button class="secondary" type="submit">Disable app</button>
-    </form>
-    {{/if}}
-  </div>
+  {{#unless app.public}}
+  <form class="row" method="post" action="/console/apps/{{app.clientId}}/secret">
+    <p><strong>Client secret</strong><br><span class="hint">A new one replaces the old: the old secret stops working at once.</span></p>
+    <button class="secondary" type="submit">Regenerate secret</button>
+  </form>
+  {{/unless}}
+  {{#if app.disabled}}
+  <form class="row" method="post" action="/console/apps/{{app.clientId}}/enable">
+    <p><strong>Disabled</strong><br><span class="hint">Every endpoint refuses this app until it is enabled again.</span></p>
+    <button class="secondary" type="submit">Enable app</button>
+  </form>
+  {{else}}
+  <form class="row" method="post" action="/console/apps/{{app.clientId}}/disable">
+    <p><strong>Enabled</strong><br><span class="hint">A disabled app is refused by every endpoint until it is enabled again.</span></p>
+    <button class="secondary" type="submit">Disable app</button>
+  </form>
+  {{/if}}
 </section>
-<section aria-labelledby="delete-title">
-  <h2 id="delete-title">Delete</h2>
-  <div class="panel rows danger-zone">
-    <form class="row" method="post" action="/console/apps/{{app.clientId}}/delete">
-      <p><strong>Delete this app</strong><br><span class="hint">You are asked to confirm first.</span></p>
-      <button class="danger" type="submit">Delete app…</button>
-    </form>
-  </div>
+<section class="panel rows danger-zone" aria-labelledby="delete-title">
+  <form class="row" method="post" action="/console/apps/{{app.clientId}}/delete">
+    <div>
+      <h2 id="delete-title">Delete this app</h2>
+      <p class="hint">You are asked to confirm first.</p>
+    </div>
+    <button class="danger" type="submit">Delete app…</button>
+  </form>
 </section>
 {{/if}}

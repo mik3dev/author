@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Param, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Param, Post, Query, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { type AppInputErrors, parseAppInput } from '../apps/app-input.js';
 import { type AppRecord, AppsRepository } from '../apps/apps.repository.js';
@@ -19,6 +19,16 @@ import {
 
 const LIST = '/console/apps';
 const pathOf = ({ clientId }: Pick<AppRecord, 'clientId'>): string => `${LIST}/${clientId}`;
+
+// What a redirect may ask the detail page to say. Only these words: anything else in the address is
+// ignored, and never printed.
+const NOTICES = new Map([
+  ['saved', 'Changes saved.'],
+  ['enabled', 'App enabled.'],
+  ['disabled', 'App disabled.'],
+]);
+const withNotice = (app: Pick<AppRecord, 'clientId'>, word: string): string =>
+  `${pathOf(app)}?notice=${word}`;
 
 function render(res: Response, view: string, page: object): void {
   res.render(`console/${view}`, { layout: 'console/layout', ...page });
@@ -71,12 +81,23 @@ export class AppsController {
     }
     const { app, secret } = await this.service.create(parsed.value);
     audit(req, 'app.create', app.clientId);
-    this.detailPage(pushUrl(res.status(201), pathOf(app)), app, { title: 'App created', secret });
+    const created = { title: 'App created', notice: 'App created.', secret };
+    this.detailPage(pushUrl(res.status(201), pathOf(app)), app, created);
   }
 
   @Get(':id')
-  async show(@Param('id') id: string, @Res() res: Response): Promise<void> {
-    this.detailPage(res, await this.service.existing(id));
+  async show(@Param('id') id: string, @Query() query: object, @Res() res: Response): Promise<void> {
+    const notice = NOTICES.get(formField(query, 'notice') ?? '');
+    this.detailPage(res, await this.service.existing(id), { notice });
+  }
+
+  /**
+   * The address of a form post, asked for again: a reload or a return, without JavaScript to have put
+   * another one in the address bar. Changes nothing.
+   */
+  @Get([':id/secret', ':id/delete'])
+  async leave(@Param('id') id: string, @Res() res: Response): Promise<void> {
+    res.redirect(303, pathOf(await this.service.existing(id)));
   }
 
   @Post(':id')
@@ -95,7 +116,7 @@ export class AppsController {
     }
     await this.service.update(app.clientId, parsed.value);
     audit(req, 'app.update', app.clientId);
-    res.redirect(303, pathOf(app));
+    res.redirect(303, withNotice(app, 'saved'));
   }
 
   @Post(':id/secret')
@@ -146,14 +167,20 @@ export class AppsController {
   ): Promise<void> {
     await this.service.setDisabled(id, disabled);
     audit(req, disabled ? 'app.disable' : 'app.enable', id);
-    res.redirect(303, pathOf({ clientId: id }));
+    res.redirect(303, withNotice({ clientId: id }, disabled ? 'disabled' : 'enabled'));
   }
 
   /** With `secret`, the one page that ever shows it. */
   private detailPage(
     res: Response,
     app: AppRecord,
-    page: { title?: string; secret?: string; values?: FormValues; errors?: AppInputErrors } = {},
+    page: {
+      title?: string;
+      notice?: string;
+      secret?: string;
+      values?: FormValues;
+      errors?: AppInputErrors;
+    } = {},
   ): void {
     const { values = formOf(app), errors = {} } = page;
     const view = appView(app);

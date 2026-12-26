@@ -213,7 +213,7 @@ body:has(> .console) {
 }
 
 .console h2 {
-  margin: 2rem 0 0.75rem;
+  margin: 0 0 0.75rem;
   font-size: 1rem;
 }
 
@@ -225,7 +225,6 @@ body:has(> .console) {
   border-radius: 0.5rem;
 }
 
-.console .panel > h2:first-child,
 .console .panel > p:first-child,
 .summary p:first-child {
   margin-top: 0;
@@ -315,8 +314,8 @@ dd {
   margin: 0;
 }
 
-.secret {
-  border-left: 4px solid var(--accent) !important;
+.console .secret {
+  border-left: 4px solid var(--accent);
 }
 
 .secret .value {
@@ -326,6 +325,14 @@ dd {
   border: 1px solid var(--line);
   border-radius: 0.375rem;
   font-size: 1rem;
+}
+
+.notice {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 0.5rem;
 }
 
 .summary {
@@ -352,6 +359,8 @@ dd {
 }
 
 fieldset {
+  margin-inline: 0;
+  min-width: 0;
   padding: 0;
   border: 0;
 }
@@ -439,6 +448,11 @@ textarea {
   padding-block: 0;
 }
 
+.console .rows > h2 {
+  margin: 0;
+  padding-top: 1.25rem;
+}
+
 .row {
   display: flex;
   flex-wrap: wrap;
@@ -452,8 +466,13 @@ textarea {
   border-top: 1px solid var(--line);
 }
 
-.row p {
+.row > p,
+.row > div {
   flex: 1 1 16rem;
+  margin: 0;
+}
+
+.row > div > * {
   margin: 0;
 }
 

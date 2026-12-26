@@ -1,11 +1,11 @@
 import { Logger } from '@nestjs/common';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { addApp } from '../../test/apps.js';
+import { addApp, VERIFIER } from '../../test/apps.js';
 import { type Account, addAccount, type Browser, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { postToken } from '../../test/token-client.js';
 import { AppsRepository } from '../apps/apps.repository.js';
-import { AppsService } from '../apps/apps.service.js';
 
 const demoForm = {
   name: 'Demo',
@@ -159,6 +159,7 @@ describe('creating an app', () => {
     const { id, text } = await create({ ...demoForm, type: 'public' });
     expect(text).not.toContain('id="client-secret"');
     expect(text).toContain('has no secret');
+    expect(text).toContain('role="status">App created.<');
     expect((await apps.findByClientId(id))?.secretHash).toBeNull();
     const detail = (await admin.get(`/console/apps/${id}`).expect(200)).text;
     expect(detail).toContain('has no secret');
@@ -190,12 +191,15 @@ describe('creating an app', () => {
     expect(res.text).not.toMatch(/name="name"[^>]*aria-invalid/);
     expect(res.text).toMatch(/role="alert"[^>]*autofocus/);
     expect(res.text).toContain('href="#redirectUris"');
+    expect(res.text).toContain('The app was not created.');
     expect(res.headers['hx-push-url']).toBe('/console/apps/new');
   });
 
   it('marks a missing type and an empty name', async () => {
     const res = await post('/console/apps', { ...demoForm, type: 'x', name: '' }).expect(400);
     expect(res.text).toContain('id="type-error"');
+    expect(res.text).toMatch(/<fieldset[^>]*role="radiogroup"[^>]*aria-invalid="true"/);
+    expect((await admin.get('/console/apps/new')).text).not.toMatch(/radiogroup|aria-invalid/);
     expect(res.text).toContain('id="name-error"');
     expect(res.text).not.toMatch(/value="(web|public|service)"[^>]*checked/);
   });
@@ -221,7 +225,7 @@ describe('changing an app', () => {
     const log = actions();
     await post(`/console/apps/${id}`, { ...serviceForm, extraScopes: 'jobs:run\njobs:read' })
       .expect(303)
-      .expect('location', `/console/apps/${id}`);
+      .expect('location', `/console/apps/${id}?notice=saved`);
     expect(log.events()).toEqual([
       { event: 'admin.action', action: 'app.update', clientId: id, adminId: ada.id },
     ]);
@@ -234,17 +238,26 @@ describe('changing an app', () => {
     const { id } = await create();
     const res = await post(`/console/apps/${id}`, { ...demoForm, audience: 'no uri' }).expect(400);
     expect(res.text).toContain('value="no uri"');
+    expect(res.text).toContain('Nothing was saved.');
+    expect(res.text).not.toContain('role="status"');
     expect(res.text).toMatch(/name="audience"[^>]*aria-invalid="true"/);
     expect(res.headers['hx-push-url']).toBe(`/console/apps/${id}`);
     expect((await apps.findByClientId(id))?.audience).toBe(demoForm.audience);
   });
 
   it('a new secret replaces the old one at once', async () => {
-    const { id, text } = await create(serviceForm);
-    const service = server.app.get(AppsService);
-    const proves = (secret: string) =>
-      service.authenticate({ clientId: id, secret, method: 'post' });
-    await expect(proves(secretIn(text))).resolves.toBeDefined();
+    const { id, text } = await create();
+    // The code is no good: what differs is whether the app is who it says.
+    const token = (secret: string) =>
+      postToken(server, {
+        grant_type: 'authorization_code',
+        code: 'no-such-code',
+        redirect_uri: demoForm.redirectUris,
+        code_verifier: VERIFIER,
+        client_id: id,
+        client_secret: secret,
+      });
+    expect((await token(secretIn(text)).expect(400)).body.error).toBe('invalid_grant');
     const log = actions();
     const res = await post(`/console/apps/${id}/secret`).expect(200);
     expect(res.headers['hx-push-url']).toBe(`/console/apps/${id}`);
@@ -255,8 +268,23 @@ describe('changing an app', () => {
       { event: 'admin.action', action: 'app.secret', clientId: id, adminId: ada.id },
     ]);
     expect(log.lines().join()).not.toContain(secret);
-    await expect(proves(secretIn(text))).rejects.toThrow();
-    await expect(proves(secret)).resolves.toBeDefined();
+    expect((await token(secretIn(text)).expect(401)).body.error).toBe('invalid_client');
+    expect((await token(secret).expect(400)).body.error).toBe('invalid_grant');
+  });
+
+  it('sends a reload of a posted address to the app, and changes nothing', async () => {
+    const { id } = await create();
+    const before = await apps.findByClientId(id);
+    const log = actions();
+    for (const action of ['secret', 'delete']) {
+      await admin
+        .get(`/console/apps/${id}/${action}`)
+        .expect(303)
+        .expect('location', `/console/apps/${id}`);
+      await admin.get(`/console/apps/${UNKNOWN}/${action}`).expect(404);
+    }
+    expect(await apps.findByClientId(id)).toEqual(before);
+    expect(log.events()).toEqual([]);
   });
 
   it('disables and enables', async () => {
@@ -266,13 +294,31 @@ describe('changing an app', () => {
       ['disable', true],
       ['enable', false],
     ] as const) {
-      await post(`/console/apps/${id}/${action}`)
-        .expect(303)
-        .expect('location', `/console/apps/${id}`);
+      const { headers } = await post(`/console/apps/${id}/${action}`).expect(303);
+      expect(headers.location).toBe(`/console/apps/${id}?notice=${action}d`);
       expect((await apps.findByClientId(id))?.disabled).toBe(disabled);
     }
     expect(log.events().map(({ action }) => action)).toEqual(['app.disable', 'app.enable']);
   });
+
+  it.each([
+    ['saved', 'Changes saved.'],
+    ['enabled', 'App enabled.'],
+    ['disabled', 'App disabled.'],
+  ])('says what happened after the redirect: %s', async (word, notice) => {
+    const { id } = await create();
+    const { text } = await admin.get(`/console/apps/${id}?notice=${word}`).expect(200);
+    expect(text).toContain(`role="status">${notice}<`);
+  });
+
+  it.each(['', '?notice=zzz', '?notice=constructor', '?notice=saved&notice=saved'])(
+    'shows no notice for "%s"',
+    async query => {
+      const { id } = await create();
+      const { text } = await admin.get(`/console/apps/${id}${query}`).expect(200);
+      expect(text).not.toMatch(/role="status"|zzz|function/);
+    },
+  );
 
   it('deletes only after a confirmation page', async () => {
     const { id } = await create({ ...demoForm, name: 'Doomed' });

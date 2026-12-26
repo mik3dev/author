@@ -95,6 +95,8 @@ export class AppsService {
   }
 
   async update(id: string, input: AppInput): Promise<AppRecord> {
+    // ponytail: the last write wins, so two admins editing one app at once overwrite each other. The
+    // upgrade: the form carries a digest of the stored settings, compared inside the transaction.
     // Not locked: the type of an app never changes.
     if ((await this.existing(id)).type !== input.type) {
       throw new PageException(400, {

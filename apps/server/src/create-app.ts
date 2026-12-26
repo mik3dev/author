@@ -16,6 +16,8 @@ const BODY_LIMIT = '10kb';
 const VIEWS = join(import.meta.dirname, '..', 'views');
 const PUBLIC = join(import.meta.dirname, '..', 'public');
 
+const PARTIALS = ['app-fields', 'error-summary'];
+
 /** hbs has no types: the instance that Express renders with, for its partials. */
 const hbs = createRequire(import.meta.url)('hbs') as {
   registerPartial(name: string, source: string): void;
@@ -33,8 +35,9 @@ function configure(app: NestExpressApplication, config: ServerConfig): void {
   app.useStaticAssets(PUBLIC, { prefix: ASSETS_PREFIX, index: false, redirect: false });
   app.setBaseViewsDir(VIEWS);
   app.setViewEngine('hbs');
-  const fields = join(VIEWS, 'console', 'app-fields.hbs');
-  hbs.registerPartial('app-fields', readFileSync(fields, 'utf8'));
+  for (const name of PARTIALS) {
+    hbs.registerPartial(name, readFileSync(join(VIEWS, 'console', `${name}.hbs`), 'utf8'));
+  }
   app.use(markBoosted);
   // Errors that reach Express itself never show a stack, whatever NODE_ENV says.
   app.set('env', 'production');
