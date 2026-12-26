@@ -31,7 +31,7 @@ interface StartOptions {
 /** The user was disabled, or their password replaced, since the login read them. */
 export class SessionRefused extends UnauthorizedException {}
 
-/** The session to keep was ended or renewed by another request. */
+/** The session to keep was ended, renewed or restricted by another request, or has expired. */
 export class SessionChanged extends ConflictException {}
 
 // Enough to choose a password; a temporary one is known to somebody else.
@@ -65,13 +65,17 @@ async function endWhere(
 /**
  * A new sid for a session that goes on, with its cookie. So whatever is being issued under the old
  * one finds no session and is refused, like after a logout. Not DELETE and INSERT: see `insert`.
- * Throws when there is no such session any more: going on would end every session of the user.
+ * Throws when there is no such live, full session any more: going on would end every other session of
+ * the user and keep nothing.
  */
 async function renewSid(client: PoolClient, userId: string, sid: string): Promise<string> {
   const renewed = randomUUID();
+  // Only one that still opens something: it may have expired, or a login in the same browser may
+  // have restricted it, while the new password was being hashed.
   const { rowCount } = await client.query(
-    'UPDATE sso_sessions SET sid = $3 WHERE sid = $1 AND user_id = $2',
-    [sid, userId, renewed],
+    `UPDATE sso_sessions SET sid = $3
+      WHERE sid = $1 AND user_id = $2 AND NOT restricted AND expires_at > $4`,
+    [sid, userId, renewed, Date.now()],
   );
   if (rowCount !== 1) throw new SessionChanged();
   return renewed;

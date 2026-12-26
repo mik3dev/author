@@ -310,6 +310,49 @@ describe('resetting a password', () => {
     await users.setAdmin(account.id, false);
   });
 
+  /** Runs `run` after the guard let the next request in, before its handler reads the user. */
+  function afterTheGuard(run: () => Promise<unknown>): void {
+    const find = users.findById.bind(users);
+    let reads = 0;
+    vi.spyOn(users, 'findById').mockImplementation(async id => {
+      if (++reads === 2) await run();
+      return find(id);
+    });
+  }
+
+  it('does nothing when the asking session expires meanwhile', async () => {
+    const { account, browser } = await signedIn({ isAdmin: true });
+    const before = await users.findById(account.id);
+    afterTheGuard(() =>
+      server.pool.query('UPDATE sso_sessions SET expires_at = $2 WHERE user_id = $1', [
+        account.id,
+        Date.now() - 1,
+      ]),
+    );
+    const res = await act(account, 'reset-password', { confirm: 'yes' }, browser).expect(409);
+    vi.restoreAllMocks();
+    expect(res.text).not.toMatch(TEMPORARY);
+    expect(await users.findById(account.id)).toEqual(before);
+    await login(openBrowser(server), account).expect(303).expect('location', '/console');
+    await users.setAdmin(account.id, false);
+  });
+
+  it('does nothing when a login with a temporary password restricts that session meanwhile', async () => {
+    const { account, browser } = await signedIn({ isAdmin: true });
+    const first = await act(account, 'reset-password', { confirm: 'yes' }, browser).expect(200);
+    const password = TEMPORARY.exec(first.text)![1]!;
+    const before = await users.findById(account.id);
+    afterTheGuard(() => login(browser, { email: account.email, password }).expect(303));
+    const res = await act(account, 'reset-password', { confirm: 'yes' }, browser).expect(409);
+    vi.restoreAllMocks();
+    expect(res.text).not.toMatch(TEMPORARY);
+    expect(await users.findById(account.id)).toEqual(before);
+    await login(openBrowser(server), { email: account.email, password })
+      .expect(303)
+      .expect('location', '/login/password');
+    await users.setAdmin(account.id, false);
+  });
+
   it("keeps Done on the page of another user's reset", async () => {
     const account = await addAccount(server);
     const { text } = await act(account, 'reset-password', { confirm: 'yes' }).expect(200);
