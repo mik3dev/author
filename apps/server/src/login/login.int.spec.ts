@@ -1,0 +1,328 @@
+import { PasswordService } from '@mik3dev/nestjs-auth/password';
+import { Logger } from '@nestjs/common';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  type Account,
+  addAccount,
+  type Browser,
+  changePassword,
+  login,
+  openBrowser,
+} from '../../test/browser.js';
+import { startServer, type TestServer } from '../../test/harness.js';
+import { newOpaque } from '../opaque.js';
+import { UsersRepository } from '../users/users.repository.js';
+
+const NEW_PASSWORD = 'a brand new passphrase';
+const START_AGAIN = /Start again from your app/;
+
+let server: TestServer;
+let users: UsersRepository;
+let passwords: PasswordService;
+beforeAll(async () => {
+  server = await startServer();
+  users = server.app.get(UsersRepository);
+  passwords = server.app.get(PasswordService);
+});
+afterAll(() => server.close());
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const open = () => openBrowser(server);
+const sessionsOf = async ({ id }: Account) =>
+  (await server.pool.query('SELECT * FROM sso_sessions WHERE user_id = $1', [id])).rows;
+const cookiesOf = (res: { headers: Record<string, unknown> }) =>
+  (res.headers['set-cookie'] ?? []) as string[];
+
+async function withTemporaryPassword(): Promise<{ account: Account; browser: Browser }> {
+  const account = await addAccount(server, { mustChangePassword: true });
+  const browser = open();
+  await login(browser, account).expect(303).expect('location', '/login/password');
+  return { account, browser };
+}
+
+describe('GET /login', () => {
+  it('shows a form that works without JavaScript', async () => {
+    const { text } = await open().get('/login').expect(200);
+    expect(text).toContain('<form method="post" action="/login">');
+    expect(text).toMatch(/name="email"[^>]*autocomplete="username"/);
+    expect(text).toMatch(/name="password"[^>]*autocomplete="current-password"/);
+    expect(text).not.toMatch(/<script|name="request"|class="error"/);
+  });
+
+  it.each([
+    ['a short id', 'request=gone'],
+    ['an unknown id', `request=${newOpaque()}`],
+    ['an empty id', 'request='],
+    ['a repeated id', `request=${newOpaque()}&request=${newOpaque()}`],
+    ['markup', `request=${encodeURIComponent('"><script>')}`],
+  ])('shows "Start again from your app" for %s', async (_, query) => {
+    const res = await open().get(`/login?${query}`).expect(400, START_AGAIN);
+    expect(res.text).not.toContain('<form');
+    expect(res.text).not.toContain('<script>');
+  });
+});
+
+describe('POST /login', () => {
+  it('signs an admin in and goes to the console', async () => {
+    const browser = open();
+    const res = await login(browser, await addAccount(server, { isAdmin: true }));
+    expect([res.status, res.headers.location]).toEqual([303, '/console']);
+    expect(cookiesOf(res)).toEqual([
+      expect.stringMatching(/^author=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Lax$/),
+    ]);
+    await browser.get('/login').expect(303).expect('location', '/console');
+  });
+
+  it('tells any other user that they are signed in', async () => {
+    const browser = open();
+    await login(browser, await addAccount(server))
+      .expect(303)
+      .expect('location', '/login');
+    const page = await browser.get('/login').expect(200);
+    expect(page.text).toContain('You are signed in');
+    expect(page.text).not.toContain('<form');
+  });
+
+  it('accepts the email in any case, with spaces around it', async () => {
+    const { email, password } = await addAccount(server);
+    await login(open(), { email: `  ${email.toUpperCase()} `, password }).expect(303);
+  });
+
+  it('answers the same page for unknown email, wrong password and disabled user', async () => {
+    const [known, disabled] = [await addAccount(server), await addAccount(server)];
+    await users.setDisabled(disabled.id, true);
+    const answer = async (email: string, password: string) => {
+      const res = await login(open(), { email, password });
+      expect(cookiesOf(res)).toEqual([]);
+      const headers = Object.keys(res.headers).sort();
+      return { status: res.status, headers, body: res.text.replaceAll(email, '<email>') };
+    };
+    const expected = await answer(known.email, 'wrong password');
+    expect(expected.status).toBe(401);
+    expect(expected.body).toContain('value="<email>"');
+    expect(expected.body).toContain('class="error"');
+    expect(await answer('nobody@example.com', 'wrong password')).toEqual(expected);
+    expect(await answer('not-an-email', 'wrong password')).toEqual(expected);
+    expect(await answer('nul\u0000@example.com', 'wrong password')).toMatchObject({ status: 401 });
+    expect(await answer(disabled.email, disabled.password)).toEqual(expected);
+    expect(await answer(known.email, '')).toEqual(expected);
+  });
+
+  it('does the work of a password check when there is no such user', async () => {
+    const dummy = vi.spyOn(passwords, 'verifyDummy');
+    for (const email of ['nobody@example.com', 'not-an-email', 'nul\u0000@example.com']) {
+      await login(open(), { email, password: 'x' }).expect(401);
+    }
+    expect(dummy).toHaveBeenCalledTimes(3);
+  });
+
+  it('answers a 2000-character password like any wrong one', async () => {
+    const { email } = await addAccount(server);
+    const wrong = await login(open(), { email, password: 'wrong' }).expect(401);
+    const long = await login(open(), { email, password: 'x'.repeat(2000) }).expect(401);
+    expect(long.text).toBe(wrong.text);
+  });
+
+  it('keeps the typed email, escaped, and never the password', async () => {
+    const res = await login(open(), { email: '"><b>', password: 'do-not-show-me' }).expect(401);
+    expect(res.text).toContain('value="&quot;&gt;&lt;b&gt;"');
+    expect(res.text).not.toMatch(/<b>|do-not-show-me/);
+  });
+
+  it('counts a repeated field as missing', async () => {
+    const { email, password } = await addAccount(server);
+    const res = await open()
+      .post('/login')
+      .type('form')
+      .send({ email, password: [password, password] });
+    expect(res.status).toBe(401);
+  });
+
+  it('refuses a cross-site post', async () => {
+    const account = await addAccount(server);
+    await login(open(), account).set('origin', 'https://evil.example').expect(403);
+    expect(await sessionsOf(account)).toEqual([]);
+  });
+
+  it('issues a new cookie and keeps the sid when the same user logs in again', async () => {
+    const account = await addAccount(server);
+    const browser = open();
+    const first = cookiesOf(await login(browser, account));
+    const [{ sid }] = await sessionsOf(account);
+    const second = cookiesOf(await login(browser, account));
+    expect(second).not.toEqual(first);
+    expect(await sessionsOf(account)).toMatchObject([{ sid }]);
+  });
+
+  it('ends the session of the user who was signed in before', async () => {
+    const [ada, eve] = [await addAccount(server), await addAccount(server)];
+    const browser = open();
+    await login(browser, ada).expect(303);
+    await login(browser, eve).expect(303);
+    expect(await sessionsOf(ada)).toEqual([]);
+    expect(await sessionsOf(eve)).toHaveLength(1);
+  });
+
+  it('carries a well-formed request id through a failed login, and refuses any other', async () => {
+    const account = await addAccount(server);
+    const request = newOpaque();
+    const failed = await login(open(), { ...account, password: 'wrong' }, { request }).expect(401);
+    expect(failed.text).toContain(`<input type="hidden" name="request" value="${request}">`);
+    await login(open(), account, { request: 'gone' }).expect(400, START_AGAIN);
+    expect(await sessionsOf(account)).toEqual([]);
+    // Signed in, but no request is known yet: nothing to go back to.
+    await login(open(), account, { request }).expect(400, START_AGAIN);
+  });
+
+  it('logs login.succeeded and login.failed without the email or password', async () => {
+    const [ada, blocked] = [await addAccount(server), await addAccount(server)];
+    await users.setDisabled(blocked.id, true);
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    await login(open(), ada).expect(303);
+    await login(open(), { ...ada, password: 'wrong password' }).expect(401);
+    await login(open(), { email: 'nobody@example.com', password: 'wrong password' }).expect(401);
+    await login(open(), blocked).expect(401);
+    const lines = log.mock.calls.map(([line]) => String(line));
+    expect(lines.map(line => JSON.parse(line))).toEqual([
+      { event: 'login.succeeded', userId: ada.id },
+      { event: 'login.failed', reason: 'wrong_password', userId: ada.id },
+      { event: 'login.failed', reason: 'unknown_user' },
+      { event: 'login.failed', reason: 'disabled', userId: blocked.id },
+    ]);
+    expect(lines.join()).not.toMatch(/@example\.com|wrong password/);
+    expect(lines.join()).not.toContain(ada.password);
+  });
+});
+
+describe('a login that races a change of the account', () => {
+  /** Runs `change` after the password was verified and before the session starts. */
+  const during = (change: () => Promise<unknown>, newHash?: string) =>
+    vi.spyOn(passwords, 'verifyAndRehash').mockImplementationOnce(async () => {
+      await change();
+      return { ok: true, ...(newHash !== undefined && { newHash }) };
+    });
+
+  it('stores an upgraded hash, and nothing else', async () => {
+    const account = await addAccount(server, { mustChangePassword: true });
+    during(async () => {}, 'upgraded');
+    await login(open(), account).expect(303);
+    expect(await users.findById(account.id)).toMatchObject({
+      passwordHash: 'upgraded',
+      mustChangePassword: true,
+    });
+  });
+
+  it('never restores the old password over a reset', async () => {
+    const account = await addAccount(server);
+    during(() => users.setPassword(account.id, 'reset', true), 'upgraded');
+    await login(open(), account).expect(401);
+    expect(await users.findById(account.id)).toMatchObject({
+      passwordHash: 'reset',
+      mustChangePassword: true,
+    });
+    expect(await sessionsOf(account)).toEqual([]);
+  });
+
+  it('answers like a wrong password when the user was just disabled', async () => {
+    const account = await addAccount(server);
+    const wrong = await login(open(), { ...account, password: 'wrong' }).expect(401);
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    during(() => users.setDisabled(account.id, true));
+    const res = await login(open(), account).expect(401);
+    expect(res.text).toBe(wrong.text);
+    expect(cookiesOf(res)).toEqual([]);
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      { event: 'login.failed', reason: 'account_changed', userId: account.id },
+    ]);
+  });
+});
+
+describe('/login/password', () => {
+  it('makes a user with a temporary password change it before anything else', async () => {
+    const { account, browser } = await withTemporaryPassword();
+    await browser.get('/console').expect(303).expect('location', '/login');
+    const page = await browser.get('/login/password').expect(200);
+    expect(page.text).toMatch(/name="password"[^>]*autocomplete="new-password"/);
+    expect(page.text).toContain(`value="${account.email}" autocomplete="username"`);
+
+    const changed = await changePassword(browser, NEW_PASSWORD).expect(303);
+    expect(changed.headers.location).toBe('/login');
+    expect(cookiesOf(changed)).toHaveLength(1);
+    expect(await sessionsOf(account)).toMatchObject([{ restricted: false }]);
+    await browser.get('/login').expect(200, /You are signed in/);
+    await browser.get('/login/password').expect(303).expect('location', '/login');
+
+    await login(open(), account).expect(401); // the temporary password is gone
+    await login(open(), { ...account, password: NEW_PASSWORD }).expect(303);
+  });
+
+  it('ends every other session of the user', async () => {
+    const { account, browser } = await withTemporaryPassword();
+    const other = open();
+    await login(other, account).expect(303);
+    await changePassword(browser, NEW_PASSWORD).expect(303);
+    expect(await sessionsOf(account)).toHaveLength(1);
+    await changePassword(other, 'yet another passphrase').expect(303).expect('location', '/login');
+    await login(open(), { ...account, password: NEW_PASSWORD }).expect(303);
+  });
+
+  it('refuses the temporary password as the new one', async () => {
+    const { account, browser } = await withTemporaryPassword();
+    const res = await changePassword(browser, account.password).expect(400);
+    expect(res.text).toContain('id="password-error"');
+    expect(res.text).not.toContain(account.password);
+    expect(await users.findById(account.id)).toMatchObject({ mustChangePassword: true });
+  });
+
+  it.each(['short', '', 'x'.repeat(65)])('refuses a new password of the policy: %j', async bad => {
+    const { account, browser } = await withTemporaryPassword();
+    const res = await changePassword(browser, bad).expect(400);
+    expect(res.text).toContain('id="password-error"');
+    expect(await sessionsOf(account)).toMatchObject([{ restricted: true }]);
+  });
+
+  it('keeps the request id until the password is changed', async () => {
+    const request = newOpaque();
+    const account = await addAccount(server, { mustChangePassword: true });
+    const browser = open();
+    const next = `/login/password?request=${request}`;
+    await login(browser, account, { request }).expect(303).expect('location', next);
+    const field = `<input type="hidden" name="request" value="${request}">`;
+    expect((await browser.get(next).expect(200)).text).toContain(field);
+    expect((await changePassword(browser, 'short', { request }).expect(400)).text).toContain(field);
+    await browser.get('/login/password?request=gone').expect(400, START_AGAIN);
+    await changePassword(browser, NEW_PASSWORD, { request: 'gone' }).expect(400, START_AGAIN);
+    await changePassword(browser, NEW_PASSWORD, { request }).expect(400, START_AGAIN);
+    await browser.get('/login').expect(200, /You are signed in/);
+  });
+
+  it('goes to the login page without a restricted session, with the request', async () => {
+    const request = newOpaque();
+    const browser = open();
+    await browser.get('/login/password').expect(303).expect('location', '/login');
+    await browser
+      .get(`/login/password?request=${request}`)
+      .expect(303)
+      .expect('location', `/login?request=${request}`);
+    const account = await addAccount(server);
+    await login(browser, account).expect(303); // a full session is not enough either
+    await changePassword(browser, NEW_PASSWORD).expect(303).expect('location', '/login');
+    await login(open(), account).expect(303);
+  });
+
+  it('never overwrites a password that was reset meanwhile', async () => {
+    const { account, browser } = await withTemporaryPassword();
+    vi.spyOn(passwords, 'hash').mockImplementationOnce(async () => {
+      await users.setPassword(account.id, 'reset again', true);
+      return 'chosen';
+    });
+    await changePassword(browser, NEW_PASSWORD).expect(303).expect('location', '/login');
+    expect(await users.findById(account.id)).toMatchObject({
+      passwordHash: 'reset again',
+      mustChangePassword: true,
+    });
+    await browser.get('/login').expect(200, /<form/);
+  });
+});

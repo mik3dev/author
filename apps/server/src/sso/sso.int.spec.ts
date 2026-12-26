@@ -1,0 +1,238 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
+import type { Pool } from 'pg';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { testConfig } from '../../test/test-config.js';
+import { usePgTestDb } from '../../test/test-db.js';
+import { sha256Hex } from '../opaque.js';
+import { UsersRepository } from '../users/users.repository.js';
+import { SessionRefused, SsoService } from './sso.service.js';
+
+const HOUR = 3_600_000;
+const db = usePgTestDb();
+
+let pool: Pool;
+let users: UsersRepository;
+let sso: SsoService;
+beforeAll(async () => {
+  pool = await db.freshPool();
+  users = new UsersRepository(pool);
+  sso = new SsoService(pool, testConfig('postgres://unused'));
+  await pool.query(`INSERT INTO apps (client_id, name, type) VALUES ('app', 'App', 'public')`);
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function addUser(mustChangePassword = false): Promise<string> {
+  const user = await users.create({
+    email: `${randomUUID()}@example.com`,
+    name: 'Ada',
+    passwordHash: 'hash',
+    isAdmin: false,
+    mustChangePassword,
+  });
+  return user === 'duplicate' ? expect.unreachable() : user.id;
+}
+
+async function addCode(userId: string, sid: string, usedAt: number | null = null) {
+  const hash = randomUUID();
+  await pool.query(
+    `INSERT INTO authorization_codes (code_hash, client_id, redirect_uri, code_challenge, scope,
+       user_id, sid, auth_time_ms, amr, expires_at, used_at)
+     VALUES ($1, 'app', 'https://app.example/cb', 'x', '{openid}', $2, $3, 1, '{pwd}', 2, $4)`,
+    [hash, userId, sid, usedAt],
+  );
+  return hash;
+}
+
+const codesOf = async (userId: string): Promise<string[]> => {
+  const sql = 'SELECT code_hash FROM authorization_codes WHERE user_id = $1';
+  return (await pool.query(sql, [userId])).rows.map(row => row.code_hash);
+};
+const sessionsOf = async (userId: string) =>
+  (await pool.query('SELECT * FROM sso_sessions WHERE user_id = $1', [userId])).rows;
+
+/** Moves the clock; Postgres and its driver keep the real timers. */
+const later = (ms: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ms });
+
+describe('SsoService.start', () => {
+  it('stores only the hash of the cookie', async () => {
+    const userId = await addUser();
+    const { cookieValue, session } = await sso.start(userId, {});
+    expect(cookieValue).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const rows = await sessionsOf(userId);
+    expect(rows).toMatchObject([{ sid: session.sid, cookie_hash: sha256Hex(cookieValue) }]);
+    expect(JSON.stringify(rows)).not.toContain(cookieValue);
+  });
+
+  it('keeps the sid and changes the cookie when the same user logs in again', async () => {
+    const userId = await addUser();
+    const first = await sso.start(userId, {});
+    const code = await addCode(userId, first.session.sid);
+    later(11 * HOUR);
+    const second = await sso.start(userId, { previous: first.cookieValue });
+    expect(second.session.sid).toBe(first.session.sid);
+    expect(second.session.authTimeMs).toBeGreaterThanOrEqual(first.session.authTimeMs + 11 * HOUR);
+    expect(await sso.find(first.cookieValue)).toBeUndefined();
+    expect(await codesOf(userId)).toEqual([code]);
+    later(11 * HOUR); // 22 hours after the first login: the 12 hours started again
+    expect(await sso.find(second.cookieValue)).toEqual(second.session);
+  });
+
+  it('ends the previous session when a different user logs in', async () => {
+    const [ada, eve] = [await addUser(), await addUser()];
+    const first = await sso.start(ada, {});
+    await addCode(ada, first.session.sid);
+    const second = await sso.start(eve, { previous: first.cookieValue });
+    expect(second.session.sid).not.toBe(first.session.sid);
+    expect(await sso.find(first.cookieValue)).toBeUndefined();
+    expect(await sessionsOf(ada)).toEqual([]);
+    expect(await codesOf(ada)).toEqual([]);
+    expect(await sso.find(second.cookieValue)).toMatchObject({ userId: eve });
+  });
+
+  it('starts a new session when the previous cookie is unknown', async () => {
+    const userId = await addUser();
+    const { cookieValue } = await sso.start(userId, { previous: 'made up' });
+    expect(await sso.find(cookieValue)).toMatchObject({ userId, amr: ['pwd'], restricted: false });
+  });
+
+  it('gives each of two simultaneous logins with one previous cookie a session', async () => {
+    const userId = await addUser();
+    const { cookieValue: previous } = await sso.start(userId, {});
+    const both = await Promise.all([1, 2].map(() => sso.start(userId, { previous })));
+    for (const { cookieValue, session } of both) {
+      expect(await sso.find(cookieValue)).toEqual(session);
+    }
+  });
+
+  it('refuses a disabled or unknown user, and leaves the previous session alone', async () => {
+    const [ada, eve] = [await addUser(), await addUser()];
+    const { cookieValue: previous } = await sso.start(ada, {});
+    await users.setDisabled(eve, true);
+    await expect(sso.start(eve, { previous })).rejects.toThrow(SessionRefused);
+    await expect(sso.start(randomUUID(), { previous })).rejects.toThrow(SessionRefused);
+    expect(await sso.find(previous)).toMatchObject({ userId: ada });
+    expect(await sessionsOf(eve)).toEqual([]);
+  });
+
+  it('refuses a session that does not match whether the password must change', async () => {
+    // The password was replaced, or changed, after the login read the user.
+    await expect(sso.start(await addUser(true), {})).rejects.toThrow(SessionRefused);
+    await expect(sso.start(await addUser(false), { restricted: true })).rejects.toThrow(
+      SessionRefused,
+    );
+  });
+
+  it('waits for a "disable user" in progress, and then refuses', async () => {
+    const userId = await addUser();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('UPDATE users SET disabled = true WHERE id = $1', [userId]);
+      const outcome = sso.start(userId, {}).then(
+        () => 'started',
+        (error: unknown) => error,
+      );
+      expect(await Promise.race([outcome, setTimeout(200, 'waiting')])).toBe('waiting');
+      await client.query('COMMIT');
+      expect(await outcome).toBeInstanceOf(SessionRefused);
+    } finally {
+      client.release(true);
+    }
+  });
+
+  it('leaves no session when it races "disable user"', async () => {
+    for (let round = 0; round < 10; round++) {
+      const userId = await addUser();
+      const disable = async () => {
+        await users.setDisabled(userId, true);
+        await sso.endAllForUser(userId);
+      };
+      await Promise.allSettled([sso.start(userId, {}), disable(), sso.start(userId, {})]);
+      expect(await sessionsOf(userId)).toEqual([]);
+    }
+  });
+});
+
+describe('SsoService.find', () => {
+  it('returns the session, and nothing for a missing or unknown cookie', async () => {
+    const userId = await addUser();
+    const { cookieValue, session } = await sso.start(userId, {});
+    expect(session).toEqual({
+      sid: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      userId,
+      authTimeMs: expect.any(Number),
+      amr: ['pwd'],
+      restricted: false,
+    });
+    expect(await sso.find(cookieValue)).toEqual(session);
+    expect(await sso.find(undefined)).toBeUndefined();
+    expect(await sso.find('')).toBeUndefined();
+    expect(await sso.find(sha256Hex(cookieValue))).toBeUndefined();
+  });
+
+  it('returns nothing after 12 hours', async () => {
+    const { cookieValue } = await sso.start(await addUser(), {});
+    later(12 * HOUR - 1000);
+    expect(await sso.find(cookieValue)).toBeDefined();
+    later(1000);
+    expect(await sso.find(cookieValue)).toBeUndefined();
+  });
+
+  it('returns nothing for a disabled user', async () => {
+    const userId = await addUser();
+    const { cookieValue } = await sso.start(userId, {});
+    await users.setDisabled(userId, true);
+    expect(await sso.find(cookieValue)).toBeUndefined();
+  });
+
+  it('never returns a restricted session; findRestricted returns nothing else', async () => {
+    const restricted = await sso.start(await addUser(true), { restricted: true });
+    const full = await sso.start(await addUser(), {});
+    expect(await sso.find(restricted.cookieValue)).toBeUndefined();
+    expect(await sso.findRestricted(restricted.cookieValue)).toEqual(restricted.session);
+    expect(restricted.session.restricted).toBe(true);
+    expect(await sso.findRestricted(full.cookieValue)).toBeUndefined();
+  });
+
+  it('keeps a restricted session for 15 minutes, of an enabled user', async () => {
+    const userId = await addUser(true);
+    const { cookieValue } = await sso.start(userId, { restricted: true });
+    later(HOUR / 4 - 1000);
+    expect(await sso.findRestricted(cookieValue)).toBeDefined();
+    later(1000);
+    expect(await sso.findRestricted(cookieValue)).toBeUndefined();
+    vi.useRealTimers();
+    await users.setDisabled(userId, true);
+    expect(await sso.findRestricted(cookieValue)).toBeUndefined();
+  });
+});
+
+describe('SsoService.end and endAllForUser', () => {
+  it('ends one session with its unused codes; used ones stay to detect a replay', async () => {
+    const userId = await addUser();
+    const [one, two] = [await sso.start(userId, {}), await sso.start(userId, {})];
+    await addCode(userId, one.session.sid);
+    const used = await addCode(userId, one.session.sid, 1);
+    const other = await addCode(userId, two.session.sid);
+    await sso.end(one.session.sid);
+    expect(await sso.find(one.cookieValue)).toBeUndefined();
+    expect(await sso.find(two.cookieValue)).toBeDefined();
+    expect((await codesOf(userId)).sort()).toEqual([used, other].sort());
+  });
+
+  it('ends every session of one user only', async () => {
+    const [ada, eve] = [await addUser(), await addUser()];
+    const sessions = [await sso.start(ada, {}), await sso.start(ada, {})];
+    const kept = await sso.start(eve, {});
+    await addCode(ada, sessions[0]!.session.sid);
+    const keptCode = await addCode(eve, kept.session.sid);
+    await sso.endAllForUser(ada);
+    expect(await sessionsOf(ada)).toEqual([]);
+    expect(await codesOf(ada)).toEqual([]);
+    expect(await sso.find(kept.cookieValue)).toEqual(kept.session);
+    expect(await codesOf(eve)).toEqual([keptCode]);
+  });
+});

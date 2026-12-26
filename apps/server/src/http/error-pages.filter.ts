@@ -4,20 +4,49 @@ import {
   type ExceptionFilter,
   HttpException,
   Logger,
+  UnauthorizedException,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 
 const INVALID_REQUEST = { message: 'invalid request' } as const;
 
-const TEXTS = new Map<number, { title: string; text: string }>([
+interface PageText {
+  title: string;
+  text: string;
+}
+
+const TEXTS = new Map<number, PageText>([
   [400, { title: 'Bad request', text: 'The server could not understand the request.' }],
-  [403, { title: 'Request refused', text: 'Reload the page and try again.' }],
+  [401, { title: 'You are signed out', text: 'Sign in and try again.' }],
+  [
+    403,
+    {
+      title: 'Request refused',
+      text: 'You have no access to this page, or it is out of date. Reload it and try again.',
+    },
+  ],
   [404, { title: 'Page not found', text: 'There is nothing at this address.' }],
   [413, { title: 'Request too large', text: 'The data sent is too large.' }],
   [415, { title: 'Unsupported format', text: 'The server cannot read this kind of data.' }],
-  [429, { title: 'Too many requests', text: 'Wait a minute and try again.' }],
+  [429, { title: 'Too many requests', text: 'Try again later.' }],
 ]);
-const UNEXPECTED = { title: 'Something went wrong', text: 'Try again in a moment.' };
+const UNEXPECTED: PageText = { title: 'Something went wrong', text: 'Try again in a moment.' };
+
+/** An error whose page says more than the text of its status. Never put user input in it. */
+export class PageException extends HttpException {
+  constructor(
+    status: number,
+    readonly page: PageText,
+  ) {
+    super(page.title, status);
+  }
+}
+
+/** Sends a browser that is not signed in to the login page. */
+export class SignInRedirect extends UnauthorizedException {}
+
+const textOf = (exception: unknown, status: number): PageText =>
+  exception instanceof PageException ? exception.page : (TEXTS.get(status) ?? UNEXPECTED);
 
 /**
  * Every error as a page for browsers, or as one constant body for everything else: neither
@@ -37,18 +66,21 @@ export class ErrorPagesFilter implements ExceptionFilter {
       res.destroy(); // half a response must not look like a whole one
       return;
     }
+    if (exception instanceof SignInRedirect) {
+      res.redirect(303, '/login');
+      return;
+    }
     if (!http.getRequest<Request>().headers.accept?.includes('text/html')) {
       res.status(status).json(INVALID_REQUEST);
       return;
     }
-    this.page(res, status);
+    this.page(res, status, textOf(exception, status));
   }
 
-  private page(res: Response, status: number): void {
+  private page(res: Response, status: number, text: PageText): void {
     res.setHeader('Cache-Control', 'no-store');
     // A copy: Express and hbs write into the object they render.
-    const page = { ...(TEXTS.get(status) ?? UNEXPECTED) };
-    res.status(status).render('error', page, (error, html) => {
+    res.status(status).render('error', { ...text }, (error, html) => {
       if (!error) {
         res.send(html);
         return;

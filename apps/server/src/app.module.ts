@@ -16,13 +16,17 @@ import { ENVELOPE, type Envelope, EnvelopeModule } from '@mik3dev/nestjs-auth/en
 import { PasswordModule } from '@mik3dev/nestjs-auth/password';
 import type { Response } from 'express';
 import type { Pool, QueryConfig } from 'pg';
-import type { ServerConfig } from './config.js';
+import { SERVER_CONFIG, type ServerConfig } from './config.js';
+import { HomeController } from './console/home.controller.js';
 import { DbModule, PG_POOL } from './db/pool.js';
 import { CsrfGuard } from './http/csrf.guard.js';
 import { DbKeyStore } from './keys/db-key-store.js';
 import { openOrCreateSecret } from './keys/sealed-secrets.js';
+import { LoginController } from './login/login.controller.js';
 import { SetupController } from './setup/setup.controller.js';
 import { SetupService } from './setup/setup.service.js';
+import { AdminGuard } from './sso/admin.guard.js';
+import { SsoService } from './sso/sso.service.js';
 import { UsersRepository } from './users/users.repository.js';
 
 // `query_timeout` is read per query by pg, but @types/pg only declares it on the client.
@@ -51,17 +55,21 @@ class HealthController {
   }
 }
 
-// Per address. Applied only where a route asks for ThrottlerGuard. No rate-limit headers.
+// Per address. Applied only where a route asks for ThrottlerGuard; the login routes set their own
+// numbers. No rate-limit headers: they would tell which limit was hit.
 const throttlerModule = (): DynamicModule =>
   ThrottlerModule.forRoot({ setHeaders: false, throttlers: [{ ttl: 60_000, limit: 5 }] });
 
-// Global guards run in the order listed: the CSRF check stays first.
+// Global guards run in the order listed: a forged post is refused before the session is read.
+// Rate limits are route guards, which Nest runs later, but only public routes have them, and
+// AdminGuard lets those through without touching the database.
 const guards = ({ issuer }: ServerConfig) => [
   {
     provide: APP_GUARD,
     inject: [Reflector],
     useFactory: (reflector: Reflector) => new CsrfGuard(reflector, issuer),
   },
+  { provide: APP_GUARD, useClass: AdminGuard },
 ];
 
 // A key verifies for this long after the last token it signed has expired.
@@ -147,8 +155,14 @@ export class AppModule {
         authenticationModule(config),
         throttlerModule(),
       ],
-      controllers: [HealthController, SetupController],
-      providers: [...guards(config), UsersRepository, SetupService],
+      controllers: [HealthController, SetupController, LoginController, HomeController],
+      providers: [
+        { provide: SERVER_CONFIG, useValue: config },
+        ...guards(config),
+        UsersRepository,
+        SetupService,
+        SsoService,
+      ],
     };
   }
 }

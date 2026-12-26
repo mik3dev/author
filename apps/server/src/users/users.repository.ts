@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
-import { PG_POOL } from '../db/pool.js';
+import { inTransaction, PG_POOL } from '../db/pool.js';
 
 // Adapted from the library example's `src/storage/pg/pg-users.repository.ts`.
 
@@ -118,6 +118,24 @@ export class UsersRepository {
     );
   }
 
+  /** Stores the upgraded hash of the same password, unless `verified` was replaced meanwhile. */
+  async upgradeHash(id: string, verified: string, hash: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2',
+      [id, verified, hash],
+    );
+  }
+
+  /** Replaces a temporary password by the user's own; false when `temporary` is not it any more. */
+  async replaceTemporaryPassword(id: string, temporary: string, hash: string): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `UPDATE users SET password_hash = $3, must_change_password = false
+       WHERE id = $1 AND password_hash = $2 AND must_change_password`,
+      [id, temporary, hash],
+    );
+    return rowCount === 1;
+  }
+
   setDisabled(id: string, disabled: boolean): Promise<'ok' | 'last-admin'> {
     return this.setFlag(id, 'disabled', disabled, disabled);
   }
@@ -159,20 +177,10 @@ export class UsersRepository {
    * One at a time across servers: "is there another admin?" and the write that depends on the
    * answer must not interleave.
    */
-  private async serialized<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    let failed = true;
-    try {
-      // Read committed: what runs after the lock sees what its previous holder committed.
-      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+  private serialized<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
+    return inTransaction(this.pool, async client => {
       await client.query(`SELECT pg_advisory_xact_lock('users'::regclass::oid::bigint)`);
-      const result = await run(client);
-      await client.query('COMMIT');
-      failed = false;
-      return result;
-    } finally {
-      // A failed client is closed, which also rolls its transaction back.
-      client.release(failed);
-    }
+      return run(client);
+    });
   }
 }

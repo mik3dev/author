@@ -1,0 +1,57 @@
+import { randomUUID } from 'node:crypto';
+import { PasswordService } from '@mik3dev/nestjs-auth/password';
+import request from 'supertest';
+import { type User, UsersRepository } from '../src/users/users.repository.js';
+import type { TestServer } from './harness.js';
+
+export type Browser = ReturnType<typeof request.agent>;
+export type Account = User & { password: string };
+
+let addresses = 0;
+
+/** Keeps cookies and sends what a browser sends. Each one has its own IP: the limits are per IP. */
+export function openBrowser({ url }: Pick<TestServer, 'url'>): Browser {
+  const n = ++addresses;
+  return request
+    .agent(url)
+    .set('accept', 'text/html')
+    .set('origin', url)
+    .set('x-forwarded-for', `10.1.${n >> 8}.${n & 255}`);
+}
+
+export async function addAccount(
+  { app }: Pick<TestServer, 'app'>,
+  options: Partial<Pick<User, 'isAdmin' | 'mustChangePassword'>> = {},
+): Promise<Account> {
+  const password = `pass ${randomUUID()}`;
+  const user = await app.get(UsersRepository).create({
+    email: `${randomUUID()}@example.com`,
+    name: 'Ada',
+    passwordHash: await app.get(PasswordService).hash(password),
+    isAdmin: false,
+    mustChangePassword: false,
+    ...options,
+  });
+  if (user === 'duplicate') throw new Error('duplicate');
+  return { ...user, password };
+}
+
+export const login = (
+  browser: Browser,
+  { email, password }: { email: string; password: string },
+  hidden: { request?: string } = {},
+) =>
+  browser
+    .post('/login')
+    .type('form')
+    .send({ email, password, ...hidden });
+
+export const changePassword = (
+  browser: Browser,
+  password: string,
+  hidden: { request?: string } = {},
+) =>
+  browser
+    .post('/login/password')
+    .type('form')
+    .send({ password, ...hidden });

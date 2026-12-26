@@ -19,6 +19,9 @@ export interface ServerConfig {
   };
 }
 
+/** Injection token of the server's config. */
+export const SERVER_CONFIG = Symbol('SERVER_CONFIG');
+
 type Env = Readonly<Record<string, string | undefined>>;
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);

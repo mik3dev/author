@@ -6,7 +6,7 @@ import {
   Module,
   type OnApplicationShutdown,
 } from '@nestjs/common';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 
 /** Injection token of the app's Postgres pool. */
 export const PG_POOL = Symbol('PG_POOL');
@@ -21,6 +21,25 @@ export function createPool(url: string): Pool {
   // An idle client error must not crash the process; constant message, no details.
   pool.on('error', () => logger.warn('Postgres idle client error'));
   return pool;
+}
+
+/** Runs `run` in one transaction. Read committed: after waiting for a lock it sees the new data. */
+export async function inTransaction<T>(
+  pool: Pool,
+  run: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  let failed = true;
+  try {
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+    const result = await run(client);
+    await client.query('COMMIT');
+    failed = false;
+    return result;
+  } finally {
+    // A failed client is closed, which also rolls its transaction back.
+    client.release(failed);
+  }
 }
 
 /** Makes the pool injectable everywhere and ends it once the app has stopped serving. */
