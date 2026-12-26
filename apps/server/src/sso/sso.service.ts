@@ -127,18 +127,13 @@ export class SsoService {
       userId,
     ]);
     if (user.rowCount === 0) return false;
-    const holdSession = async (): Promise<boolean> => {
-      const { rowCount } = await client.query(
-        `SELECT FROM sso_sessions
-          WHERE sid = $1 AND user_id = $2 AND NOT restricted AND expires_at > $3
-            FOR SHARE`,
-        [sid, userId, Date.now()],
-      );
-      return rowCount === 1;
-    };
-    // Twice: a new login of the same user replaces the row and keeps the `sid`. Whoever waited for
-    // the old row finds it gone, and only a new statement sees the new one.
-    return (await holdSession()) || holdSession();
+    const session = await client.query(
+      `SELECT FROM sso_sessions
+        WHERE sid = $1 AND user_id = $2 AND NOT restricted AND expires_at > $3
+          FOR SHARE`,
+      [sid, userId, Date.now()],
+    );
+    return session.rowCount === 1;
   }
 
   /** With every refresh token issued under it, in all apps. */
@@ -158,8 +153,9 @@ export class SsoService {
   }
 
   /**
-   * Ends the session of the browser's previous cookie. Returns its sid when it was the same user's,
-   * so that a later logout still reaches what was issued under it. An expired session counts too.
+   * Ends the session of the browser's previous cookie, if it is another user's. Returns the sid of
+   * the same user's, locked for `insert` to write over: so a later logout still reaches what was
+   * issued under it. An expired session counts too.
    */
   private async endPrevious(
     client: PoolClient,
@@ -167,7 +163,7 @@ export class SsoService {
     cookieValue: string,
   ): Promise<string | undefined> {
     const { rows } = await client.query<{ sid: string; userId: string }>(
-      'DELETE FROM sso_sessions WHERE cookie_hash = $1 RETURNING sid, user_id AS "userId"',
+      'SELECT sid, user_id AS "userId" FROM sso_sessions WHERE cookie_hash = $1 FOR UPDATE',
       [sha256Hex(cookieValue)],
     );
     const [previous] = rows;
@@ -177,6 +173,10 @@ export class SsoService {
     return undefined;
   }
 
+  /**
+   * Also writes over the row of a `sid` that goes on. Not DELETE and INSERT: whoever waits for the
+   * row, to end or to hold the session, goes on with its new version, and would miss a new row.
+   */
   private async insert(
     client: PoolClient,
     { sid, userId, authTimeMs, amr, restricted }: SsoSession,
@@ -186,7 +186,14 @@ export class SsoService {
     await client.query(
       `INSERT INTO sso_sessions
          (sid, cookie_hash, user_id, auth_time_ms, amr, restricted, credential_hash, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (sid) DO UPDATE SET
+         cookie_hash = EXCLUDED.cookie_hash,
+         auth_time_ms = EXCLUDED.auth_time_ms,
+         amr = EXCLUDED.amr,
+         restricted = EXCLUDED.restricted,
+         credential_hash = EXCLUDED.credential_hash,
+         expires_at = EXCLUDED.expires_at`,
       [
         sid,
         cookieHash,

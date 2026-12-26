@@ -298,7 +298,7 @@ describe('a change that lands while the code is being exchanged', () => {
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 0 });
   });
 
-  // The login puts a new row with the same `sid` in place of the one that the exchange waits for.
+  // The login writes over the row that the exchange waits for, and keeps its `sid`.
   it('gives tokens when the same user is just signing in again', async () => {
     const scene = await newExchange();
     const code = await newCode(server, scene);

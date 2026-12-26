@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import type { Pool } from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { sha256Hex } from '../opaque.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import { UsersRepository } from '../users/users.repository.js';
-import { SessionRefused, SsoService } from './sso.service.js';
+import { SessionRefused, type SsoSession, SsoService } from './sso.service.js';
 
 const HOUR = 3_600_000;
 const db = usePgTestDb();
@@ -132,6 +133,74 @@ describe('SsoService.start', () => {
     const both = await Promise.all([1, 2].map(() => start(userId, { previous })));
     for (const { cookieValue, session } of both) {
       expect(await sso.find(cookieValue)).toEqual(session);
+    }
+  });
+
+  it('gives the sid to the first of two logins with one previous cookie', async () => {
+    const userId = await addUser();
+    const first = await start(userId);
+    const previous = first.cookieValue;
+    const login = await loginUntilWaitedFor(sso, pool, { userId, previous });
+    const [one, two] = await Promise.all([login.done, start(userId, { previous })]);
+    expect(one.session.sid).toBe(first.session.sid);
+    expect(two.session.sid).not.toBe(first.session.sid);
+    expect(await sso.find(one.cookieValue)).toEqual(one.session);
+    expect(await sso.find(two.cookieValue)).toEqual(two.session);
+    expect(await sso.find(previous)).toBeUndefined();
+  });
+
+  it('keeps the sid of an expired previous session', async () => {
+    const userId = await addUser();
+    const first = await start(userId);
+    later(13 * HOUR);
+    expect(await sso.find(first.cookieValue)).toBeUndefined();
+    const second = await start(userId, { previous: first.cookieValue });
+    expect(second.session.sid).toBe(first.session.sid);
+    expect(await sso.find(second.cookieValue)).toEqual(second.session);
+  });
+
+  it('puts a restricted session in place of a full one, and the reverse', async () => {
+    const userId = await addUser();
+    const full = await start(userId);
+    await users.setPassword(userId, 'temporary', true);
+    const restricted = await start(userId, {
+      passwordHash: 'temporary',
+      restricted: true,
+      previous: full.cookieValue,
+    });
+    expect(await sso.find(full.cookieValue)).toBeUndefined();
+    expect(await sso.find(restricted.cookieValue)).toBeUndefined();
+    expect(await sso.findRestricted(restricted.cookieValue)).toEqual({
+      ...restricted.session,
+      credentialHash: sha256Hex('temporary'),
+    });
+    await users.setPassword(userId, 'chosen', false);
+    const again = await start(userId, {
+      passwordHash: 'chosen',
+      previous: restricted.cookieValue,
+    });
+    expect(await sso.findRestricted(restricted.cookieValue)).toBeUndefined();
+    expect(await sso.find(again.cookieValue)).toEqual(again.session);
+    expect(await sessionsOf(userId)).toMatchObject([
+      { sid: full.session.sid, restricted: false, credential_hash: null },
+    ]);
+  });
+
+  it('waits for a logout in progress, and does not bring its sid back', async () => {
+    const userId = await addUser();
+    const first = await start(userId);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM sso_sessions WHERE sid = $1', [first.session.sid]);
+      const login = start(userId, { previous: first.cookieValue });
+      await untilBlockedBy(pool, client);
+      await client.query('COMMIT');
+      const { session } = await login;
+      expect(session.sid).not.toBe(first.session.sid);
+      expect(await sessionsOf(userId)).toMatchObject([{ sid: session.sid }]);
+    } finally {
+      client.release(true);
     }
   });
 
@@ -302,6 +371,24 @@ describe('SsoService.end and endAllForUser', () => {
     expect(await sso.find(cookieValue)).toEqual(session);
     expect(await codesOf(userId)).toEqual([code]);
     expect(await isAlive(token)).toBe(true);
+  });
+
+  it.each([
+    ['end', ({ sid }: SsoSession) => sso.end(sid)],
+    ['endAllForUser', ({ userId }: SsoSession) => sso.endAllForUser(userId)],
+  ])('%s waits for a login of the same user in progress, and ends it too', async (_, end) => {
+    const userId = await addUser();
+    const first = await start(userId);
+    await addCode(userId, first.session.sid);
+    const token = await addRefreshToken(userId, first.session.sid);
+    const login = await loginUntilWaitedFor(sso, pool, { userId, previous: first.cookieValue });
+    const [second] = await Promise.all([login.done, end(first.session)]);
+    expect(second.session.sid).toBe(first.session.sid);
+    expect(await sso.find(first.cookieValue)).toBeUndefined();
+    expect(await sso.find(second.cookieValue)).toBeUndefined();
+    expect(await sessionsOf(userId)).toEqual([]);
+    expect(await codesOf(userId)).toEqual([]);
+    expect(await isAlive(token)).toBe(false);
   });
 
   it('ends one session with its unused codes; used ones stay to detect a replay', async () => {

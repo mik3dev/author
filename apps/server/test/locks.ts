@@ -23,7 +23,7 @@ export async function untilBlockedBy(pool: Pool, holder: PoolClient): Promise<nu
 }
 
 /**
- * A login of the user in the browser of `previous`. Returns when it has replaced the row of that
+ * A login of the user in the browser of `previous`. Returns when it has written over the row of that
  * session; `done` when somebody waited for the row, and the login committed.
  */
 export async function loginUntilWaitedFor(
@@ -35,13 +35,13 @@ export async function loginUntilWaitedFor(
     insert(client: PoolClient, ...rest: unknown[]): Promise<void>;
   };
   const insert = inner.insert.bind(sso);
-  const replaced = Promise.withResolvers<void>();
+  const written = Promise.withResolvers<void>();
   vi.spyOn(inner, 'insert').mockImplementationOnce(async (client, ...rest) => {
     await insert(client, ...rest);
-    replaced.resolve();
+    written.resolve();
     await untilBlockedBy(pool, client);
   });
   const done = sso.start(userId, { passwordHash: 'hash', previous });
-  await Promise.race([replaced.promise, done]);
+  await Promise.race([written.promise, done]);
   return { done };
 }
