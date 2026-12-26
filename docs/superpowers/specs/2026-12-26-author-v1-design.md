@@ -1,0 +1,335 @@
+# author v1 design
+
+- **Date:** 2026-12-26
+- **Status:** Approved by the owner on 2026-12-26
+- **Scope:** the `author` repository, plus the list of changes it is expected to cause in [`mik3dev/nestjs-authentication-module`](https://github.com/mik3dev/nestjs-authentication-module) ("the library")
+
+Marks used below: **[owner]** is something the owner said or approved in conversation. **[call]** is a decision made while writing this, open to correction.
+
+## 1. Intent
+
+`author` is a small self-hosted identity server. You register your apps in it, and they delegate login to it. It behaves like Zitadel with a single organization [owner].
+
+It exists for two reasons, in this order [owner]:
+
+1. **Exercise the library for real.** Building an identity server on it should expose missing features, wrong assumptions and rough edges, so that they are fixed in the library when they are the library's responsibility.
+2. **Be an open-source portfolio project.** A visitor should be able to try it in minutes.
+
+### Success looks like
+
+- From a clean clone, with only Docker installed: `docker compose up`, register an app, log in through it [owner]. Target: under 5 minutes, no file to edit first.
+- `docs/library-gaps.md` lists every gap found, with evidence and an outcome (fixed in the library, planned, or "not the library's job" with the reason).
+- The library's 1.0.0 API freeze ([#39](https://github.com/mik3dev/nestjs-authentication-module/issues/39)) is decided with what `author` taught, not before.
+
+## 2. Goals, non-goals, anti-goals
+
+**Goals (v1)**
+
+- OAuth 2.1 authorization server, following `draft-ietf-oauth-v2-1-18` (it is still a draft, and the README must say which revision is followed).
+- The minimum of OpenID Connect that makes it an identity server: `id_token`, discovery, userinfo, logout.
+- Three app types, each fixing its flow [owner]: web, SPA/native, service.
+- One login shared by all apps (SSO).
+- An admin console for apps, users and signing keys.
+- A demo app that is both a client and a protected API, so both halves of the library are used.
+
+**Non-goals (v1)**
+
+- Multiple organizations [owner].
+- Public sign-up, email delivery, self-service password reset [owner].
+- MFA, passkeys, social login [owner]. Each is a later round, and each is a candidate library package.
+- Consent screen: every app belongs to the operator [owner].
+- Login methods chosen per app. They are global [owner].
+- Roles or permissions per app [call]. Only "is this user a console admin" exists, and it never appears in tokens.
+- Token introspection, dynamic client registration, PAR, DPoP, device flow, `private_key_jwt`, front/back-channel logout [call].
+- More than one server instance at a time [call]. Rate limiting is in memory.
+
+**Anti-goals** (failure even if it "works")
+
+- Reimplementing in `author` something the library already does, just because it is easier.
+- A workaround for a library gap that nobody wrote down.
+- Default passwords, keys or secrets committed to the repository.
+- A security shortcut in the demo path that a visitor could copy into production without noticing.
+
+## 3. Constraints
+
+- NestJS 12 (ESM), Node >= 24.7.0, pnpm [owner].
+- `@mik3dev/nestjs-auth`, `@mik3dev/auth-crypto`, `@mik3dev/auth-password` and `@mik3dev/auth-envelope`, **installed from npm like any external user** (today `1.0.0-alpha.3`). No `link:` or workspace link to the library's checkout [call].
+- Code, UI, README and docs in English, MIT license, matching the library [call].
+- Issues, pull requests and releases in the library repository are made only with the owner's explicit go-ahead, following that repository's rules.
+
+## 4. Approaches
+
+The question was where the OAuth/OIDC protocol code lives.
+
+| | Approach | Trade-off |
+|---|---|---|
+| A | Inside `author`, on top of the published library | Finds gaps from day one, the way an external user would. Security-sensitive protocol code is ours to maintain |
+| B | First a new OAuth server package in the library, with a thin `author` on top | Most reusable. The API gets designed before it has a real consumer, and 1.0.0 is delayed |
+| C | Mount `oidc-provider` in Nest | Fastest and mature. It issues tokens and manages keys and sessions itself, so the library would hardly be exercised. Rejected: it defeats the main reason |
+
+**Picked [owner]: start as A, and grow the library along the way.** Growing it, including with a new package, is part of the work and not a later phase, as long as it is necessary and justified. Section 5 says how that is judged.
+
+## 5. What moves into the library
+
+**Rule [call, shown to the owner].** Something belongs in the library when all three hold:
+
+1. Another app, without `author`'s database or screens, would need it too.
+2. It is security or protocol behaviour that is easy to get wrong.
+3. It works without knowing how users or apps are stored.
+
+It becomes a **new package** only if, in addition, it does not fit the purpose of the four existing ones and `author` already uses it.
+
+**Process for each gap**
+
+1. Record it in `docs/library-gaps.md`: what is missing, the evidence (a spec section or a failing test), where it belongs.
+2. With the owner's go-ahead, open an issue in the library. The change ships in a new alpha, and `author` upgrades.
+3. Until then `author` may use a workaround. It is marked in code with `// GAP(Gn)` and linked from the log. Upgrading means deleting the workaround.
+
+### Gaps already known
+
+Found by reading the library's source and the published `alpha.3` types. They have not been reproduced with a failing test yet: that is the first step for each one.
+
+| Id | Gap | Evidence | Goes to | Workaround in `author` |
+|---|---|---|---|---|
+| G1 | Guards answer 401 without `WWW-Authenticate` | OAuth 2.1 §5.3.1 (MUST) | `nestjs-auth` | An exception filter in the server and the demo |
+| G2 | One fixed `aud` per issuer | RFC 9068 §5: distinct resources need distinct `aud` | `nestjs-auth` | One `AuthenticationService` built per audience (§8.2) |
+| G3 | `refreshSession` takes no client and consumes the token before anyone can check it | OAuth 2.1 §4.3 (MUST bind to the client) | `nestjs-auth` | `client_id` column, checked before calling it |
+| G4 | Access tokens are `at+jwt` without `client_id` | RFC 9068 §2.2 (REQUIRED) | `nestjs-auth` | Passed through `claims` |
+| G5 | A `KeyStore` has a single active key, so Ed25519 and RS256 cannot both sign | OIDC Discovery §3: RS256 MUST be offered for `id_token` | `auth-crypto` | Composite key store (§8.4) |
+| G6 | `issueSession` returns neither the family id nor the `jti` | OAuth 2.1 §4.1.3: SHOULD revoke tokens of a replayed code | `nestjs-auth` (the planned `onAuthEvent` exposes the family id, but not in the return value) | Look the family up by token hash; decode our own token |
+| G7 | `issueSession` always stores a refresh token and requires `amr` | Does not fit `client_credentials`, nor apps with refresh turned off (§7.1): a live token would be stored that nobody received | `nestjs-auth` | `signJwt` from `auth-crypto` |
+| G8 | Verification accepts exactly one expected audience | `/userinfo` must accept tokens issued for any app's API | `auth-crypto`, `nestjs-auth` | §8.3 |
+| G9 | The CSRF check only runs for tokens read by the library's cookie extractor | Login and console forms need the same check | `nestjs-auth` | Same rule, reimplemented in a small guard |
+| G10 | Postgres stores exist only as example code | Every production user must copy them | **Stays in the app**: already decided in the library's spec §14 (branch `docs/spec-v1-gaps`) | Adapted from `examples/auth-server`, with its contract tests |
+| G11 | The sealed, rotating key store exists only as an example, and rotates in memory | A restart brings a rotated-out key back | **Stays in the app** [call], for the same reason as G10: it needs a database schema | Database-backed store (§8.4) |
+| G12 | `refreshSession` does not tell the app that a token was reused | Library issue [#37](https://github.com/mik3dev/nestjs-authentication-module/issues/37); `onAuthEvent` is already designed there | `nestjs-auth` | `author`'s own store logs it when `consume` returns `reused` |
+| G13 | No OAuth/OIDC server protocol | Not in the library's scope today | New package, strong candidate | `src/oauth/` (§8.1) |
+
+G2, G3, G4, G6 and G7 all touch `issueSession` or `refreshSession`, so they should be looked at together, before the freeze in #39.
+
+Logged without proposing a change:
+
+- Not needed by v1: token lifetimes per session, narrowing the scope on refresh, tolerance for two concurrent refreshes with the same token, verifying an expired `id_token_hint`.
+- Not the library's job: its global guard authenticates tokens only, so a server with browser sessions needs its own default-deny guard (§8.2).
+
+## 6. The first five minutes
+
+```
+$ docker compose up
+  author    http://localhost:3000   server + console
+  demo      http://localhost:3001   test app + protected API
+  postgres  (not published on the host)
+
+1. The author log prints a one-time setup code.
+   http://localhost:3000/setup asks for the code, a name, an email and a
+   password, and creates the first admin.
+
+2. Console > Apps > New
+     Name             [ Demo                           ]
+     Type             (•) Web  ( ) SPA / native  ( ) Service
+     Redirect URI     [ http://localhost:3001/callback ]
+     Post-logout URI  [ http://localhost:3001/         ]
+     API audience     [ http://localhost:3001/api      ]
+     [ Create ]       client_id 8f2c...   client_secret (shown once)
+
+3. The demo's home page shows the three values to paste above, and asks for
+   the client_id and client_secret.          [ Test login ]
+
+4. author asks for email and password (or not, if there is already a session).
+
+5. The demo shows "Hello, Ada", the decoded tokens, and
+     [ Call API ]   [ Refresh token ]   [ Log out ]
+```
+
+Two fields were not in the sketch the owner approved [call]. Without "API audience", the demo API could not tell a token meant for it from one meant for another app, which is the point of G2. Without "Post-logout URI", logging out could not return to the demo.
+
+## 7. Behaviour
+
+### 7.1 Apps
+
+| Type | Grants | Client authentication | Redirect URIs |
+|---|---|---|---|
+| Web | `authorization_code`, `refresh_token` | Secret, by `client_secret_basic` or `client_secret_post` | Required, exact match |
+| SPA / native | `authorization_code`, `refresh_token` | None (public client) | Required, exact match, except that the port may vary for `127.0.0.1` and `[::1]` |
+| Service | `client_credentials` | Same as web | None |
+
+- PKCE with `S256` is required for every authorization request, web apps included. `plain` is rejected.
+- Redirect URIs: `https`, or `http` on a loopback host only, or a private-use scheme containing a period (SPA/native only). No fragments, no wildcards.
+- `client_id` is a random identifier. A secret is 32 random bytes, stored as SHA-256, shown once. Regenerating it invalidates the previous one at once.
+- **API audience:** an absolute URI, optional for web and SPA/native, required for service. It becomes the `aud` of the app's access tokens. When it is empty, `aud` is the issuer, and the token is only useful for `/userinfo`. A `resource` parameter is accepted only if it equals this value; otherwise the error is `invalid_target`.
+- **Scopes:** `openid`, `profile`, `email`, `offline_access`, plus a list of extra scopes per app. Unknown scopes are dropped, and the token response always states the granted `scope`. `openid` is needed to get an `id_token`. Service apps get only their extra scopes.
+- **Refresh tokens:** a per-app switch, on by default, independent of `offline_access`.
+- **Post-logout redirect URIs:** optional list, exact match.
+- An app can be disabled (every endpoint then refuses it) or deleted.
+- **Edits that take something away apply at once:** removing a scope, changing the API audience, turning refresh tokens off, or disabling the app revokes that app's refresh tokens. Its users go through `/authorize` again, usually without typing a password because of SSO. The library keeps the scopes granted at login for the life of a session, so without this a removed scope would keep being issued for up to 30 days.
+
+### 7.2 Endpoints
+
+| Path | Notes |
+|---|---|
+| `GET, POST /authorize` | `response_type=code` only. No CORS |
+| `POST /token` | The three grants. Form-encoded. `Cache-Control: no-store` |
+| `GET, POST /userinfo` | Bearer access token with scope `openid` |
+| `POST /revoke` | RFC 7009, for refresh and access tokens |
+| `GET, POST /end-session` | OIDC RP-initiated logout |
+| `GET /.well-known/openid-configuration` | The same document is served at `/.well-known/oauth-authorization-server` |
+| `GET /.well-known/jwks.json` | Served by the library's controller |
+| `/login`, `/setup`, `/console/*` | HTML |
+
+CORS is enabled on `/token`, `/userinfo`, `/revoke`, discovery and JWKS, without credentials, for the origins of the redirect URIs registered by SPA/native apps.
+
+### 7.3 Authorization and login
+
+1. `/authorize` validates the request. If the client or the redirect URI is invalid it shows an error page with status 400 and never redirects. Any other error goes back to the redirect URI. A repeated parameter is an error.
+2. The validated request is stored for 10 minutes, and the browser is sent with `303` to `/login?request=<id>`. The session cookie is looked at only there, never in `/authorize`: a `POST` coming from another site does not carry a `SameSite=Lax` cookie.
+3. With a valid SSO session the login page is skipped. `prompt=login`, or a session older than `max_age`, forces it. `prompt=none` without a usable session returns `login_required`; it works as a full-page navigation, not inside a hidden iframe. `login_hint` prefills the email. `display`, `ui_locales`, `claims_locales` and `acr_values` are accepted and ignored.
+4. Login checks email and password with the library's `PasswordService`: `verifyDummy` for unknown emails, `verifyAndRehash` otherwise. Every failure shows the same message. A user marked "must change password" does so before continuing.
+5. A successful login always issues a new cookie value. If the same user was already logged in, the session keeps its `sid` and its 12 hours start again, so a later logout still reaches the tokens issued before. If it is a different user, the previous session is ended first, exactly as a logout.
+6. The server answers `303` to the redirect URI with `code`, `state` and `iss`. The `iss` parameter is REQUIRED by draft-18 §4.1.2.
+
+**Authorization codes** are 32 random bytes, stored as SHA-256, valid for 60 seconds and usable once. They are bound to the client, redirect URI, PKCE challenge, nonce, user and SSO session. Consuming one is atomic. If a used code is presented again **in an otherwise valid request**, the tokens it produced are revoked. If anything else in the request is wrong, nothing is revoked (draft-18 §7.5.3 explains the denial of service this avoids).
+
+### 7.4 Tokens
+
+| Token | Format | Lifetime (default) |
+|---|---|---|
+| Access | JWT `at+jwt`, Ed25519 | 5 minutes |
+| ID | JWT, RS256 | 12 hours |
+| Refresh | Opaque, rotated on every use | 7 days sliding, 30 days in total |
+
+- Access token claims: the library's own, plus `client_id` and `sid`. For a service app, `sub` is the `client_id`.
+- ID token claims: `iss`, `sub`, `aud` (the `client_id`), `exp`, `iat`, `auth_time`, `amr`, `sid`, and `nonce` when it was sent. Profile data comes from `/userinfo`, not from the ID token.
+- `/userinfo` returns `sub`, plus `name` with scope `profile`, and `email` with `email_verified: false` with scope `email` (v1 verifies no emails).
+- A refresh returns a new access token and refresh token, and no ID token. A requested scope wider than the original is `invalid_scope`. A narrower one is accepted but not applied, and the response says so through `scope`.
+- A refresh token presented by the wrong client gets `invalid_grant` and is **not** consumed, so another client cannot burn it.
+- `sid` is a public identifier of the SSO session. It is not the cookie value.
+
+### 7.5 Logout and revocation
+
+- `POST /end-session` answers `303` to the same request as a `GET`, for the cookie reason in 7.3.
+- `/end-session` with a valid `id_token_hint` for the current session logs out directly. Otherwise (no hint, expired hint, other session) it asks the user to confirm. It redirects only to a registered post-logout URI whose app is identified by a valid hint, or by `client_id` after confirmation.
+- Logging out deletes the SSO session and revokes every refresh token issued under it, in all apps.
+- Refresh tokens may outlive the SSO session (30 days against 12 hours), so that apps do not ask for a login every day. Once the session has expired, `/end-session` can no longer reach them: an app that logs a user out should call `/revoke` with its own refresh token first, and the demo does.
+- An expired `id_token_hint` counts as no hint. OIDC recommends accepting it for recent sessions; asking the user to confirm is the simpler, safe choice.
+- Disabling a user or resetting their password deletes their SSO sessions and revokes all their refresh tokens.
+- Access tokens already issued stay valid at the APIs until they expire (5 minutes at most). `/revoke` on an access token takes effect only in `author` itself. The README states this limit.
+- `/revoke` answers 200 for unknown tokens, and refuses a token that belongs to another client.
+
+### 7.6 Console
+
+- **Apps:** list, create, edit, regenerate secret, disable, delete.
+- **Users:** list, create (the server generates a temporary password, shown once, to be changed at first login), disable, reset password, close sessions, grant or remove admin. The last active admin cannot be disabled or demoted.
+- **Keys:** current, next and retiring keys, and a rotate button.
+
+Only users with the admin flag can enter. The flag is stored on the user and never emitted in any token, so an app's API cannot mistake it for a role of its own.
+
+### 7.7 First start
+
+- With no admin in the database, the server generates a setup code on every start, keeps it in memory and prints it to the log. `/setup` needs it. Once an admin exists, `/setup` answers 404.
+- Signing keys and the password pepper are generated on the first start, sealed with the master key (KEK) and stored in Postgres.
+
+## 8. Structure
+
+```
+apps/
+  server/
+    src/
+      oauth/      protocol rules: no Nest, no database, no HTTP objects
+      http/       controllers for the endpoints in 7.2
+      login/  setup/  console/
+      apps/  users/  sso/  tokens/  keys/  db/
+    views/  public/  migrations/
+  demo/
+docs/
+  library-gaps.md
+compose.yaml
+```
+
+### 8.1 `src/oauth/`
+
+Holds the rules that will probably become a library package (G13): validating an authorization request against a client, redirect URI matching, PKCE, parsing client authentication, scope resolution, OAuth error shapes, discovery metadata. Pure functions over plain data. It imports neither Nest nor `pg`, and a lint rule enforces that, so moving it later is a move and not a rewrite. It must not grow abstractions for hypothetical users: the package's API is designed when it is extracted.
+
+### 8.2 Issuing tokens
+
+The library issues sessions and rotates refresh tokens. `author` never writes its own rotation.
+
+- `AuthenticationModule` is registered with the issuer as `audience` and `globalGuard: false`. It provides the JWKS route and the session service.
+- The server has its own global guard: every route requires the SSO session of an active admin, unless it is marked with the library's `@Public()` (its metadata key is exported). The library's guard reads tokens and not browser sessions, so with it every console route would have had to be public. The library's guards are exercised in the demo's API.
+- For another audience, `author` builds an `AuthenticationService` directly, with the same stores and that audience, and keeps one per audience (G2). This relies on a constructor the library does not document for apps, which is part of the evidence for G2.
+- `client_id` and `sid` travel in the session's `claims`. The refresh token store copies them into columns, used for the client check (G3) and for logout.
+- Service tokens and ID tokens are signed with `signJwt` from `auth-crypto`.
+
+### 8.3 `/userinfo`
+
+The route is outside the library's guard, because the guard accepts a single audience (G8). It reads `aud` from the unverified token, checks that it is the issuer or a registered API audience, and then calls `verifyJwt` with exactly that audience, the `at+jwt` type and the revocation check. Nothing from the token is used before `verifyJwt` succeeds.
+
+### 8.4 Keys
+
+Two independent key lines, stored sealed in Postgres: Ed25519 for access tokens and RS256 (3072 bits) for ID tokens. Each has active, next and retiring keys. The key store given to the library signs with the Ed25519 line and publishes both. A second one signs ID tokens.
+
+Rotation promotes `next`, creates a new `next`, and keeps the old key for verification for at least the longest lifetime of the tokens it signed. It is one database transaction, survives restarts, and is refused within 15 minutes of the previous one, so clients caching the JWKS always know the new key.
+
+### 8.5 SSO session
+
+A random opaque value in a cookie, stored as SHA-256 on the server, with an absolute lifetime of 12 hours. The cookie is `HttpOnly`, `SameSite=Lax` (the login starts with a navigation from another site), `Secure` and `__Host-` prefixed. When the issuer is `http` on a loopback host, the last two are dropped, because not every browser accepts them there.
+
+This is `author`'s own code. Server-side browser sessions are an explicit non-goal of the library.
+
+### 8.6 Database
+
+Postgres through `pg` with plain SQL, no ORM [call, shown to the owner]. The atomic consume of refresh tokens already exists as SQL in the library's example. Migrations are numbered `.sql` files, applied at startup under an advisory lock. The server prunes old rows every hour, with two exceptions that keep replay detection working: a used authorization code is kept until the refresh family it produced can no longer be alive, and the rules in the comments of the library's example `schema.sql` apply to `refresh_tokens` and `revoked_families` (which therefore needs a timestamp column).
+
+Tables: `users`, `apps`, `sso_sessions`, `authorization_requests`, `authorization_codes`, `refresh_tokens`, `revoked_families`, `revoked_jtis`, `signing_keys`, `sealed_secrets`.
+
+### 8.7 Pages
+
+Handlebars templates rendered by Nest, which escape by default. Login, setup and logout are plain HTML forms and work without JavaScript. The console uses htmx, served by the server itself, on top of normal forms.
+
+### 8.8 Demo app
+
+A separate Nest app, and the second consumer of the library:
+
+- **Client side:** uses `openid-client`, an independent implementation, so `author` is checked by code we did not write.
+- **API side:** `/api/hello`, protected by the library's `AuthenticationClientModule` with the audience `http://localhost:3001/api`.
+- From inside Docker, `localhost:3000` is not `author`. The browser uses the public issuer URL, and the demo's own requests are redirected to `http://author:3000` by a custom `fetch` given to `openid-client`, while the `iss` it validates is still the public one.
+- Both that `fetch` and the API side's `jwksUrl` use plain `http` between containers, which needs `allowInsecureRequests` and `allowInsecureJwksUrl`. They are enabled only by an explicit variable, `DEMO_INSECURE_HTTP=1`, set in `compose.yaml` with a comment saying it must not be copied to production.
+- App credentials pasted in the form are kept in memory only.
+- If the token has another audience, "Call API" shows the 401 and explains which field to fix.
+
+## 9. Security requirements
+
+- **Secrets in Compose:** a one-shot service generates the database password and the KEK into a volume if they are missing, and never overwrites them. Postgres and `author` read them from files. In production the operator provides the KEK file. If the database has sealed data and the KEK does not open it, startup fails with a clear message and regenerates nothing.
+- **Rate limits:** login by IP and by account (as in the library's `auth-server` example), setup and `/token` by IP.
+- **CSRF:** every state-changing form requires `Sec-Fetch-Site: same-origin` or a matching `Origin`.
+- **Headers:** a Content-Security-Policy without inline scripts or `eval`, `frame-ancestors 'none'`, `Referrer-Policy: same-origin` (with `no-referrer` browsers send `Origin: null` on form posts, and the CSRF check above would lose its fallback). Browsers may apply `form-action` to the redirect that follows the login form, so on that page it must also allow the origin of the validated redirect URI.
+- **Issuer:** `https`, or `http` only on a loopback host. Anything else fails at startup.
+- **Input:** bodies capped at 10 KB, validated at the boundary, with errors that do not echo the input.
+- **Logs:** never tokens, codes, secrets, passwords or cookies. The setup code is the only exception. Login success and failure, refresh reuse, code replay, key rotation and admin actions are logged as structured events.
+
+## 10. Verification
+
+- **Unit:** all of `src/oauth/`, including each rejection in 7.1 and 7.3.
+- **Integration, against a real Postgres:** each grant, code replay (both variants), refresh by the wrong client, concurrent use of one code and of one refresh token, rotation followed by a restart, logout revoking other apps' refresh tokens, startup with the wrong KEK.
+- **End to end:** the walkthrough in section 6, in a browser, against `docker compose up`. It runs in CI.
+- **Coverage:** 80% or more.
+- **Interoperability:** `openid-client`, an independent implementation, drives the demo and the integration tests.
+- **OpenID conformance suite: not in v1, and PKCE is always mandatory** [owner]. The suite's Basic OP plan does not send PKCE in its default request, so with PKCE mandatory nearly every test would stop at `/authorize`. It also requires `https`. The alternative, a per-app switch to stop requiring PKCE from web apps that use `nonce`, was considered and declined.
+
+## 11. Suggested order
+
+1. Repository, Compose with generated secrets, database, keys, setup.
+2. Walking skeleton: one web app inserted by a script, `/authorize`, login, `/token`, `id_token`, and the demo logging in.
+3. Console: apps, users, keys.
+4. Refresh, revocation, logout, service apps, and the demo's API.
+5. README, end-to-end test in CI.
+
+After steps 2 and 4: review `docs/library-gaps.md` with the owner and decide which changes go to the library, and whether `src/oauth/` is ready to be extracted.
+
+Later rounds, one at a time: TOTP, passkeys, social login, email with sign-up and password reset.
+
+## 12. Left to the builder
+
+- Exact column types, indexes, file names, module boundaries inside `apps/server`, and visual style (sober, accessible, light and dark).
+- Environment variable names and validation, as long as errors name the variable and never its value.
+- Linter, formatter and CI details. The library's setup is a good default.
+- htmx version, and how partial responses are organized.
