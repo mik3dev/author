@@ -21,6 +21,7 @@ import {
 } from '../../test/token-client.js';
 import { AppsService } from '../apps/apps.service.js';
 import { newOpaque } from '../opaque.js';
+import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import { PgTokenRevocationStore } from '../tokens/pg-token-revocation.store.js';
 
 const API = 'https://api.example';
@@ -128,6 +129,25 @@ describe('/revoke', () => {
     await revoke(server, scene, refresh_token).expect(200);
     await expectEnded(scene);
     await refresh(server, scene, body.refresh_token).expect(400);
+    expect(reused()).toEqual([]);
+  });
+
+  it('ends a refresh that has used its token and not stored the new one yet', async () => {
+    const reused = captureEvents('refresh.reused');
+    const scene = await newScene(server);
+    const { refresh_token } = await firstTokens(server, scene);
+    const store = server.app.get(PgRefreshTokenStore);
+    const save = store.save.bind(store);
+    vi.spyOn(store, 'save').mockImplementationOnce(async record => {
+      await revoke(server, scene, refresh_token).expect(200);
+      await save(record);
+    });
+    // The refresh was first, so it gets its answer. The new token is worth nothing.
+    const { body } = await refresh(server, scene, refresh_token).expect(200);
+    expect(body.refresh_token).not.toBe(refresh_token);
+    const next = await refresh(server, scene, body.refresh_token).expect(400);
+    expect(next.body).toEqual(INVALID_GRANT);
+    await expectEnded(scene);
     expect(reused()).toEqual([]);
   });
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { request as httpRequest, type IncomingMessage } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
@@ -213,6 +214,34 @@ describe('a login', () => {
       expect((await browser.get('/')).text).toContain(`<h1>Hello, ${greeting}</h1>`);
       vi.restoreAllMocks();
     }
+  });
+
+  it('is no login when /userinfo never answers', async () => {
+    const silent = createServer(() => {}).listen(0, '127.0.0.1');
+    await once(silent, 'listening');
+    const { port } = silent.address() as AddressInfo;
+    const send = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) =>
+      String(input).endsWith('/userinfo')
+        ? send(`http://127.0.0.1:${port}/userinfo`, init)
+        : send(input, init),
+    );
+    const [browser, author] = [openBrowser(demo), openBrowser(server)];
+    const app = await register();
+    const url = await start(browser, { client_id: app.clientId, client_secret: app.secret });
+    const callback = await atAuthor(author, url);
+    // The limit of the demo, only shorter: it holds for each request, and /userinfo is the last.
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const limits = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(300));
+    const warn = vi.spyOn(Logger.prototype, 'warn');
+    const res = await browser.get(pathOf(callback)).expect(502);
+    expect(limits.mock.lastCall).toEqual([10_000]);
+    expect(res.text).toContain('did not tell the demo who you are');
+    expect(warn).toHaveBeenCalledWith('Login failed: /userinfo OAUTH_TIMEOUT');
+    expect(cookieOf(res)).toBe('');
+    expect((await browser.get('/')).text).not.toContain('Hello,');
+    silent.closeAllConnections();
+    silent.close();
   });
 
   const refusal = { 'www-authenticate': 'Bearer error="invalid_token"' };
