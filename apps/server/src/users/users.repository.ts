@@ -119,6 +119,7 @@ export class UsersRepository {
   }
 
   /** Stores the upgraded hash of the same password; false when `verified` was replaced meanwhile. */
+  // GAP(G15): the library's example writes it unconditionally, over a password changed meanwhile.
   async upgradeHash(id: string, verified: string, hash: string): Promise<boolean> {
     const { rowCount } = await this.pool.query(
       'UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2',
