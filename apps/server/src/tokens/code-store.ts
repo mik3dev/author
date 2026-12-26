@@ -100,20 +100,21 @@ export class CodeStore {
   }
 
   /**
-   * Remembers what the code produced. `replayed`: somebody used the code again in the meantime, and
-   * did not get to know these tokens, so the caller must revoke them. The same when the code is
-   * gone: its app was deleted.
+   * Remembers what the code produced. Unless 'ok', nobody else will know these tokens, so the caller
+   * must revoke them. 'replayed': somebody used the code again in the meantime. 'gone': the code was
+   * deleted, with its app.
    */
   async linkTokens(
     code: string,
     { familyId, jti, accessExpiresAt }: LinkedTokens,
-  ): Promise<{ replayed: boolean }> {
+  ): Promise<'ok' | 'replayed' | 'gone'> {
     const { rows } = await this.pool.query<{ replayed: boolean }>(
       `UPDATE authorization_codes SET family_id = $2, access_jti = $3, access_expires_at = $4
         WHERE code_hash = $1 RETURNING replayed_at IS NOT NULL AS replayed`,
       [sha256Hex(code), familyId, jti, accessExpiresAt],
     );
-    return { replayed: rows[0]?.replayed ?? true };
+    if (rows[0] === undefined) return 'gone';
+    return rows[0].replayed ? 'replayed' : 'ok';
   }
 }
 

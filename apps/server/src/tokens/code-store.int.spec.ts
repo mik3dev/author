@@ -103,7 +103,7 @@ describe('CodeStore', () => {
     const code = await codes.create(grant);
     expect(await codes.consume(code)).toBe('ok');
     const linked = tokens();
-    expect(await codes.linkTokens(code, linked)).toEqual({ replayed: false });
+    expect(await codes.linkTokens(code, linked)).toBe('ok');
     expect(await codes.consume(code)).toEqual({ replayed: linked });
     later(3600 * SECOND);
     expect(await codes.consume(code)).toEqual({ replayed: linked });
@@ -121,14 +121,14 @@ describe('CodeStore', () => {
     const code = await codes.create(grant);
     expect(await codes.consume(code)).toBe('ok');
     expect(await codes.consume(code)).toEqual({ replayed: {} });
-    expect(await codes.linkTokens(code, tokens())).toEqual({ replayed: true });
+    expect(await codes.linkTokens(code, tokens())).toBe('replayed');
   });
 
-  it('reports a replay when the code is gone, because its app was deleted', async () => {
+  it('tells a code that is gone, because its app was deleted, from a replay', async () => {
     const { app } = await apps.create(appInput());
     const code = await codes.create({ ...grant, clientId: app.clientId });
     await codes.consume(code);
     await apps.delete(app.clientId);
-    expect(await codes.linkTokens(code, tokens())).toEqual({ replayed: true });
+    expect(await codes.linkTokens(code, tokens())).toBe('gone');
   });
 });

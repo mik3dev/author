@@ -132,10 +132,10 @@ export class TokenController {
     // burst of requests that hold one while they wait for another would lock the pool up. So what
     // changed in the meantime is looked for at the end. If this fails halfway, the code stays used.
     const issued = await this.issuer.issueForUser(userGrantOf(grant), withRefresh);
-    if ((await this.codes.linkTokens(code, issued)).replayed) {
-      throw await this.replayed(grant, issued);
-    }
-    if (!(await this.flow.stillHolds(grant, issued.refreshToken !== undefined))) {
+    const link = await this.codes.linkTokens(code, issued);
+    if (link === 'replayed') throw await this.replayed(grant, issued);
+    const hasRefreshToken = issued.refreshToken !== undefined;
+    if (link === 'gone' || !(await this.flow.stillHolds(grant, hasRefreshToken))) {
       await this.issuer.revoke(issued);
       throw invalidGrant();
     }

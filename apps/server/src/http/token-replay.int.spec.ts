@@ -174,6 +174,11 @@ describe('a change that lands while the code is being exchanged', () => {
     ['a password reset', ({ grant }) => server.app.get(SsoService).endAllForUser(grant.userId)],
     ['a disabled app', ({ app }) => apps().setDisabled(app.clientId, true)],
     ['a deleted app', ({ app }) => apps().delete(app.clientId)],
+    [
+      'a deleted code',
+      ({ app }) =>
+        server.pool.query('DELETE FROM authorization_codes WHERE client_id = $1', [app.clientId]),
+    ],
     ['another redirect URI', edit({ redirectUris: ['https://app.example/other'] })],
     ['another audience', edit({ audience: 'https://other.example' })],
     ['a removed scope', edit({ extraScopes: [] })],
@@ -205,10 +210,11 @@ describe('a change that lands while the code is being exchanged', () => {
       return result;
     });
     const issue = vi.spyOn(server.app.get(TokenIssuer), 'issueForUser');
-    watchReplays();
+    const replays = watchReplays();
     const res = await exchange(server, scene, code).expect(400);
     expect(res.body.error).toBe('invalid_grant');
     await expectNothingAlive(scene, issue.mock.results[0]!.value as Promise<IssuedTokens>);
+    expect(replays()).toEqual([]);
   });
 
   it.each(CHANGES)('%s after the save leaves no token alive', async (_, change) => {
@@ -221,10 +227,11 @@ describe('a change that lands while the code is being exchanged', () => {
       await change(scene);
     });
     const issue = vi.spyOn(server.app.get(TokenIssuer), 'issueForUser');
-    watchReplays();
+    const replays = watchReplays();
     const res = await exchange(server, scene, code).expect(400);
     expect(res.body.error).toBe('invalid_grant');
     await expectNothingAlive(scene, issue.mock.results[0]!.value as Promise<IssuedTokens>);
+    expect(replays()).toEqual([]);
   });
 
   describe('and holds the session', () => {
