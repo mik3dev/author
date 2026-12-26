@@ -6,7 +6,7 @@ import { defineConfig } from 'eslint/config';
 const OAUTH_ONLY = 'src/oauth/ imports only node:crypto and its own files.';
 
 export default defineConfig([
-  { ignores: ['**/dist/**', '**/coverage/**', '.superpowers/**'] },
+  { ignores: ['**/dist/**', '**/coverage/**', '**/public/htmx.min.js', '.superpowers/**'] },
   {
     files: ['**/*.{js,mjs,cjs,ts,mts,cts}'],
     extends: [js.configs.recommended],

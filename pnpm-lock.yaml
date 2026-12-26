@@ -264,6 +264,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: ^5.1.2
         version: 5.1.2(vitest@5.1.2)
+      htmx.org:
+        specifier: ^2.0.11
+        version: 2.0.11
       openid-client:
         specifier: ^6.9.1
         version: 6.9.1
@@ -1207,6 +1210,9 @@ packages:
   hookified@3.3.0:
     resolution: {integrity: sha512-7itCHBx6OrPuJRWo+0DpqQUg5D065a+njwbfZnjg6+Hkhvrsgbo5B9ZLRVn6EaAIzy94pqPp9YuOPPtfQsBg0Q==}
     engines: {node: '>=22.18.0'}
+
+  htmx.org@2.0.11:
+    resolution: {integrity: sha512-Thx/WtpeOQqSrqBCw/A1cwGJGg4UrVa3+sW0GmrM3p4gJgO89ecH4qtbnyzDDWFvBTqjnIMCgELTNt636dtamA==}
 
   http-errors@2.0.1:
     resolution: {integrity: sha512-4FbRdAX+bSdmo4AUFuS0WNiPz8NgFt+r8ThgNWmlrjQjt1Q7ZR9+zTlce2859x4KSXrwIsaeTqDoKQmtP8pLmQ==}
@@ -2830,6 +2836,8 @@ snapshots:
   hookified@1.15.1: {}
 
   hookified@3.3.0: {}
+
+  htmx.org@2.0.11: {}
 
   http-errors@2.0.1:
     dependencies:

@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module.js';
 import type { ServerConfig } from './config.js';
 import { migrate } from './db/migrate.js';
@@ -13,12 +16,26 @@ const BODY_LIMIT = '10kb';
 const VIEWS = join(import.meta.dirname, '..', 'views');
 const PUBLIC = join(import.meta.dirname, '..', 'public');
 
+/** hbs has no types: the instance that Express renders with, for its partials. */
+const hbs = createRequire(import.meta.url)('hbs') as {
+  registerPartial(name: string, source: string): void;
+};
+
+/** Tells the templates that htmx asked: what it swaps in has to take the focus itself. */
+function markBoosted(req: Request, res: Response, next: NextFunction): void {
+  res.locals.boosted = req.headers['hx-request'] === 'true';
+  next();
+}
+
 function configure(app: NestExpressApplication, config: ServerConfig): void {
   // Ahead of Express: static files, parser errors and its own 404 carry the headers too.
   app.getHttpServer().prependListener('request', securityHeaders);
   app.useStaticAssets(PUBLIC, { prefix: ASSETS_PREFIX, index: false, redirect: false });
   app.setBaseViewsDir(VIEWS);
   app.setViewEngine('hbs');
+  const fields = join(VIEWS, 'console', 'app-fields.hbs');
+  hbs.registerPartial('app-fields', readFileSync(fields, 'utf8'));
+  app.use(markBoosted);
   // Errors that reach Express itself never show a stack, whatever NODE_ENV says.
   app.set('env', 'production');
   app.useBodyParser('urlencoded', { extended: false, limit: BODY_LIMIT });

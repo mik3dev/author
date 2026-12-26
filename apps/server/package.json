@@ -7,7 +7,7 @@
     "node": ">=24.7.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node copy-assets.mjs && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
     "test:unit": "vitest run --exclude '**/*.int.spec.ts'",
@@ -36,6 +36,7 @@
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
     "@vitest/coverage-v8": "^5.1.2",
+    "htmx.org": "^2.0.11",
     "openid-client": "^6.9.1",
     "supertest": "^7.3.2",
     "typescript": "^6.0.3",

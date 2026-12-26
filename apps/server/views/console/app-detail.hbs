@@ -1,0 +1,80 @@
+<p class="back"><a href="/console/apps">← Apps</a></p>
+<div class="page-head">
+  <h1 tabindex="-1"{{#if boosted}}{{#unless problems}} autofocus{{/unless}}{{/if}}>{{app.name}}</h1>
+  {{#if app.disabled}}<span class="badge">Disabled</span>{{/if}}
+</div>
+{{#if problems}}
+<div class="summary" role="alert" tabindex="-1" autofocus>
+  <p><strong>Nothing was saved.</strong> Check these fields:</p>
+  <ul>
+    {{#each problems}}<li><a href="#{{field}}">{{label}}</a></li>{{/each}}
+  </ul>
+</div>
+{{/if}}
+{{#if secret}}
+<section class="panel secret" aria-labelledby="secret-title">
+  <h2 id="secret-title">Client secret</h2>
+  <p>Copy it now: it will not be shown again. If it is lost, make a new one.</p>
+  <code class="value" id="client-secret">{{secret}}</code>
+</section>
+{{/if}}
+<section class="panel" aria-labelledby="client-title">
+  <h2 id="client-title">Client configuration</h2>
+  <dl>
+    <dt>client_id</dt>
+    <dd><code class="value" id="client-id">{{app.clientId}}</code></dd>
+    <dt>Issuer</dt>
+    <dd><code class="value">{{issuer}}</code></dd>
+    <dt>Type</dt>
+    <dd>{{app.typeLabel}}</dd>
+    <dt>Token endpoint authentication</dt>
+    <dd>
+      {{#if app.public}}<code>none</code>. A public app has no secret; it proves itself with PKCE.
+      {{else}}<code>client_secret_basic</code> or <code>client_secret_post</code>{{/if}}
+    </dd>
+  </dl>
+</section>
+{{#if secret}}
+<p class="actions"><a class="button" href="/console/apps/{{app.clientId}}">Done</a></p>
+{{else}}
+<section aria-labelledby="settings-title">
+  <h2 id="settings-title">Settings</h2>
+  <form class="panel" method="post" action="/console/apps/{{app.clientId}}">
+{{> app-fields}}
+    <div class="actions">
+      <button type="submit">Save changes</button>
+    </div>
+  </form>
+</section>
+<section aria-labelledby="access-title">
+  <h2 id="access-title">Access</h2>
+  <div class="panel rows">
+    {{#unless app.public}}
+    <form class="row" method="post" action="/console/apps/{{app.clientId}}/secret">
+      <p><strong>Client secret</strong><br><span class="hint">A new one replaces the old: the old secret stops working at once.</span></p>
+      <button class="secondary" type="submit">Regenerate secret</button>
+    </form>
+    {{/unless}}
+    {{#if app.disabled}}
+    <form class="row" method="post" action="/console/apps/{{app.clientId}}/enable">
+      <p><strong>Disabled</strong><br><span class="hint">Every endpoint refuses this app until it is enabled again.</span></p>
+      <button class="secondary" type="submit">Enable app</button>
+    </form>
+    {{else}}
+    <form class="row" method="post" action="/console/apps/{{app.clientId}}/disable">
+      <p><strong>Enabled</strong><br><span class="hint">A disabled app is refused by every endpoint until it is enabled again.</span></p>
+      <button class="secondary" type="submit">Disable app</button>
+    </form>
+    {{/if}}
+  </div>
+</section>
+<section aria-labelledby="delete-title">
+  <h2 id="delete-title">Delete</h2>
+  <div class="panel rows danger-zone">
+    <form class="row" method="post" action="/console/apps/{{app.clientId}}/delete">
+      <p><strong>Delete this app</strong><br><span class="hint">You are asked to confirm first.</span></p>
+      <button class="danger" type="submit">Delete app…</button>
+    </form>
+  </div>
+</section>
+{{/if}}

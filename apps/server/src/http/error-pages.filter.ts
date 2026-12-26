@@ -70,17 +70,23 @@ export class ErrorPagesFilter implements ExceptionFilter {
       res.redirect(303, '/login');
       return;
     }
-    if (!http.getRequest<Request>().headers.accept?.includes('text/html')) {
+    const { headers, method } = http.getRequest<Request>();
+    // htmx asks with `Accept: */*`, and swaps what it gets into the page.
+    const htmx = headers['hx-request'] === 'true';
+    if (!htmx && !headers.accept?.includes('text/html')) {
       res.status(status).json(INVALID_REQUEST);
       return;
     }
+    // The address bar must keep a URL that a reload can get, and that of a form post is not one.
+    if (htmx && method !== 'GET' && method !== 'HEAD') res.setHeader('HX-Push-Url', 'false');
     this.page(res, status, textOf(exception, status));
   }
 
   private page(res: Response, status: number, text: PageText): void {
     res.setHeader('Cache-Control', 'no-store');
     // A copy: Express and hbs write into the object they render.
-    res.status(status).render('error', { ...text }, (error, html) => {
+    const signIn = status === 401;
+    res.status(status).render('error', { ...text, signIn }, (error, html) => {
       if (!error) {
         res.send(html);
         return;

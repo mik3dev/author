@@ -28,6 +28,7 @@ const PUBLIC = [
 const LAYERS = [
   '', // Nest's request hooks
   '', // the files of public/
+  'markBoosted', // only reads a header
   'urlencodedParser',
   'jsonParser',
   '', // Nest's 404

@@ -1,4 +1,4 @@
-<h1>{{title}}</h1>
+<h1{{#if boosted}} tabindex="-1" autofocus{{/if}}>{{title}}</h1>
 {{#if failed}}<p class="error" id="login-error" role="alert">The email or the password is not correct.</p>{{/if}}
 <form method="post" action="/login">
   {{#if request}}<input type="hidden" name="request" value="{{request}}">{{/if}}

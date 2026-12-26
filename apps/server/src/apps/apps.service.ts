@@ -152,7 +152,8 @@ export class AppsService {
     return app;
   }
 
-  private async existing(id: string): Promise<AppRecord> {
+  /** The app, or the 404 page. Disabled ones too. */
+  async existing(id: string): Promise<AppRecord> {
     const app = await this.apps.findByClientId(id);
     if (app === undefined) throw notFound();
     return app;

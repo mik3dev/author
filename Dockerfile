@@ -26,6 +26,7 @@ COPY --from=production-dependencies /app /app
 COPY --from=build /app/apps/server/dist dist
 COPY apps/server/migrations migrations
 COPY apps/server/views views
-COPY apps/server/public public
+# Not from the context: the build copies htmx into it.
+COPY --from=build /app/apps/server/public public
 USER node
 CMD ["node", "dist/main.js"]

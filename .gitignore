@@ -1,6 +1,7 @@
 node_modules/
 dist/
 coverage/
+apps/server/public/htmx.min.js
 .env
 .env.*
 *.log
