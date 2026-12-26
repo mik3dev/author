@@ -28,6 +28,7 @@ export class Sessions {
 
   /** A new session under a new id, which is what goes into the cookie. */
   create(session: DemoSession): string {
+    this.dropExpired(); // their secrets should not wait for a cookie that may never return
     const id = randomBytes(32).toString('base64url');
     this.entries.set(id, { session, expiresAt: Date.now() + this.ttlMs });
     // A Map lists its keys in the order they came in.
@@ -36,6 +37,10 @@ export class Sessions {
       this.entries.delete(oldest);
     }
     return id;
+  }
+
+  get size(): number {
+    return this.entries.size;
   }
 
   get(id: string | undefined): DemoSession | undefined {
@@ -54,5 +59,13 @@ export class Sessions {
 
   remove(id: string | undefined): void {
     if (id !== undefined) this.entries.delete(id);
+  }
+
+  /** All live as long, and a replacement keeps its place: the entries are in the order they expire. */
+  private dropExpired(): void {
+    for (const [id, { expiresAt }] of this.entries) {
+      if (expiresAt > Date.now()) return;
+      this.entries.delete(id);
+    }
   }
 }

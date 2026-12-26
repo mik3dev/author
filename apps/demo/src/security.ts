@@ -27,6 +27,8 @@ export function securityHeaders(issuer: string) {
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+// GAP(G9): a copy of the copy in apps/server/src/http/csrf.guard.ts. Close both together.
+
 /** The rule of author's own CSRF guard: a post has to come from a page of the demo. */
 export class CsrfGuard implements CanActivate {
   constructor(private readonly origin: string) {}

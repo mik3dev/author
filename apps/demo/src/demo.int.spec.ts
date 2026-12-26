@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 // The real server, with its own test harness and helpers: the demo is a client of what we ship.
 import { AppsService } from '../../server/src/apps/apps.service.js';
@@ -107,6 +110,26 @@ async function logIn(browser: Browser, author: Browser, { clientId, secret }: Re
 const cookieOf = (res: { headers: Record<string, unknown> }): string =>
   [res.headers['set-cookie']].flat().join('\n');
 
+/** The `name=value` that a response sets, to send back by hand. */
+const pairOf = (res: { headers: Record<string, unknown> }): string =>
+  cookieOf(res).split(';')[0] as string;
+
+/** The start page for exactly this `Cookie` header. */
+const homeWith = async (cookie: string, from = demo): Promise<string> =>
+  (await request(from.address).get('/').set('cookie', cookie).expect(200)).text;
+
+/** A session that holds `clientId`, as the cookie that a browser would send. */
+async function sessionFor(clientId: string, at = demo): Promise<string> {
+  const origin = at === demo ? demo.url : 'https://demo.example';
+  const res = await request(at.address)
+    .post('/login')
+    .set('origin', origin)
+    .type('form')
+    .send({ client_id: clientId })
+    .expect(303);
+  return pairOf(res);
+}
+
 const unescape = (html: string): string =>
   html.replaceAll('&quot;', '"').replaceAll('&#x3D;', '=').replaceAll('&amp;', '&');
 
@@ -206,15 +229,63 @@ describe('a login', () => {
     expect(old.text).not.toContain('Hello,');
   });
 
-  it('marks the cookie Secure when the demo is on https', async () => {
+  it('takes a cookie that comes twice for none: one of the two may be planted', async () => {
+    const [mine, planted] = [await sessionFor('mine'), await sessionFor('planted')];
+    expect(await homeWith(mine)).toContain('value="mine"');
+    for (const both of [`${planted}; ${mine}`, `${mine}; ${planted}`]) {
+      const page = await homeWith(both);
+      expect(page).not.toMatch(/value="(mine|planted)"/);
+    }
+  });
+
+  it('trims from a cookie only the spaces that a header allows', async () => {
+    const mine = await sessionFor('mine');
+    expect(await homeWith(`other=1;\t ${mine} ;x=2`)).toContain('value="mine"');
+    // Not the demo's cookie to a browser, so not to the demo either.
+    expect(await homeWith(`\u00a0${mine}`)).not.toContain('value="mine"');
+  });
+
+  it('marks the cookie Secure and __Host- when the demo is on https', async () => {
     const secure = await startDemo({ publicUrl: 'https://demo.example' });
-    const res = await openBrowser({ url: 'https://demo.example', address: secure.address })
+    const mine = await sessionFor('mine', secure);
+    expect(mine).toMatch(/^__Host-author-demo=[\w-]{43}$/);
+    const res = await request(secure.address)
       .post('/login')
+      .set('origin', 'https://demo.example')
       .type('form')
-      .send({ client_id: 'x' })
+      .send({ client_id: 'x' });
+    expect(cookieOf(res)).toContain('; Path=/; HttpOnly; Secure; SameSite=Lax');
+    expect(await homeWith(mine, secure)).toContain('value="mine"');
+    // A cookie without the prefix may come from another host of the site.
+    expect(await homeWith(mine.replace('__Host-', ''), secure)).not.toContain('value="mine"');
+    const reset = await request(secure.address)
+      .post('/start-over')
+      .set('origin', 'https://demo.example')
       .expect(303);
-    expect(cookieOf(res)).toContain('; Secure');
+    expect(cookieOf(reset)).toMatch(/^__Host-author-demo=;.*Secure/);
     await secure.app.close();
+  });
+
+  it('keeps the credentials when a login is started twice at once', async () => {
+    const [browser, author] = [openBrowser(demo), openBrowser(server)];
+    const app = await register();
+    const { res } = await logIn(browser, author, app);
+    const signedInCookie = pairOf(res);
+    const again = () =>
+      request(demo.address)
+        .post('/login')
+        .set('origin', demo.url)
+        .set('cookie', signedInCookie)
+        .type('form')
+        .send({});
+    // A double click: the second request leaves before the first one's cookie arrives.
+    const twice = await Promise.all([again(), again()]);
+    for (const started of twice) {
+      expect(started.status).toBe(303);
+      expect(new URL(started.headers.location as string).origin).toBe(server.url);
+      expect(await homeWith(pairOf(started))).toContain(`value="${app.clientId}"`);
+    }
+    expect((await again()).status).toBe(303);
   });
 
   it('can be tested again without a password, and then forgotten', async () => {
@@ -308,6 +379,18 @@ describe('a login that fails', () => {
     await browser.get(pathOf(await atAuthor(author, url))).expect(303);
   });
 
+  it('takes only the query of a request target that names a whole address', async () => {
+    const { port } = new URL(demo.url);
+    const sent = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path: 'http://evil.example/callback?state=x',
+    }).end();
+    const [res] = (await once(sent, 'response')) as [IncomingMessage];
+    res.resume();
+    expect(res.statusCode).toBe(400);
+  });
+
   it('says that author cannot be reached', async () => {
     const lost = await startDemo({ internalIssuerUrl: `http://127.0.0.1:${await freePort()}` });
     const warn = vi.spyOn(Logger.prototype, 'warn');
@@ -329,18 +412,33 @@ describe('a login that fails', () => {
     await other.app.close();
   });
 
-  it('logs no secret, code or cookie', async () => {
+  it('logs no secret, code, cookie or token', async () => {
     const lines: unknown[] = [];
-    for (const level of ['log', 'warn', 'error'] as const) {
+    for (const level of ['log', 'warn', 'error', 'debug', 'verbose'] as const) {
       vi.spyOn(Logger.prototype, level).mockImplementation((...args) => void lines.push(args));
     }
     const [browser, author] = [openBrowser(demo), openBrowser(server)];
     const app = await register();
     const wrong = `wrong-${randomUUID()}`;
-    const { callback } = await logIn(browser, author, { ...app, secret: wrong });
+    const secrets = [wrong, app.secret];
+    for (const secret of [wrong, app.secret]) {
+      const started = await browser
+        .post('/login')
+        .type('form')
+        .send({ client_id: app.clientId, client_secret: secret });
+      const callback = await atAuthor(author, started.headers.location as string);
+      const done = await browser.get(pathOf(callback));
+      expect(done.status).toBe(secret === wrong ? 400 : 303);
+      secrets.push(new URL(callback).searchParams.get('code') as string);
+      // The values of the cookies of both answers.
+      for (const res of [started, done]) {
+        if (cookieOf(res)) secrets.push(pairOf(res).split('=')[1] as string);
+      }
+    }
     const logged = JSON.stringify(lines);
-    expect(logged).toContain('invalid_client');
-    expect(logged).not.toContain(wrong);
-    expect(logged).not.toContain(new URL(callback).searchParams.get('code'));
+    expect(logged).toContain('invalid_client'); // the failed login did leave its line
+    expect(secrets).toHaveLength(7);
+    for (const secret of secrets) expect(logged).not.toContain(secret);
+    expect(logged).not.toContain('eyJ'); // no token of the login that worked
   });
 });

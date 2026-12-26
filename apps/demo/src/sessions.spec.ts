@@ -27,6 +27,19 @@ describe('the sessions', () => {
     expect(sessions.get(id)).toBeUndefined();
   });
 
+  it('lets go of the expired ones when a new one arrives', () => {
+    vi.useFakeTimers();
+    const sessions = new Sessions(1000);
+    sessions.create(session('a'));
+    vi.advanceTimersByTime(500);
+    const b = sessions.create(session('b'));
+    sessions.replace(b, session('b2'));
+    vi.advanceTimersByTime(500);
+    sessions.create(session('c')); // `a` has expired, `b` not yet
+    expect(sessions.size).toBe(2);
+    expect(sessions.get(b)).toEqual(session('b2'));
+  });
+
   it('does not bring back what was removed', () => {
     const sessions = new Sessions();
     const id = sessions.create(session('a'));

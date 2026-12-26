@@ -1,19 +1,10 @@
 import { Controller, Get, Inject, Logger, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { DEMO_CONFIG, type DemoConfig } from './config.js';
+import { clearCookie, readCookie, setCookie } from './cookie.js';
 import { codeOf, type Failure, failureOf, STALE_LOGIN } from './failures.js';
 import { type Credentials, finishLogin, type LoginResult, startLogin } from './oidc.js';
 import { type DemoSession, Sessions } from './sessions.js';
-
-// Cookies are shared between the ports of a host: author's is called `author`.
-const COOKIE = 'author-demo';
-
-const sessionId = (req: Request): string | undefined =>
-  (req.headers.cookie ?? '')
-    .split(';')
-    .map(part => part.trim())
-    .find(part => part.startsWith(`${COOKIE}=`))
-    ?.slice(COOKIE.length + 1);
 
 /** A form field, trimmed: pasted values often carry a space. Undefined when absent or repeated. */
 function field(req: Request, name: string): string | undefined {
@@ -49,7 +40,7 @@ export class PagesController {
 
   @Get()
   home(@Req() req: Request, @Res() res: Response): void {
-    const session = this.sessions.get(sessionId(req));
+    const session = this.sessions.get(readCookie(req, this.config));
     if (session?.result) return res.render('signed-in', signedIn(session.result));
     const { publicUrl, issuer } = this.config;
     res.render('home', {
@@ -65,8 +56,8 @@ export class PagesController {
   /** From the form, or with no fields: again, with the credentials of this session. */
   @Post('login')
   async login(@Req() req: Request, @Res() res: Response): Promise<void> {
-    const old = sessionId(req);
-    const credentials = this.credentialsOf(req, this.sessions.get(old));
+    const current = this.sessions.get(readCookie(req, this.config));
+    const credentials = this.credentialsOf(req, current);
     if (!credentials) {
       return this.fail(res, {
         status: 400,
@@ -74,9 +65,12 @@ export class PagesController {
         text: 'The demo needs the client ID of the app that you registered in author.',
       });
     }
-    // Always a new session: nothing of an earlier login, and no id that somebody else chose.
-    const id = this.newSession(res, old, { credentials });
+    // Always a new session: nothing of an earlier login, and no id that somebody else chose. The old
+    // one stays until it expires: a second click arrives with its cookie, before the new one.
+    const id = this.newSession(res, { credentials });
     try {
+      // ponytail: one pending login per session, so with two tabs only the last one works. Keep the
+      // pending logins keyed by `state` if that ever matters.
       const { url, pending } = await startLogin(this.config, credentials);
       this.sessions.replace(id, { credentials, pending });
       res.redirect(303, url.href);
@@ -87,9 +81,12 @@ export class PagesController {
 
   @Get('callback')
   async callback(@Req() req: Request, @Res() res: Response): Promise<void> {
-    const id = sessionId(req);
+    const id = readCookie(req, this.config);
     const session = this.sessions.get(id);
-    const url = new URL(`${this.config.publicUrl}${req.originalUrl}`);
+    // The query only: a request target may also be a whole address, of any host.
+    const query = req.originalUrl.indexOf('?');
+    const url = new URL(`${this.config.publicUrl}/callback`);
+    url.search = query === -1 ? '' : req.originalUrl.slice(query);
     const pending = session?.pending;
     // What to check comes from the session, never from the request.
     if (!session || !pending || url.searchParams.get('state') !== pending.state) {
@@ -99,7 +96,8 @@ export class PagesController {
     this.sessions.replace(id as string, { credentials }); // used once, whatever happens next
     try {
       const result = await finishLogin(pending, url);
-      this.newSession(res, id, { credentials, result });
+      this.sessions.remove(id); // the id from before the login is worth nothing after it
+      this.newSession(res, { credentials, result });
       res.redirect(303, '/');
     } catch (error) {
       this.failLogin(res, error);
@@ -108,8 +106,8 @@ export class PagesController {
 
   @Post('start-over')
   startOver(@Req() req: Request, @Res() res: Response): void {
-    this.sessions.remove(sessionId(req));
-    res.clearCookie(COOKIE, this.cookieOptions());
+    this.sessions.remove(readCookie(req, this.config));
+    clearCookie(res, this.config);
     res.redirect(303, '/');
   }
 
@@ -121,16 +119,10 @@ export class PagesController {
       : { clientId, clientSecret: field(req, 'client_secret') ?? '' };
   }
 
-  private newSession(res: Response, old: string | undefined, session: DemoSession): string {
-    this.sessions.remove(old);
+  private newSession(res: Response, session: DemoSession): string {
     const id = this.sessions.create(session);
-    res.cookie(COOKIE, id, this.cookieOptions());
+    setCookie(res, this.config, id);
     return id;
-  }
-
-  private cookieOptions() {
-    const secure = this.config.publicUrl.startsWith('https:');
-    return { httpOnly: true, sameSite: 'lax' as const, path: '/', secure };
   }
 
   private failLogin(res: Response, error: unknown): void {
