@@ -23,7 +23,11 @@ export function createPool(url: string): Pool {
   return pool;
 }
 
-/** Runs `run` in one transaction. Read committed: after waiting for a lock it sees the new data. */
+/**
+ * Runs `run` in one transaction. Read committed: after waiting for a lock it sees the new data.
+ * ponytail: no query timeout, so a connection dropped without a word at COMMIT keeps the request
+ * waiting; `withKeyLock` shows the limit to add.
+ */
 export async function inTransaction<T>(
   pool: Pool,
   run: (client: PoolClient) => Promise<T>,

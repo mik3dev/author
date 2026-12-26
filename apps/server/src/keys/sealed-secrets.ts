@@ -1,40 +1,69 @@
 import { type Envelope, EnvelopeError } from '@mik3dev/auth-envelope';
-import type { Pool, PoolClient } from 'pg';
+import type { Pool, PoolClient, QueryConfig, QueryResult, QueryResultRow } from 'pg';
 
 export const signingKeyContext = (kid: string): string => `signing-key:${kid}`;
 const secretContext = (name: string): string => `secret:${name}`;
 
-// The idle limit is longer than generating the keys (RSA 3072) takes: the transaction waits for that.
-export const LOCK_LIMITS = { lockMs: 30_000, idleMs: 60_000 };
+// The idle limit is longer than generating the keys (RSA 3072) takes: the transaction waits for
+// that. No query here runs long, so a reply that takes `queryMs` is not coming: a connection dropped
+// without a word reports nothing by itself.
+const LOCK_LIMITS = { lockMs: 30_000, idleMs: 60_000, queryMs: 5000 };
+// What the wait for the lock gets on top of `lockMs`, so that Postgres says so first.
+const LOCK_REPLY_MS = 1000;
+
+/** The queries of one transaction of `withKeyLock`, each with a time limit. */
+export interface KeyClient {
+  query<R extends QueryResultRow = QueryResultRow>(
+    text: string,
+    values?: unknown[],
+  ): Promise<QueryResult<R>>;
+}
+
+const limited = (client: PoolClient, timeoutMs: number): KeyClient => ({
+  query: <R extends QueryResultRow>(text: string, values?: unknown[]) => {
+    // `pg` reads `query_timeout` per query, but @types/pg only declares it on the client.
+    const config: QueryConfig & { query_timeout: number } = {
+      text,
+      values,
+      query_timeout: timeoutMs,
+    };
+    return client.query<R>(config);
+  },
+});
 
 /**
  * Runs `task` in a transaction, one at a time across every server on this database: what is
  * created or rotated depends on what is already stored. A process that stops in the middle does
  * not keep the lock: Postgres ends its transaction after `idleMs`, and nobody waits past `lockMs`.
+ * No reply within `queryMs` is an error, to COMMIT too: then its outcome is unknown.
  */
 export async function withKeyLock<T>(
   pool: Pool,
-  task: (client: PoolClient) => Promise<T>,
-  { lockMs, idleMs } = LOCK_LIMITS,
+  task: (client: KeyClient) => Promise<T>,
+  limits: Partial<typeof LOCK_LIMITS> = {},
 ): Promise<T> {
+  const { lockMs, idleMs, queryMs } = { ...LOCK_LIMITS, ...limits };
   const client = await pool.connect();
   // The pool listens to idle clients only: without a listener, a connection lost between two
   // queries would end the process. The next query fails and reports it.
   const onError = (): void => undefined;
   client.on('error', onError);
+  const queries = limited(client, queryMs);
   let committed = false;
   try {
-    await client.query('BEGIN');
+    await queries.query('BEGIN');
     // Local to the transaction: the pool's connections keep their settings.
-    await client.query(
+    await queries.query(
       `SELECT set_config('lock_timeout', $1, true),
               set_config('idle_in_transaction_session_timeout', $2, true)`,
       [String(lockMs), String(idleMs)],
     );
     // Keyed by the table, so installations in different schemas do not wait for each other.
-    await client.query(`SELECT pg_advisory_xact_lock('signing_keys'::regclass::oid::bigint)`);
-    const result = await task(client);
-    await client.query('COMMIT');
+    await limited(client, lockMs + LOCK_REPLY_MS).query(
+      `SELECT pg_advisory_xact_lock('signing_keys'::regclass::oid::bigint)`,
+    );
+    const result = await task(queries);
+    await queries.query('COMMIT');
     committed = true;
     return result;
   } finally {
@@ -62,7 +91,7 @@ export async function openSealed(
  * Call before sealing the first value of a kind: with a wrong KEK it would be stored next to
  * values sealed with the right one, and then no KEK opens the whole database.
  */
-export async function assertKekOpensStored(client: PoolClient, envelope: Envelope): Promise<void> {
+export async function assertKekOpensStored(client: KeyClient, envelope: Envelope): Promise<void> {
   const keys = await client.query<{ kid: string; sealed: string }>(
     'SELECT kid, sealed_private AS sealed FROM signing_keys WHERE sealed_private IS NOT NULL',
   );

@@ -9,11 +9,11 @@ import {
 } from '@mik3dev/auth-crypto';
 import type { Envelope } from '@mik3dev/auth-envelope';
 import { Logger } from '@nestjs/common';
-import type { Pool, PoolClient } from 'pg';
+import type { Pool } from 'pg';
 import { logEvent } from '../events.js';
 import {
   assertKekOpensStored,
-  LOCK_LIMITS,
+  type KeyClient,
   openSealed,
   signingKeyContext,
   withKeyLock,
@@ -69,7 +69,7 @@ const LINES = ['access', 'id'] as const satisfies KeyLine[];
 const ALGORITHMS = { access: 'Ed25519', id: 'RS256' } as const satisfies Record<KeyLine, string>;
 const RSA_BITS = 3072;
 // Who reads the keys again keeps signatures waiting: it gives up sooner than a rotation does.
-const RELOAD_LIMITS = { ...LOCK_LIMITS, lockMs: 5000 };
+const RELOAD_LIMITS = { lockMs: 5000 };
 // Longer than clients cache the JWKS, so they know a key before it signs.
 const MIN_ROTATION_INTERVAL_MS = 15 * 60_000;
 
@@ -101,7 +101,7 @@ async function generatePem(line: KeyLine): Promise<string> {
 
 /** Generates and stores one key per line. */
 async function insertKeys(
-  client: PoolClient,
+  client: KeyClient,
   envelope: Envelope,
   status: 'active' | 'next',
   now: number,
@@ -139,7 +139,7 @@ async function importRow(envelope: Envelope, row: KeyRow): Promise<ManagedKey> {
 }
 
 /** Every key, in the order a key store publishes them: the access line first. */
-async function loadKeys(client: PoolClient, envelope: Envelope): Promise<readonly LoadedKey[]> {
+async function loadKeys(client: KeyClient, envelope: Envelope): Promise<readonly LoadedKey[]> {
   const { rows } = await client.query<KeyRow>(
     `SELECT kid, line, status, sealed_private, public_jwk, created_at_ms, retired_at_ms
        FROM signing_keys
@@ -162,7 +162,7 @@ async function loadKeys(client: PoolClient, envelope: Envelope): Promise<readonl
   return keys;
 }
 
-async function createFirstKeys(client: PoolClient, envelope: Envelope, now: number): Promise<void> {
+async function createFirstKeys(client: KeyClient, envelope: Envelope, now: number): Promise<void> {
   const { rowCount } = await client.query('SELECT 1 FROM signing_keys LIMIT 1');
   if (rowCount) return;
   await assertKekOpensStored(client, envelope);
@@ -172,7 +172,7 @@ async function createFirstKeys(client: PoolClient, envelope: Envelope, now: numb
 
 /** Rotates, unless the latest activation is too recent: then nothing changes, and returns it. */
 async function rotateRows(
-  client: PoolClient,
+  client: KeyClient,
   envelope: Envelope,
   retireAfterMs: Record<KeyLine, number>,
   now: number,

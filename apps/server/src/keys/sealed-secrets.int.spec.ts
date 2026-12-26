@@ -3,6 +3,7 @@ import { setTimeout } from 'node:timers/promises';
 import { createEnvelope, generateKek } from '@mik3dev/auth-envelope';
 import type { Pool } from 'pg';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { silenceNextReply } from '../../test/lost-commit.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { createPool } from '../db/pool.js';
 import { DbKeyStore } from './db-key-store.js';
@@ -123,4 +124,15 @@ describe('withKeyLock', () => {
     expect(await withKeyLock(pool, async () => 'got it')).toBe('got it');
     await failed;
   });
+
+  it.each(['BEGIN', 'set_config', 'pg_advisory_xact_lock', 'SELECT 1'])(
+    'gives up on %s when no reply comes',
+    async query => {
+      const pool = await db.freshPool();
+      silenceNextReply(pool, query);
+      const limits = { lockMs: 100, idleMs: 60_000, queryMs: 100 };
+      const run = withKeyLock(pool, client => client.query('SELECT 1'), limits);
+      await expect(run).rejects.toThrow('Query read timeout');
+    },
+  );
 });

@@ -2,7 +2,7 @@ import type { KeyStore } from '@mik3dev/auth-crypto';
 import { Logger } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db, setup } from '../../test/keys.js';
-import { loseNextCommitReply } from '../../test/lost-commit.js';
+import { loseNextCommitReply, silenceNextReply } from '../../test/lost-commit.js';
 import { captureEvents } from '../../test/logs.js';
 import type { DbKeyStore, KeyLine } from './db-key-store.js';
 import { withKeyLock } from './sealed-secrets.js';
@@ -38,6 +38,18 @@ describe('a lost reply to COMMIT', () => {
     expect(await activeKid(store.access)).toBe(next);
     expect(await activeKid(store.id)).toBe(idNext);
   });
+
+  it('is noticed when it just never comes: COMMIT is waited for 5 s', async () => {
+    const { store, pool, next, idNext } = await opened();
+    const events = captureEvents('keys.rotated');
+    silenceNextReply(pool, 'COMMIT');
+    const started = Date.now();
+    await expect(store.rotate()).rejects.toThrow('Query read timeout');
+    expect(Date.now() - started).toBeGreaterThan(4_000);
+    expect(await activeKid(store.access)).toBe(next);
+    expect(await activeKid(store.id)).toBe(idNext);
+    expect(events()).toHaveLength(1);
+  }, 20_000);
 
   it('signs nothing with the retired key while the database cannot be read', async () => {
     const { store, pool, next, idNext } = await opened();
