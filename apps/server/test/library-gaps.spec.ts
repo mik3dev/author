@@ -1,5 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import {
+  importKey,
+  type KeyInput,
   type KeyStore,
   keyStoreResolver,
   signJwt,
@@ -71,6 +73,17 @@ describe('library gaps', () => {
 
   it('G9: the library exports no CSRF check for forms', async () => {
     expect(Object.keys(await import('@mik3dev/nestjs-auth'))).not.toContain('passesCsrf');
+  });
+
+  it('G14: importKey takes no bytes, which could be zeroed', async () => {
+    // Checked by `pnpm typecheck`, not by this run.
+    expectTypeOf<NonNullable<KeyInput['privateKey']>>().toEqualTypeOf<string>();
+    const text = ed25519Pem();
+    await expect(importKey({ privateKey: text })).resolves.toHaveProperty('kid');
+    const bytes = Buffer.from(text) as unknown as string;
+    await expect(importKey({ privateKey: bytes })).rejects.toThrow(
+      'privateKey must be a non-empty PEM or JWK JSON string',
+    );
   });
 
   it('G18: verifyJwt without an audience or an issuer accepts any', async () => {
