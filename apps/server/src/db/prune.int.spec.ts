@@ -16,6 +16,7 @@ import { untilBlockedBy } from '../../test/locks.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { createApp } from '../create-app.js';
+import { SsoService } from '../sso/sso.service.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import { prune, Pruner } from './prune.js';
 
@@ -31,8 +32,9 @@ let errors: MockInstance<Logger['error']>;
 beforeAll(async () => {
   pool = await db.freshPool();
   await pool.query(
-    `INSERT INTO users (id, email, name, password_hash) VALUES ($1, 'a@example.test', 'A', 'h')`,
-    [USER],
+    `INSERT INTO users (id, email, name, password_hash)
+     VALUES ($1, 'a@example.test', 'A', 'h'), ($2, 'b@example.test', 'B', 'h')`,
+    [USER, OTHER_USER],
   );
   await pool.query(`INSERT INTO apps (client_id, name, type) VALUES ('app', 'App', 'public')`);
 });
@@ -45,7 +47,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const USER = randomUUID();
+const [USER, OTHER_USER] = [randomUUID(), randomUUID()];
 type Row = Record<string, unknown>;
 
 /** Each table with its key and the columns that a row needs, besides those that a test is about. */
@@ -152,6 +154,65 @@ describe('prune', () => {
     await store.revokeSubject(USER);
     await store.save({ ...token, tokenHash: 'new', expiresAt: NOW + HOUR });
     expect(await store.consume('new', NOW)).toEqual({ status: 'invalid' });
+  });
+});
+
+describe('prune and a session that expired', () => {
+  /** A browser that is still open the next day: its session has expired, its refresh token not. */
+  async function nextDay() {
+    const store = new PgRefreshTokenStore(pool);
+    const sso = new SsoService(pool, testConfig('postgres://unused'), store);
+    const { session, cookieValue } = await sso.start(USER, { passwordHash: 'h' });
+    const expiresAt = Date.now() + HOUR;
+    await store.save({
+      tokenHash: 'yesterday',
+      familyId: 'f',
+      expiresAt,
+      session: { subject: USER, amr: ['pwd'], authTimeSec: 1, claims: { sid: session.sid } },
+    });
+    await pool.query('UPDATE sso_sessions SET expires_at = 1');
+    await run(Date.now());
+    const revoked = () => keysOf('revoked_families');
+    const refresh = async () => (await store.consume('yesterday', Date.now())).status;
+    return { sso, sid: session.sid, previous: cookieValue, expiresAt, revoked, refresh };
+  }
+
+  it('lets a logout reach what the same user got before signing in again', async () => {
+    const { sso, sid, previous, revoked, refresh } = await nextDay();
+    const { session } = await sso.start(USER, { passwordHash: 'h', previous });
+    expect(session.sid).toBe(sid);
+    expect(await revoked()).toEqual([]);
+    await sso.end(session.sid);
+    expect(await refresh()).toBe('invalid');
+  });
+
+  it('lets the login of another user end what the first one got', async () => {
+    const { sso, previous, revoked, refresh } = await nextDay();
+    expect(await revoked()).toEqual([]);
+    await sso.start(OTHER_USER, { passwordHash: 'h', previous });
+    expect(await refresh()).toBe('invalid');
+  });
+
+  it('keeps it while a refresh is between its two tokens', async () => {
+    const { sid, refresh } = await nextDay();
+    expect(await refresh()).toBe('ok'); // used, and the new one not stored yet
+    await pool.query('UPDATE refresh_tokens SET expires_at = 1');
+    await run(Date.now());
+    expect(await keysOf('sso_sessions')).toEqual([sid]);
+  });
+
+  it('deletes it with the last of its refresh tokens, in one run', async () => {
+    const { expiresAt } = await nextDay();
+    await run(expiresAt);
+    expect(await keysOf('refresh_tokens')).toEqual([]);
+    expect(await keysOf('sso_sessions')).toEqual([]);
+  });
+
+  it('deletes one that never had any, also a restricted one', async () => {
+    await add('sso_sessions', { expires_at: NOW });
+    await add('sso_sessions', { expires_at: NOW, restricted: true, credential_hash: 'x' });
+    await run();
+    expect(await keysOf('sso_sessions')).toEqual([]);
   });
 });
 

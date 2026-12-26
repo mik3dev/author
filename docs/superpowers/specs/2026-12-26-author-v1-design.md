@@ -277,7 +277,7 @@ This is `author`'s own code. Server-side browser sessions are an explicit non-go
 
 ### 8.6 Database
 
-Postgres through `pg` with plain SQL, no ORM [call, shown to the owner]. The atomic consume of refresh tokens already exists as SQL in the library's example. Migrations are numbered `.sql` files, applied at startup under an advisory lock. The server prunes old rows every hour, with two exceptions that keep replay detection working: a used authorization code is kept until the refresh family it produced can no longer be alive, and the rules in the comments of the library's example `schema.sql` apply to `refresh_tokens` and `revoked_families` (which therefore needs a timestamp column).
+Postgres through `pg` with plain SQL, no ORM [call, shown to the owner]. The atomic consume of refresh tokens already exists as SQL in the library's example. Migrations are numbered `.sql` files, applied at startup under an advisory lock. The server prunes old rows every hour, with three exceptions. An expired SSO session is kept while refresh tokens issued under it exist, because a later login in the same browser still has to find them (§7.3, step 5). The other two keep replay detection working: a used authorization code is kept until the refresh family it produced can no longer be alive, and the rules in the comments of the library's example `schema.sql` apply to `refresh_tokens` and `revoked_families` (which therefore needs a timestamp column).
 
 Tables: `users`, `apps`, `sso_sessions`, `authorization_requests`, `authorization_codes`, `refresh_tokens`, `revoked_families`, `revoked_jtis`, `signing_keys`, `sealed_secrets`.
 

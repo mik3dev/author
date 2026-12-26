@@ -31,7 +31,6 @@ function rules(nowMs: number, refreshMaxSec: number): Rule[] {
   const longAgo = nowMs - refreshMaxSec * 1000;
   return [
     { table: 'authorization_requests', key: 'id', ...expired },
-    { table: 'sso_sessions', key: 'sid', ...expired },
     { table: 'revoked_jtis', key: 'jti', ...expired },
     {
       table: 'authorization_codes',
@@ -45,7 +44,15 @@ function rules(nowMs: number, refreshMaxSec: number): Rule[] {
       due: 'expires_at <= $1 AND (consumed_at IS NULL OR consumed_at <= $2)',
       values: [nowMs, nowMs - UNDER_WAY_MS],
     },
-    // After its tokens: their family goes in the same run.
+    // Both after the refresh tokens, to go in the same run as the last of theirs.
+    // An expired session still ends something: a logout after the same user signs in again, and the
+    // login of another user in that browser, find the refresh tokens of the day before through it.
+    {
+      table: 'sso_sessions',
+      key: 'sid',
+      due: 'expires_at <= $1 AND NOT EXISTS (SELECT FROM refresh_tokens r WHERE r.sid = t.sid)',
+      values: [nowMs],
+    },
     {
       table: 'revoked_families',
       key: 'family_id',
