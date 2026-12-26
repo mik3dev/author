@@ -21,6 +21,7 @@ const INVALID_REQUEST = { message: 'invalid request' } as const;
 const PARSER_ERROR_TYPES = new Set([
   'charset.unsupported',
   'encoding.unsupported',
+  'parameters.too.many',
   'request.aborted',
   'request.size.invalid',
   'stream.encoding.set',

@@ -50,6 +50,15 @@ describe('createApp', () => {
     expect(res.body).toEqual({ message: 'invalid request' });
   });
 
+  it('refuses more than 1000 form fields with the constant body', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/healthz')
+      .type('form')
+      .send(Array(1001).fill('a=1').join('&'));
+    expect(res.status).toBe(413);
+    expect(res.body).toEqual({ message: 'invalid request' });
+  });
+
   it('lets a body under the limit through to routing', async () => {
     await request(app.getHttpServer())
       .post('/healthz')
