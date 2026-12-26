@@ -114,6 +114,33 @@ describe('a refresh at the same time', () => {
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 1 });
   }
 
+  // The app was read before the edit, so all of these go on with what it was.
+  it.each(NARROWING)('%s stops it before the look at the token', async (_, change) => {
+    const scene = await newSignIn();
+    const { refresh_token } = await firstTokens(server, scene);
+    const peek = store().peek.bind(store());
+    vi.spyOn(store(), 'peek').mockImplementationOnce(async token => {
+      await change(scene);
+      return peek(token);
+    });
+    const { body } = await refresh(server, scene, refresh_token).expect(400);
+    expect(body.error).toBe('invalid_grant');
+    await expectDead(scene, refresh_token);
+  });
+
+  it.each(NARROWING)('%s stops it between the look and the use', async (_, change) => {
+    const scene = await newSignIn();
+    const { refresh_token } = await firstTokens(server, scene);
+    const consume = store().consume.bind(store());
+    vi.spyOn(store(), 'consume').mockImplementationOnce(async (...args) => {
+      await change(scene);
+      return consume(...args);
+    });
+    const { body } = await refresh(server, scene, refresh_token).expect(400);
+    expect(body.error).toBe('invalid_grant');
+    await expectDead(scene, refresh_token);
+  });
+
   // The old token is used and the new one not stored yet.
   it.each(NARROWING)('%s leaves nothing behind between the two tokens', async (_, change) => {
     const scene = await newSignIn();

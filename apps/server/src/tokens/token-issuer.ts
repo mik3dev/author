@@ -136,6 +136,9 @@ export class TokenIssuer {
     // the request comes before.
     const stored = await this.options.refreshTokenStore.peek(token);
     if (stored?.clientId !== app.clientId || !app.refreshEnabled) throw invalidGrant();
+    // This comes before the library looks at expiry and revocation: an app that asks for a wider
+    // scope with an expired or revoked token of its own, not used yet, gets `invalid_scope`.
+    // Harmless: no other app gets this far.
     // A token that was used has no scope any more. The library has to see it: it is a replay.
     if (stored.scope !== undefined) refuseWiderScope(requestedScope, stored.scope);
     const { accessToken, refreshToken, expiresIn } = await this.rotate(token, app.audience);
