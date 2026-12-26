@@ -13,6 +13,7 @@ import {
   type Scene,
 } from '../../test/token-client.js';
 import { AppsService } from '../apps/apps.service.js';
+import { prune } from '../db/prune.js';
 import { SsoService } from '../sso/sso.service.js';
 import { CodeStore } from '../tokens/code-store.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
@@ -22,7 +23,7 @@ import { UsersRepository } from '../users/users.repository.js';
 
 let server: TestServer;
 beforeAll(async () => {
-  server = await startServer();
+  server = await startServer({ accessSec: 3600 }); // longer than any grace of the pruning
 });
 afterAll(() => server.close());
 afterEach(() => {
@@ -84,6 +85,34 @@ describe('a used code', () => {
     expect(await isRevoked(jtiOf(body.access_token))).toBe(false);
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 0 });
     expect(replays()).toEqual([]);
+  });
+
+  // What REFRESH_MAX_SEC says now is not what it said when the tokens were issued.
+  it.each([
+    ['access token', false, 1800, 60],
+    ['refresh token', true, 7200, 1],
+  ])('still revokes a live %s after a pruning', async (_, refreshEnabled, later, refreshMaxSec) => {
+    watchReplays();
+    const scene = await newScene(server, { refreshEnabled });
+    const code = await newCode(server, scene);
+    const { body } = await exchange(server, scene, code).expect(200);
+    await prune(server.pool, Date.now() + later * 1000, refreshMaxSec);
+    await exchange(server, scene, code).expect(400);
+    expect(await isRevoked(jtiOf(body.access_token))).toBe(true);
+    const families = refreshEnabled ? 1 : 0;
+    expect(await familiesOf(scene)).toEqual({ all: families, revoked: families });
+  });
+
+  it('is not pruned in the middle of its exchange', async () => {
+    const scene = await newScene(server);
+    const code = await newCode(server, scene);
+    const codes = server.app.get(CodeStore);
+    const link = codes.linkTokens.bind(codes);
+    vi.spyOn(codes, 'linkTokens').mockImplementationOnce(async (...args) => {
+      await prune(server.pool, Date.now() + 2 * 60_000, 1);
+      return link(...args);
+    });
+    await exchange(server, scene, code).expect(200);
   });
 
   it('gives tokens to one of 10 concurrent valid exchanges, and they end up revoked', async () => {

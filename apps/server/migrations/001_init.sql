@@ -75,10 +75,7 @@ CREATE TABLE authorization_codes (
 CREATE INDEX authorization_codes_client_idx ON authorization_codes (client_id);
 CREATE INDEX authorization_codes_user_idx ON authorization_codes (user_id);
 CREATE INDEX authorization_codes_sid_idx ON authorization_codes (sid);
--- For pruning. Used codes stay for weeks, long expired: an index of them all would find them each time.
-CREATE INDEX authorization_codes_expires_idx ON authorization_codes (expires_at)
-  WHERE used_at IS NULL;
-CREATE INDEX authorization_codes_used_idx ON authorization_codes (used_at);
+CREATE INDEX authorization_codes_expires_idx ON authorization_codes (expires_at);
 CREATE INDEX authorization_codes_family_idx ON authorization_codes (family_id);
 
 CREATE TABLE refresh_tokens (
@@ -93,7 +90,7 @@ CREATE TABLE refresh_tokens (
   sid               uuid              -- copied from the session's claims (logout)
 );
 CREATE INDEX refresh_tokens_subject_idx ON refresh_tokens (subject);
--- Revoking and the pruning of revoked_families look rows up by family.
+-- Revoking, and the pruning of revoked_families and authorization_codes, look rows up by family.
 CREATE INDEX refresh_tokens_family_idx ON refresh_tokens (family_id);
 CREATE INDEX refresh_tokens_expires_idx ON refresh_tokens (expires_at);
 CREATE INDEX refresh_tokens_client_idx ON refresh_tokens (client_id);

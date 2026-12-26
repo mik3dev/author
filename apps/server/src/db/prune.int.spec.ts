@@ -93,6 +93,9 @@ const keysOf = async (table: string): Promise<string[]> =>
   (await pool.query(`SELECT ${TABLES[table]!.key} AS key FROM ${table}`)).rows.map(row => row.key);
 const run = (now = NOW) => prune(pool, now, MAX_SEC);
 
+/** A code whose exchange is over, if it ever ended. */
+const USED = { expires_at: 1, used_at: NOW - FIVE_MINUTES };
+
 /** What makes a row of each table one to delete. */
 const DUE: [string, Row][] = [
   ['authorization_requests', { expires_at: NOW }],
@@ -110,8 +113,10 @@ describe('prune', () => {
     ['sso_sessions', 'live', { expires_at: NOW + 1 }, 'kept'],
     ['revoked_jtis', 'live', { expires_at: NOW + 1 }, 'kept'],
     ['authorization_codes', 'live', { expires_at: NOW + 1 }, 'kept'],
-    ['authorization_codes', 'used', { expires_at: 1, used_at: LONG_AGO + 1 }, 'kept'],
-    ['authorization_codes', 'used long ago', { expires_at: 1, used_at: LONG_AGO }, 'deleted'],
+    ['authorization_codes', 'used just now', { ...USED, used_at: NOW - FIVE_MINUTES + 1 }, 'kept'],
+    ['authorization_codes', 'used 5 minutes ago', USED, 'deleted'],
+    ['authorization_codes', 'access live', { ...USED, access_expires_at: NOW + 1 }, 'kept'],
+    ['authorization_codes', 'access expired', { ...USED, access_expires_at: NOW }, 'deleted'],
     ['refresh_tokens', 'live', { expires_at: NOW + 1 }, 'kept'],
     ['refresh_tokens', 'used, but not expired', { expires_at: NOW + 1, consumed_at: 1 }, 'kept'],
     [
@@ -134,15 +139,22 @@ describe('prune', () => {
     expect(errors).not.toHaveBeenCalled();
   });
 
-  it('keeps a revoked family while one of its tokens is left, and then no longer', async () => {
-    const family_id = await add('revoked_families', { revoked_at: 1 });
-    await add('refresh_tokens', { family_id, expires_at: NOW + 1, consumed_at: 1 });
-    await run();
-    expect(await keysOf('revoked_families')).toEqual([family_id]);
-    await run(NOW + 1); // the token and the family in one run
-    expect(await keysOf('refresh_tokens')).toEqual([]);
-    expect(await keysOf('revoked_families')).toEqual([]);
-  });
+  it.each<[string, Row]>([
+    ['revoked_families', { revoked_at: 1 }],
+    ['authorization_codes', { ...USED, access_expires_at: 1 }],
+  ])(
+    '%s: keeps one while a token of its family is left, and then no longer',
+    async (table, row) => {
+      const family_id = randomUUID();
+      const key = await add(table, { ...row, family_id });
+      await add('refresh_tokens', { family_id, expires_at: NOW + 1, consumed_at: 1 });
+      await run();
+      expect(await keysOf(table)).toEqual([key]);
+      await run(NOW + 1); // the token and the other row in one run
+      expect(await keysOf('refresh_tokens')).toEqual([]);
+      expect(await keysOf(table)).toEqual([]);
+    },
+  );
 
   it('leaves a refresh that is under way within reach of "revoke everything"', async () => {
     const store = new PgRefreshTokenStore(pool);
@@ -278,33 +290,70 @@ describe('prune when a statement fails', () => {
 });
 
 describe('the cost of prune', () => {
-  it('reads no whole table when there is little to delete', async () => {
-    const LIVE = `FROM generate_series(1, 20000) i`;
-    // All of them expired long ago, except the refresh tokens: that is how a year of use looks.
-    await pool.query(`INSERT INTO authorization_codes (code_hash, client_id, redirect_uri,
-        code_challenge, scope, user_id, sid, auth_time_ms, amr, expires_at, used_at)
-      SELECT i, 'app', 'x', 'x', '{openid}', '${USER}', gen_random_uuid(), 1, '{pwd}',
-        ${LONG_AGO} + i, ${LONG_AGO} + i ${LIVE}`);
-    await pool.query(`INSERT INTO refresh_tokens (token_hash, family_id, subject, expires_at,
-      consumed_at) SELECT i, i / 9, 'x', ${NOW} + i, ${NOW} - i * 1000 ${LIVE}`);
-    await pool.query(`INSERT INTO revoked_families SELECT i, ${LONG_AGO} + i ${LIVE}`);
-    await pool.query(`INSERT INTO revoked_jtis SELECT i, ${NOW} + i ${LIVE}`);
-    await pool.query(`INSERT INTO authorization_requests SELECT i, '{}', 1, ${NOW} + i ${LIVE}`);
-    await pool.query(`INSERT INTO sso_sessions (sid, cookie_hash, user_id, auth_time_ms, amr,
-      expires_at) SELECT gen_random_uuid(), i, '${USER}', 1, '{pwd}', ${NOW} + i ${LIVE}`);
+  const MANY = 'FROM generate_series(1, 20000) i';
+  const fill = {
+    codes: (expiresAt: number, usedAt: number | null) =>
+      pool.query(
+        `INSERT INTO authorization_codes (code_hash, client_id, redirect_uri, code_challenge, scope,
+           user_id, sid, auth_time_ms, amr, expires_at, used_at, access_expires_at, family_id)
+         SELECT i, 'app', 'x', 'x', '{openid}', $1, gen_random_uuid(), 1, '{pwd}', $2, $3, $3, i
+           ${MANY}`,
+        [USER, expiresAt, usedAt],
+      ),
+    sessions: (expiresAt: number) =>
+      pool.query(
+        `INSERT INTO sso_sessions (sid, cookie_hash, user_id, auth_time_ms, amr, expires_at)
+         SELECT gen_random_uuid(), i, $1, 1, '{pwd}', $2 ${MANY}`,
+        [USER, expiresAt],
+      ),
+    /** One for each code and session. */
+    tokens: () =>
+      pool.query(
+        `INSERT INTO refresh_tokens (token_hash, family_id, subject, expires_at, consumed_at, sid)
+         SELECT row_number() OVER (), row_number() OVER (), 'x', $1, 1, sid FROM sso_sessions`,
+        [NOW + 1],
+      ),
+  };
+
+  /** How Postgres runs each statement, once the tables are filled. */
+  async function plans(): Promise<string[]> {
     for (const [table, row] of DUE) await add(table, row);
     await pool.query(`ANALYZE ${Object.keys(TABLES).join(', ')}`);
-
     const statements: [string, unknown[]][] = [];
     const recorder = { query: async (...args: [string, unknown[]]) => statements.push(args) };
     await prune(recorder as unknown as Pool, NOW, MAX_SEC);
     expect(statements).toHaveLength(DUE.length);
+    const found: string[] = [];
     for (const [sql, values] of statements) {
-      const { rows } = await pool.query(`EXPLAIN ${sql}`, values);
-      const plan = rows.map(row => row['QUERY PLAN']).join('\n');
+      const { rows } = await pool.query(`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) ${sql}`, values);
+      found.push(rows.map(row => row['QUERY PLAN']).join('\n'));
+    }
+    return found;
+  }
+
+  it('reads no whole table when nearly all of it is live', async () => {
+    await fill.codes(NOW + 1, null);
+    await fill.sessions(NOW + 1);
+    await fill.tokens();
+    await pool.query(`INSERT INTO revoked_families SELECT i, ${LONG_AGO} + i ${MANY}`);
+    await pool.query(`INSERT INTO revoked_jtis SELECT i, ${NOW} + i ${MANY}`);
+    await pool.query(`INSERT INTO authorization_requests SELECT i, '{}', 1, ${NOW} + i ${MANY}`);
+    for (const plan of await plans()) {
       expect(plan).toMatch(/Index/);
       expect(plan).not.toMatch(/Seq Scan/);
     }
+  });
+
+  it('reads a table once at most when nearly all of it is over but has to stay', async () => {
+    await fill.codes(1, 1);
+    await fill.sessions(1);
+    await fill.tokens();
+    for (const plan of await plans()) {
+      expect(plan).not.toMatch(/SubPlan/); // once for each row
+      expect(plan).not.toMatch(/Seq Scan.*loops=(?!1\))/);
+    }
+    expect(await keysOf('authorization_codes')).toHaveLength(20_000);
+    expect(await keysOf('sso_sessions')).toHaveLength(20_000);
   });
 });
 

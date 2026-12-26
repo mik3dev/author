@@ -10,8 +10,9 @@ import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { PG_POOL } from './pool.js';
 
 const EVERY_MS = 60 * 60_000;
-// A refresh stores its new token right after it used the old one. Until then the old one, expired or
-// not, is how a logout or "disable user" finds the family.
+// For what a request has used and is still working with. A refresh stores its new token right after
+// it used the old one: until then the old one, expired or not, is how a logout or "disable user"
+// finds the family. An exchange uses the code first, and links its tokens to it at the end.
 const UNDER_WAY_MS = 5 * 60_000;
 
 const logger = new Logger('Prune');
@@ -27,24 +28,27 @@ interface Rule {
 /** What nobody can need any more. Of what was used or revoked, that includes noticing a replay. */
 function rules(nowMs: number, refreshMaxSec: number): Rule[] {
   const expired = { due: 'expires_at <= $1', values: [nowMs] };
-  // No refresh family that began or was revoked before this can have a live token.
-  const longAgo = nowMs - refreshMaxSec * 1000;
+  const underWay = nowMs - UNDER_WAY_MS;
   return [
     { table: 'authorization_requests', key: 'id', ...expired },
     { table: 'revoked_jtis', key: 'jti', ...expired },
     {
-      table: 'authorization_codes',
-      key: 'code_hash',
-      due: '(used_at IS NULL AND expires_at <= $1) OR used_at <= $2',
-      values: [nowMs, longAgo],
-    },
-    {
       table: 'refresh_tokens',
       key: 'token_hash',
       due: 'expires_at <= $1 AND (consumed_at IS NULL OR consumed_at <= $2)',
-      values: [nowMs, nowMs - UNDER_WAY_MS],
+      values: [nowMs, underWay],
     },
-    // Both after the refresh tokens, to go in the same run as the last of theirs.
+    // The rest after the refresh tokens, to go in the same run as the last of theirs.
+    // A replay of a used code revokes what it produced, while any of that lives. Its age does not
+    // tell: the lifetimes in the configuration may have been others when the tokens were issued.
+    {
+      table: 'authorization_codes',
+      key: 'code_hash',
+      due: `expires_at <= $1 AND (used_at IS NULL OR used_at <= $2)
+              AND coalesce(access_expires_at, 0) <= $1
+              AND NOT EXISTS (SELECT FROM refresh_tokens r WHERE r.family_id = t.family_id)`,
+      values: [nowMs, underWay],
+    },
     // An expired session still ends something: a logout after the same user signs in again, and the
     // login of another user in that browser, find the refresh tokens of the day before through it.
     {
@@ -58,7 +62,7 @@ function rules(nowMs: number, refreshMaxSec: number): Rule[] {
       key: 'family_id',
       due: `revoked_at <= $1 AND NOT EXISTS
               (SELECT FROM refresh_tokens r WHERE r.family_id = t.family_id)`,
-      values: [longAgo],
+      values: [nowMs - refreshMaxSec * 1000],
     },
   ];
 }
