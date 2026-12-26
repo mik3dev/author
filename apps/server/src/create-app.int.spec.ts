@@ -1,32 +1,19 @@
+import { NestApplication, NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Pool } from 'pg';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { ServerConfig } from './config.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { testConfig } from '../test/test-config.js';
+import { usePgTestDb } from '../test/test-db.js';
 import { createApp } from './create-app.js';
+import { PG_POOL } from './db/pool.js';
 
-const config: ServerConfig = {
-  port: 3000,
-  issuer: 'http://localhost:3000',
-  secureCookies: false,
-  trustProxyHops: 1,
-  hibp: false,
-  databaseUrl: 'postgres://author@db:5432/author',
-  kek: 'unused-here',
-  ttl: {
-    accessSec: 300,
-    idSec: 43200,
-    refreshSec: 604800,
-    refreshMaxSec: 2592000,
-    ssoSec: 43200,
-    codeSec: 60,
-    requestSec: 600,
-  },
-};
+const db = usePgTestDb();
 
 describe('createApp', () => {
   let app: NestExpressApplication;
   beforeAll(async () => {
-    app = await createApp(config, { logger: false });
+    app = await createApp(testConfig(await db.freshUrl()), { logger: false });
   });
   afterAll(() => app.close());
 
@@ -67,5 +54,35 @@ describe('createApp', () => {
 
   it('trusts the configured number of proxy hops', () => {
     expect(app.getHttpAdapter().getInstance().get('trust proxy')).toBe(1);
+  });
+});
+
+describe('createApp and the Postgres pool', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const boot = async () => createApp(testConfig(await db.freshUrl()), { logger: false });
+
+  it('migrates the database and ends the pool on close', async () => {
+    const app = await boot();
+    const pool = app.get<Pool>(PG_POOL);
+    const { rows } = await pool.query('SELECT version FROM schema_migrations');
+    expect(rows).toEqual([{ version: 1 }]);
+    await app.close();
+    expect(pool.ended).toBe(true);
+  });
+
+  it.each([
+    ['the migration', () => vi.spyOn(Pool.prototype, 'connect')],
+    ['building the app', () => vi.spyOn(NestFactory, 'create')],
+    ['initializing the app', () => vi.spyOn(NestApplication.prototype, 'init')],
+  ])('ends the pool when %s fails', async (_stage, spy) => {
+    const url = await db.freshUrl();
+    const end = vi.spyOn(Pool.prototype, 'end');
+    spy().mockRejectedValueOnce(new Error('boot failure') as never);
+    await expect(createApp(testConfig(url), { logger: false })).rejects.toThrow('boot failure');
+    // Once, by the app: the helpers ended their own pools before the spy was installed.
+    expect(end).toHaveBeenCalledTimes(1);
   });
 });

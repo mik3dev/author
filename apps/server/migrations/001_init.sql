@@ -1,0 +1,131 @@
+-- Times are epoch milliseconds as double precision: exact for integers up to 2^53
+-- and for the fractional ms the store contract allows (a bigint / integer column would reject them).
+-- Only created_at is a timestamptz. Applied once by migrate(), which also owns schema_migrations.
+
+CREATE TABLE users (
+  id                   uuid PRIMARY KEY,
+  email                text NOT NULL UNIQUE, -- stored normalized (trim + lowercase)
+  name                 text NOT NULL,
+  password_hash        text NOT NULL,
+  is_admin             boolean NOT NULL DEFAULT false,
+  disabled             boolean NOT NULL DEFAULT false,
+  must_change_password boolean NOT NULL DEFAULT false,
+  created_at           timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE apps (
+  client_id                 text PRIMARY KEY,
+  name                      text NOT NULL,
+  type                      text NOT NULL CHECK (type IN ('web', 'public', 'service')),
+  secret_hash               text,
+  redirect_uris             text[] NOT NULL DEFAULT '{}',
+  post_logout_redirect_uris text[] NOT NULL DEFAULT '{}',
+  cors_origins              text[] NOT NULL DEFAULT '{}',
+  audience                  text,
+  extra_scopes              text[] NOT NULL DEFAULT '{}',
+  refresh_enabled           boolean NOT NULL DEFAULT true,
+  disabled                  boolean NOT NULL DEFAULT false,
+  created_at                timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT apps_secret_matches_type CHECK ((type = 'public') = (secret_hash IS NULL)),
+  CONSTRAINT apps_service_has_audience CHECK (type <> 'service' OR audience IS NOT NULL)
+);
+
+CREATE TABLE sso_sessions (
+  sid          uuid PRIMARY KEY,
+  cookie_hash  text NOT NULL UNIQUE,
+  user_id      uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  auth_time_ms double precision NOT NULL,
+  amr          text[] NOT NULL,
+  restricted   boolean NOT NULL DEFAULT false,
+  expires_at   double precision NOT NULL
+);
+CREATE INDEX sso_sessions_user_idx ON sso_sessions (user_id);
+CREATE INDEX sso_sessions_expires_idx ON sso_sessions (expires_at);
+
+CREATE TABLE authorization_requests (
+  id            text PRIMARY KEY,
+  request       jsonb NOT NULL,
+  created_at_ms double precision NOT NULL,
+  expires_at    double precision NOT NULL
+);
+CREATE INDEX authorization_requests_expires_idx ON authorization_requests (expires_at);
+
+CREATE TABLE authorization_codes (
+  code_hash         text PRIMARY KEY,
+  client_id         text NOT NULL REFERENCES apps ON DELETE CASCADE,
+  redirect_uri      text NOT NULL,
+  code_challenge    text NOT NULL,
+  nonce             text,
+  scope             text[] NOT NULL,
+  audience          text,
+  user_id           uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  sid               uuid NOT NULL, -- no FK: a used code outlives its SSO session
+  auth_time_ms      double precision NOT NULL,
+  amr               text[] NOT NULL,
+  expires_at        double precision NOT NULL,
+  used_at           double precision,
+  replayed_at       double precision,
+  family_id         text,
+  access_jti        text,
+  access_expires_at double precision
+);
+CREATE INDEX authorization_codes_client_idx ON authorization_codes (client_id);
+CREATE INDEX authorization_codes_user_idx ON authorization_codes (user_id);
+CREATE INDEX authorization_codes_sid_idx ON authorization_codes (sid);
+CREATE INDEX authorization_codes_expires_idx ON authorization_codes (expires_at);
+CREATE INDEX authorization_codes_family_idx ON authorization_codes (family_id);
+
+CREATE TABLE refresh_tokens (
+  token_hash        text PRIMARY KEY, -- SHA-256 hex of the token; the token itself is never stored
+  family_id         text NOT NULL,
+  subject           text NOT NULL,
+  expires_at        double precision NOT NULL,
+  family_expires_at double precision,
+  session           json,             -- (json, not jsonb: keeps \u0000 in claims) cleared on consume (the row becomes a slim marker)
+  consumed_at       double precision,
+  client_id         text,             -- copied from the session's claims (client binding)
+  sid               uuid              -- copied from the session's claims (logout)
+);
+CREATE INDEX refresh_tokens_subject_idx ON refresh_tokens (subject);
+-- revokeFamily and the tombstone cleanup below look rows up by family.
+CREATE INDEX refresh_tokens_family_idx ON refresh_tokens (family_id);
+CREATE INDEX refresh_tokens_expires_idx ON refresh_tokens (expires_at);
+CREATE INDEX refresh_tokens_client_idx ON refresh_tokens (client_id);
+CREATE INDEX refresh_tokens_sid_idx ON refresh_tokens (sid);
+
+CREATE TABLE revoked_families (
+  family_id  text PRIMARY KEY,
+  revoked_at double precision NOT NULL
+);
+
+CREATE TABLE revoked_jtis (
+  jti        text PRIMARY KEY,
+  expires_at double precision NOT NULL
+);
+CREATE INDEX revoked_jtis_expires_idx ON revoked_jtis (expires_at);
+
+-- Pruning, from the library example. With now_ms = extract(epoch from now()) * 1000:
+--   DELETE FROM revoked_jtis WHERE expires_at <= now_ms;
+--   -- keep consumed markers 5 min past consume so revokeSubject still finds an in-flight family:
+--   DELETE FROM refresh_tokens WHERE expires_at <= now_ms AND coalesce(consumed_at, 0) + 300000 <= now_ms;
+-- Caveat: do NOT delete revoked_families rows while any of their tokens may still be saved or
+-- consumed; delete a tombstone only once no refresh_tokens row of that family remains and the
+-- family's longest possible lifetime (sessionMaxAge / refresh TTL) has passed.
+
+CREATE TABLE signing_keys (
+  kid            text PRIMARY KEY,
+  line           text NOT NULL CHECK (line IN ('access', 'id')),
+  alg            text NOT NULL,
+  status         text NOT NULL,
+  sealed_private text,
+  public_jwk     jsonb NOT NULL,
+  created_at_ms  double precision NOT NULL,
+  retired_at_ms  double precision
+);
+CREATE UNIQUE INDEX signing_keys_current_idx ON signing_keys (line, status)
+  WHERE status IN ('active', 'next');
+
+CREATE TABLE sealed_secrets (
+  name   text PRIMARY KEY,
+  sealed text NOT NULL
+);

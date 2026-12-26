@@ -8,6 +8,8 @@ import {
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
 import type { ServerConfig } from './config.js';
+import { migrate } from './db/migrate.js';
+import { createPool } from './db/pool.js';
 
 const BODY_LIMIT = '10kb';
 const INVALID_REQUEST = { message: 'invalid request' } as const;
@@ -54,21 +56,38 @@ class BodyParserErrorFilter extends BaseExceptionFilter {
   }
 }
 
-/** The app, initialized (`app.init()` already ran) but not listening. */
-export async function createApp(
-  config: ServerConfig,
-  options: { logger?: false } = {},
-): Promise<NestExpressApplication> {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-    ...options,
-    abortOnError: false, // boot errors reject instead of aborting the process
-    bodyParser: false, // Nest's defaults allow 100 kb: only the capped parsers below
-  });
+function configure(app: NestExpressApplication, config: ServerConfig): void {
   app.useBodyParser('urlencoded', { extended: false, limit: BODY_LIMIT });
   app.useBodyParser('json', { limit: BODY_LIMIT });
   app.set('trust proxy', config.trustProxyHops);
   app.disable('x-powered-by');
   app.useGlobalFilters(new BodyParserErrorFilter(app.get(HttpAdapterHost).httpAdapter));
-  await app.init();
+}
+
+/** The app, initialized (`app.init()` already ran) but not listening. */
+export async function createApp(
+  config: ServerConfig,
+  options: { logger?: false } = {},
+): Promise<NestExpressApplication> {
+  const pool = createPool(config.databaseUrl);
+  let app: NestExpressApplication;
+  try {
+    await migrate(pool);
+    app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(pool), {
+      ...options,
+      abortOnError: false, // boot errors reject instead of aborting the process
+      bodyParser: false, // Nest's defaults allow 100 kb: only the capped parsers below
+    });
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
+  try {
+    configure(app, config);
+    await app.init();
+  } catch (error) {
+    await app.close(); // ends the pool (DbModule)
+    throw error;
+  }
   return app;
 }
