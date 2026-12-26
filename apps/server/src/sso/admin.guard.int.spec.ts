@@ -17,11 +17,13 @@ const PUBLIC = [
   'GET /login',
   'GET /login/password', // checks the restricted session itself
   'GET /setup', // needs the setup code
+  'GET /userinfo', // checks an access token itself
   'POST /authorize', // the same, from a form of the app
   'POST /login',
   'POST /login/password',
   'POST /setup',
   'POST /token', // authenticates the app itself
+  'POST /userinfo', // the same as with GET
 ];
 
 // What else Express runs, in order. A mounted router or app would be one more, and its routes are

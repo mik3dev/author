@@ -30,6 +30,7 @@ import { AuthorizeController } from './http/authorize.controller.js';
 import { CsrfGuard } from './http/csrf.guard.js';
 import { DiscoveryController } from './http/discovery.controller.js';
 import { TokenController } from './http/token.controller.js';
+import { UserinfoController } from './http/userinfo.controller.js';
 import { DbKeyStore } from './keys/db-key-store.js';
 import { openOrCreateSecret } from './keys/sealed-secrets.js';
 import { AuthorizationFlow } from './login/authorization-flow.js';
@@ -39,6 +40,7 @@ import { SetupService } from './setup/setup.service.js';
 import { AdminGuard } from './sso/admin.guard.js';
 import { SsoService } from './sso/sso.service.js';
 import { CodeStore } from './tokens/code-store.js';
+import { AccessTokens } from './tokens/known-audience.js';
 import { PgRefreshTokenStore } from './tokens/pg-refresh-token.store.js';
 import { PgTokenRevocationStore } from './tokens/pg-token-revocation.store.js';
 import {
@@ -206,6 +208,7 @@ export class AppModule {
         AuthorizeController,
         LoginController,
         TokenController,
+        UserinfoController,
         DiscoveryController,
         HomeController,
         AppsController,
@@ -223,6 +226,7 @@ export class AppModule {
         CodeStore,
         AuthorizationFlow,
         TokenIssuer,
+        AccessTokens,
         Pruner,
       ],
     };

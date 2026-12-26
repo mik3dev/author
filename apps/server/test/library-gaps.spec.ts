@@ -1,6 +1,13 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { StaticKeyStore } from '@mik3dev/auth-crypto';
 import {
+  keyStoreResolver,
+  signJwt,
+  StaticKeyStore,
+  verifyJwt,
+  type VerifyOptions,
+} from '@mik3dev/auth-crypto';
+import {
+  AuthenticationClientModule,
   AuthenticationModule,
   AuthenticationService,
   type AuthModuleOptions,
@@ -8,7 +15,7 @@ import {
 } from '@mik3dev/nestjs-auth';
 import type { INestApplicationContext } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 // Each test pins what the library does today. One that turns red after an upgrade means the
 // workaround marked GAP(Gn) can go (docs/library-gaps.md).
@@ -28,6 +35,28 @@ describe('library gaps', () => {
     await expect(
       StaticKeyStore.create([{ privateKey: ed25519Pem() }, { privateKey: rsaPem }]),
     ).rejects.toThrow('exactly one active key is required, found 2');
+  });
+
+  it('G8: verifyJwt takes a single audience', async () => {
+    // Checked by `pnpm typecheck`, not by this run: with a list, the compiler stops here.
+    expectTypeOf<VerifyOptions['audience']>().toEqualTypeOf<string>();
+    const store = await StaticKeyStore.create([{ privateKey: ed25519Pem() }]);
+    const token = await signJwt(
+      await store.getActiveSigningKey(),
+      { sub: 'u' },
+      { issuer: 'https://issuer.example', audience: 'https://other.example', expiresIn: 60 },
+    );
+    const expected = { issuer: 'https://issuer.example', algorithms: ['Ed25519'] } as const;
+    const verify = (audience: string) =>
+      verifyJwt(token, keyStoreResolver(store), { ...expected, audience });
+    await expect(verify(AUDIENCE)).rejects.toThrow('Invalid token');
+    await expect(verify('https://other.example')).resolves.toHaveProperty('sub', 'u');
+    // The guards check their options when they start.
+    const guard = { jwksUrl: 'https://issuer.example/jwks', issuer: 'https://issuer.example' };
+    const list = [AUDIENCE, 'https://other.example'] as unknown as string;
+    expect(() => AuthenticationClientModule.register({ ...guard, audience: list })).toThrow(
+      'audience must be a non-empty string',
+    );
   });
 
   it('G9: the library exports no CSRF check for forms', async () => {
