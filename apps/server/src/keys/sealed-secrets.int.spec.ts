@@ -108,6 +108,17 @@ describe('withKeyLock', () => {
     await holder;
   });
 
+  it('has Postgres end each query after `queryMs`, only in this transaction', async () => {
+    const pool = await db.freshPool();
+    const limits = { queryMs: 200 };
+    const slow = withKeyLock(pool, client => client.query('SELECT pg_sleep(1)'), limits);
+    await expect(slow).rejects.toMatchObject({ code: '57014' }); // query_canceled
+    const show = 'SHOW statement_timeout';
+    const inside = await withKeyLock(pool, client => client.query(show), limits);
+    expect(inside.rows).toEqual([{ statement_timeout: '200ms' }]);
+    expect((await pool.query(show)).rows).toEqual([{ statement_timeout: '10s' }]);
+  });
+
   it('frees the lock of a process that is stuck in its transaction', async () => {
     const pool = await db.freshPool();
     const held = Promise.withResolvers<void>();
@@ -138,7 +149,7 @@ describe('withKeyLock', () => {
   );
 
   it('waits for the lock as long as its own limit says, not the one of the pool', async () => {
-    const url = await db.freshUrl({ query_timeout: '200' });
+    const url = await db.freshUrl({ statement_timeout: '200', query_timeout: '300' });
     const pool = await db.freshPool(url);
     const held = Promise.withResolvers<void>();
     const holder = withKeyLock(pool, async () => {

@@ -13,9 +13,14 @@ export const PG_POOL = Symbol('PG_POOL');
 
 // Without a limit, a server that accepts the socket and says nothing hangs boot and requests.
 const CONNECT_TIMEOUT_MS = 5000;
-// Nor may a locked table, or a connection dropped without a word, keep a request waiting. The
-// connection of a query that ran out of time is closed: `pool.query` does it by itself.
-const QUERY_TIMEOUT_MS = 10_000;
+// Nor may a locked table keep a request waiting. Postgres ends the statement: if only the client gave
+// up, it would go on there, and each new request would add one more connection.
+const STATEMENT_TIMEOUT_MS = 10_000;
+/**
+ * How much longer than Postgres the client waits: past that, the connection was dropped without a
+ * word. It is closed then, which `pool.query` does by itself.
+ */
+export const REPLY_MS = 1000;
 /** For `limited`, in place of none: `pg` takes 0 for "not set", and a timer takes no more. */
 export const NO_LIMIT_MS = 2 ** 31 - 1;
 
@@ -25,14 +30,18 @@ export function createPool(url: string): Pool {
   const pool = new Pool({
     connectionString: url,
     connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
-    query_timeout: QUERY_TIMEOUT_MS,
+    statement_timeout: STATEMENT_TIMEOUT_MS,
+    query_timeout: STATEMENT_TIMEOUT_MS + REPLY_MS,
   });
   // An idle client error must not crash the process; constant message, no details.
   pool.on('error', () => logger.warn('Postgres idle client error'));
   return pool;
 }
 
-/** A query with a time limit of its own, in place of the one of the pool. */
+/**
+ * A query with a time limit of its own, in place of the one of the pool. Only on this side: the
+ * caller also sets `statement_timeout`, or Postgres ends it at the limit of the pool.
+ */
 export function limited(text: string, limitMs: number, values?: unknown[]): QueryConfig {
   // `pg` reads `query_timeout` per query, but @types/pg only declares it on the client.
   const config: QueryConfig & { query_timeout: number } = { text, values, query_timeout: limitMs };
@@ -48,6 +57,10 @@ export async function inTransaction<T>(
   run: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
   const client = await pool.connect();
+  // The pool listens to idle clients only: without a listener, a connection lost between two
+  // queries would end the process. The next query fails and reports it.
+  const onError = (): void => undefined;
+  client.on('error', onError);
   let failed = true;
   try {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
@@ -56,6 +69,7 @@ export async function inTransaction<T>(
     failed = false;
     return result;
   } finally {
+    client.off('error', onError);
     // A failed client is closed, which also rolls its transaction back.
     client.release(failed);
   }

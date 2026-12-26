@@ -79,7 +79,9 @@ describe('migrate', () => {
   });
 
   it('takes as long as it needs, whatever the limit of the other queries', async () => {
-    const limited = createPool(await db.freshUrl({ query_timeout: '200' }));
+    const limited = createPool(
+      await db.freshUrl({ statement_timeout: '200', query_timeout: '300' }),
+    );
     const holder = await pool.connect();
     try {
       // Another server is migrating.

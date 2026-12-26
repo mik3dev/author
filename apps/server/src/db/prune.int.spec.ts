@@ -48,6 +48,11 @@ afterEach(() => {
 });
 
 const [USER, OTHER_USER] = [randomUUID(), randomUUID()];
+/** What `prune` needs of a connection. */
+const clientOf = (query: (statement: string | QueryConfig) => Promise<void>) => {
+  const nothing = (): void => undefined;
+  return { query, on: nothing, off: nothing, release: nothing };
+};
 type Row = Record<string, unknown>;
 
 /** Each table with its key and the columns that a row needs, besides those that a test is about. */
@@ -269,7 +274,9 @@ describe('prune next to other transactions', () => {
 
 describe('prune when a statement fails', () => {
   it('is not a failure that a big table takes longer than other queries may', async () => {
-    const other = await db.freshPool(await db.freshUrl({ query_timeout: '200' }));
+    const other = await db.freshPool(
+      await db.freshUrl({ statement_timeout: '200', query_timeout: '300' }),
+    );
     await other.query(
       `CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql
          AS 'BEGIN PERFORM pg_sleep(0.5); RETURN OLD; END'`,
@@ -293,9 +300,9 @@ describe('prune when a statement fails', () => {
   });
 
   it('does not throw when there is no database, nor repeat what the error says', async () => {
-    const query = vi.fn().mockRejectedValue(new Error('host db.internal'));
-    await prune({ query } as unknown as Pool, NOW, MAX_SEC);
-    expect(query).toHaveBeenCalledTimes(DUE.length);
+    const connect = vi.fn().mockRejectedValue(new Error('host db.internal'));
+    await prune({ connect } as unknown as Pool, NOW, MAX_SEC);
+    expect(connect).toHaveBeenCalledTimes(DUE.length);
     expect(errors.mock.calls.flat().sort()).toEqual(
       Object.keys(TABLES)
         .map(table => `Pruning ${table} failed (no code)`)
@@ -335,7 +342,10 @@ describe('the cost of prune', () => {
     for (const [table, row] of DUE) await add(table, row);
     await pool.query(`ANALYZE ${Object.keys(TABLES).join(', ')}`);
     const statements: QueryConfig[] = [];
-    const recorder = { query: async (statement: QueryConfig) => statements.push(statement) };
+    const query = async (statement: string | QueryConfig): Promise<void> => {
+      if (typeof statement !== 'string') statements.push(statement); // BEGIN and the like are text
+    };
+    const recorder = { connect: async () => clientOf(query) };
     await prune(recorder as unknown as Pool, NOW, MAX_SEC);
     expect(statements).toHaveLength(DUE.length);
     const found: string[] = [];
@@ -374,10 +384,11 @@ describe('the cost of prune', () => {
 
 describe('Pruner', () => {
   const config = testConfig('postgres://unused');
-  /** A database that answers when the test says so. */
+  const client = clientOf(async () => undefined);
+  /** A database that lets the next one in, once for each table, when the test says so. */
   function slowPool() {
     const waiting: (() => void)[] = [];
-    const query = vi.fn(() => new Promise<void>(resolve => waiting.push(resolve)));
+    const connect = vi.fn(() => new Promise(resolve => waiting.push(() => resolve(client))));
     const answer = async (times = DUE.length) => {
       for (let i = 0; i < times; i++) {
         while (waiting.length === 0) await sleep(1); // not vi.waitFor: it moves the fake clock
@@ -385,33 +396,34 @@ describe('Pruner', () => {
       }
       await sleep(0);
     };
-    return { query, answer, pool: { query } as unknown as Pool };
+    return { connect, answer, pool: { connect } as unknown as Pool };
   }
 
   it('prunes at the start and every hour, one at a time', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    const { query, answer, pool: slow } = slowPool();
+    const { connect, answer, pool: slow } = slowPool();
     const pruner = new Pruner(slow, config);
     pruner.onApplicationBootstrap();
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(connect).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(2 * HOUR); // the first one is still running
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(connect).toHaveBeenCalledTimes(1);
     await answer();
-    expect(query).toHaveBeenCalledTimes(DUE.length);
+    expect(connect).toHaveBeenCalledTimes(DUE.length);
     vi.advanceTimersByTime(HOUR - 1);
-    expect(query).toHaveBeenCalledTimes(DUE.length);
+    expect(connect).toHaveBeenCalledTimes(DUE.length);
     vi.advanceTimersByTime(1);
-    expect(query).toHaveBeenCalledTimes(DUE.length + 1);
+    expect(connect).toHaveBeenCalledTimes(DUE.length + 1);
     await answer();
     await pruner.onModuleDestroy();
     vi.advanceTimersByTime(3 * HOUR);
-    expect(query).toHaveBeenCalledTimes(2 * DUE.length);
+    expect(connect).toHaveBeenCalledTimes(2 * DUE.length);
+    expect(errors).not.toHaveBeenCalled();
   });
 
   it('does not keep the process alive', async () => {
     const timer = vi.spyOn(globalThis, 'setInterval');
-    const query = vi.fn().mockResolvedValue(undefined);
-    const pruner = new Pruner({ query } as unknown as Pool, config);
+    const connect = async () => client;
+    const pruner = new Pruner({ connect } as unknown as Pool, config);
     pruner.onApplicationBootstrap();
     expect((timer.mock.results[0]!.value as NodeJS.Timeout).hasRef()).toBe(false);
     await pruner.onModuleDestroy();

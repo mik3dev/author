@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
 import type { Pool, QueryConfig } from 'pg';
 import request from 'supertest';
@@ -17,9 +18,23 @@ const pidOf = async (pool: Pool): Promise<unknown> =>
   (await pool.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
 
 describe('the limit of a query', () => {
-  it('is 10 seconds', async () => {
+  it('is 10 seconds in Postgres, and a little more here', async () => {
     const pool = createPool(await db.freshUrl());
-    expect(pool.options.query_timeout).toBe(10_000);
+    expect((await pool.query('SHOW statement_timeout')).rows).toEqual([
+      { statement_timeout: '10s' },
+    ]);
+    expect(pool.options.query_timeout).toBe(11_000);
+    await pool.end();
+  });
+
+  it.each<[string, (pool: Pool) => Promise<unknown>]>([
+    ['a query of the pool', pool => pool.query(SLOW)],
+    ['a query in a transaction', pool => inTransaction(pool, client => client.query(SLOW))],
+  ])('lets Postgres end %s first', async (_, run) => {
+    const pool = createPool(await db.freshUrl({ statement_timeout: '200' }));
+    await expect(run(pool)).rejects.toMatchObject({ code: '57014' }); // query_canceled
+    expect(pool.totalCount).toBe(0);
+    expect(await pidOf(pool)).toEqual(expect.any(Number));
     await pool.end();
   });
 
@@ -30,13 +45,13 @@ describe('the limit of a query', () => {
     ['a query that asks for a limit of 0', pool => pool.query(zero)],
     ['a query in a transaction', pool => inTransaction(pool, client => client.query(SLOW))],
     [
-      'a COMMIT without a reply',
+      'a COMMIT',
       pool => {
         silenceNextReply(pool, 'COMMIT');
         return inTransaction(pool, client => client.query('SELECT 1'));
       },
     ],
-  ])('ends %s, and its connection', async (_, run) => {
+  ])('ends %s without a reply, and its connection', async (_, run) => {
     const pool = createPool(await db.freshUrl({ query_timeout: '200' }));
     const before = await pidOf(pool);
     await expect(run(pool)).rejects.toThrow('Query read timeout');
@@ -47,36 +62,78 @@ describe('the limit of a query', () => {
   });
 });
 
+describe('inTransaction', () => {
+  it('fails, and not the process, when the connection is lost between two queries', async () => {
+    const pool = createPool(await db.freshUrl());
+    const run = inTransaction(pool, async client => {
+      const { rows } = await client.query('SELECT pg_backend_pid() AS pid');
+      // Not `once` of node:events: it listens to errors too, and would hide the lack of a listener.
+      const ended = new Promise<void>(resolve => client.once('end', resolve));
+      await pool.query('SELECT pg_terminate_backend($1)', [rows[0].pid]);
+      await ended;
+      return client.query('SELECT 1');
+    });
+    await expect(run).rejects.toThrow('not queryable');
+    expect(await pidOf(pool)).toEqual(expect.any(Number));
+    await pool.end();
+  });
+});
+
 describe('a server whose database stalls', () => {
-  it('answers 500 within the limit, and works again afterwards', async () => {
+  const NAME = `stalled-${randomUUID()}`;
+  const LIMITS = { statement_timeout: '500', query_timeout: '1500' };
+
+  it('answers 500 within the limit, keeps to its connections, and works again', async () => {
     const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
-    const server = await startServer({}, { query_timeout: '1000' });
+    const server = await startServer({}, { application_name: NAME, ...LIMITS });
+    const watcher = createPool(await db.freshUrl());
     const origin = 'https://spa.example';
     const app = await addApp(server, { type: 'public', redirectUris: [`${origin}/cb`] });
     const http = request(server.address);
     const jwks = () => http.get('/.well-known/jwks.json');
-    const ask = async (): Promise<number[]> => {
-      const answers = await Promise.all([
-        jwks().set('origin', origin),
-        postToken(server, { client_id: app.clientId, grant_type: 'authorization_code' }),
-        http.get(authorizeUrl(app, { redirect_uri: `${origin}/cb` })).set('accept', 'text/html'),
-      ]);
-      return answers.map(({ status }) => status);
-    };
-    expect(await ask()).toEqual([200, 400, 303]);
+    const ask = (): PromiseLike<request.Response>[] => [
+      jwks().set('origin', origin),
+      postToken(server, { client_id: app.clientId, grant_type: 'authorization_code' }),
+      http.get(authorizeUrl(app, { redirect_uri: `${origin}/cb` })).set('accept', 'text/html'),
+    ];
+    const statuses = async (asked: PromiseLike<request.Response>[]): Promise<number[]> =>
+      (await Promise.all(asked)).map(({ status }) => status);
+    expect(await statuses(ask())).toEqual([200, 400, 303]);
 
     const holder = await server.pool.connect();
     await holder.query('BEGIN');
     await holder.query('LOCK TABLE apps');
-    const started = Date.now();
-    expect(await ask()).toEqual([500, 500, 500]);
-    expect(Date.now() - started).toBeLessThan(3000);
-    expect(error).toHaveBeenCalledTimes(3);
+    for (let round = 0; round < 4; round++) {
+      const started = Date.now();
+      const answers = await Promise.all([...ask(), ...ask(), ...ask()]);
+      expect(Date.now() - started).toBeLessThan(3000);
+      for (const { status, text } of answers) {
+        expect(status).toBe(500);
+        expect(text).not.toMatch(/statement|select|apps/i);
+      }
+    }
     await jwks().expect(200); // needs no table
+
+    // Those of the last round may still be on their way out. One that nobody ended stays until the
+    // lock goes.
+    const backends = async (): Promise<number> =>
+      (await watcher.query('SELECT FROM pg_stat_activity WHERE application_name = $1', [NAME]))
+        .rowCount!;
+    await vi.waitFor(async () =>
+      expect(await backends()).toBeLessThanOrEqual(server.pool.options.max),
+    );
+    const logged = error.mock.calls.map(args => args.join(' '));
+    expect(logged).toHaveLength(36);
+    for (const line of logged) {
+      expect(line).toContain('canceling statement due to statement timeout');
+      expect(line).not.toMatch(/SELECT |FROM |cors_origins/);
+      expect(line).not.toContain(origin);
+      expect(line).not.toContain(app.clientId);
+    }
+
     await holder.query('COMMIT');
     holder.release();
-
-    expect(await ask()).toEqual([200, 400, 303]);
-    await server.close();
+    expect(await statuses(ask())).toEqual([200, 400, 303]);
+    await Promise.all([watcher.end(), server.close()]);
   });
 });

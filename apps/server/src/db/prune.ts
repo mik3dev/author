@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { limited, PG_POOL } from './pool.js';
+import { inTransaction, limited, PG_POOL, REPLY_MS } from './pool.js';
 
 const EVERY_MS = 60 * 60_000;
 // For what a request has used and is still working with. A refresh stores its new token right after
@@ -74,9 +74,18 @@ function rules(nowMs: number, refreshMaxSec: number): Rule[] {
  * Never waits for a row: other transactions lock several of these at once, in an order of their own,
  * and waiting while holding others is how a deadlock starts. What is locked goes in the next run.
  */
-const deleteDue = ({ table, key, due }: Rule): string =>
+const deletion = ({ table, key, due }: Rule): string =>
   `WITH due AS (SELECT ${key} FROM ${table} t WHERE ${due} FOR UPDATE SKIP LOCKED)
    DELETE FROM ${table} t USING due WHERE t.${key} = due.${key}`;
+
+/** In a transaction of its own, for a limit that the connection does not keep. */
+const deleteDue = (pool: Pool, rule: Rule): Promise<void> =>
+  inTransaction(pool, async client => {
+    await client.query(`SELECT set_config('statement_timeout', $1, true)`, [
+      String(DELETE_LIMIT_MS),
+    ]);
+    await client.query(limited(deletion(rule), DELETE_LIMIT_MS + REPLY_MS, rule.values));
+  });
 
 const codeOf = (error: unknown): string => {
   const code = (error as { code?: unknown } | undefined)?.code;
@@ -87,7 +96,7 @@ const codeOf = (error: unknown): string => {
 export async function prune(pool: Pool, nowMs: number, refreshMaxSec: number): Promise<void> {
   for (const rule of rules(nowMs, refreshMaxSec)) {
     try {
-      await pool.query(limited(deleteDue(rule), DELETE_LIMIT_MS, rule.values));
+      await deleteDue(pool, rule);
     } catch (error) {
       // The code only: the message may name the host or repeat a value.
       logger.error(`Pruning ${rule.table} failed (${codeOf(error)})`);

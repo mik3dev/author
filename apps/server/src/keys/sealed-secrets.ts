@@ -1,16 +1,14 @@
 import { type Envelope, EnvelopeError } from '@mik3dev/auth-envelope';
 import type { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
-import { limited } from '../db/pool.js';
+import { limited, REPLY_MS } from '../db/pool.js';
 
 export const signingKeyContext = (kid: string): string => `signing-key:${kid}`;
 const secretContext = (name: string): string => `secret:${name}`;
 
 // The idle limit is longer than generating the keys (RSA 3072) takes: the transaction waits for
-// that. No query here runs long, so a reply that takes `queryMs` is not coming: a connection dropped
-// without a word reports nothing by itself.
+// that. No query here runs long: Postgres ends one after `queryMs`, and a reply that takes longer is
+// not coming. A connection dropped without a word reports nothing by itself.
 const LOCK_LIMITS = { lockMs: 30_000, idleMs: 60_000, queryMs: 5000 };
-// What the wait for the lock gets on top of `lockMs`, so that Postgres says so first.
-const LOCK_REPLY_MS = 1000;
 
 /** The queries of one transaction of `withKeyLock`, each with a time limit. */
 export interface KeyClient {
@@ -29,7 +27,7 @@ const limitedClient = (client: PoolClient, limitMs: number): KeyClient => ({
  * Runs `task` in a transaction, one at a time across every server on this database: what is
  * created or rotated depends on what is already stored. A process that stops in the middle does
  * not keep the lock: Postgres ends its transaction after `idleMs`, and nobody waits past `lockMs`.
- * No reply within `queryMs` is an error, to COMMIT too: then its outcome is unknown.
+ * No reply soon after `queryMs` is an error, to COMMIT too: then its outcome is unknown.
  */
 export async function withKeyLock<T>(
   pool: Pool,
@@ -42,21 +40,27 @@ export async function withKeyLock<T>(
   // queries would end the process. The next query fails and reports it.
   const onError = (): void => undefined;
   client.on('error', onError);
-  const queries = limitedClient(client, queryMs);
+  const queries = limitedClient(client, queryMs + REPLY_MS);
   let committed = false;
   try {
     // Whatever the database defaults to: a snapshot older than the lock would miss what the one
     // before committed.
     await queries.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-    // Local to the transaction: the pool's connections keep their settings.
+    // Local to the transaction: the pool's connections keep their settings. The limit of a statement
+    // is longer than the one of the lock, so that the error says that it was the lock.
+    const waitMs = lockMs + REPLY_MS;
     await queries.query(
       `SELECT set_config('lock_timeout', $1, true),
-              set_config('idle_in_transaction_session_timeout', $2, true)`,
-      [String(lockMs), String(idleMs)],
+              set_config('idle_in_transaction_session_timeout', $2, true),
+              set_config('statement_timeout', $3, true)`,
+      [String(lockMs), String(idleMs), String(waitMs)],
     );
-    // Keyed by the table, so installations in different schemas do not wait for each other.
-    await limitedClient(client, lockMs + LOCK_REPLY_MS).query(
-      `SELECT pg_advisory_xact_lock('signing_keys'::regclass::oid::bigint)`,
+    // Keyed by the table, so installations in different schemas do not wait for each other. The
+    // shorter limit counts from the next statement on.
+    await limitedClient(client, waitMs + REPLY_MS).query(
+      `SELECT pg_advisory_xact_lock('signing_keys'::regclass::oid::bigint),
+              set_config('statement_timeout', $1, true)`,
+      [String(queryMs)],
     );
     const result = await task(queries);
     await queries.query('COMMIT');

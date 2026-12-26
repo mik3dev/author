@@ -42,6 +42,8 @@ export async function migrateFrom(pool: Pool, dir: string): Promise<void> {
   const migrations = await listMigrations(dir);
   const client = await pool.connect();
   try {
+    // For this connection, which is closed at the end.
+    await client.query('SET statement_timeout = 0');
     // As long as the migrations of another server take.
     await client.query(limited('SELECT pg_advisory_lock($1)', NO_LIMIT_MS, [LOCK_KEY]));
     await client.query('CREATE TABLE IF NOT EXISTS schema_migrations (version int PRIMARY KEY)');
