@@ -1,9 +1,9 @@
-import { Logger } from '@nestjs/common';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { addApp, VERIFIER } from '../../test/apps.js';
 import { type Account, addAccount, type Browser, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { captureLogs } from '../../test/logs.js';
 import { postToken } from '../../test/token-client.js';
 import { AppsRepository } from '../apps/apps.repository.js';
 
@@ -66,16 +66,6 @@ const htmx = <T extends request.Test>(test: T): T =>
   test.set('hx-request', 'true').set('accept', '*/*') as T;
 const textarea = (html: string, name: string): string | undefined =>
   new RegExp(`<textarea[^>]*name="${name}"[^>]*>([^<]*)</textarea>`).exec(html)?.[1];
-const actions = () => {
-  const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
-  return {
-    lines: () => log.mock.calls.map(([line]) => String(line)),
-    events: () =>
-      log.mock.calls
-        .map(([line]) => JSON.parse(String(line)) as Record<string, unknown>)
-        .filter(({ event }) => event === 'admin.action'),
-  };
-};
 
 describe('access to the console', () => {
   it('is closed to anonymous and to non-admin users', async () => {
@@ -205,7 +195,7 @@ describe('creating an app', () => {
   });
 
   it('logs who created it, and nothing of the form or the secret', async () => {
-    const log = actions();
+    const log = captureLogs();
     const { id, text } = await create();
     expect(log.events()).toEqual([
       { event: 'admin.action', action: 'app.create', clientId: id, adminId: ada.id },
@@ -222,7 +212,7 @@ describe('changing an app', () => {
     expect(page).toContain('<input type="hidden" name="type" value="service">');
     expect(page).not.toContain('type="radio"');
     expect(textarea(page, 'extraScopes')).toBe('jobs:run');
-    const log = actions();
+    const log = captureLogs();
     await post(`/console/apps/${id}`, { ...serviceForm, extraScopes: 'jobs:run\njobs:read' })
       .expect(303)
       .expect('location', `/console/apps/${id}?notice=saved`);
@@ -258,7 +248,7 @@ describe('changing an app', () => {
         client_secret: secret,
       });
     expect((await token(secretIn(text)).expect(400)).body.error).toBe('invalid_grant');
-    const log = actions();
+    const log = captureLogs();
     const res = await post(`/console/apps/${id}/secret`, { confirm: 'yes' }).expect(200);
     expect(res.headers['hx-push-url']).toBe(`/console/apps/${id}`);
     const secret = secretIn(res.text);
@@ -275,7 +265,7 @@ describe('changing an app', () => {
   it('asks before it replaces a secret', async () => {
     const { id } = await create({ ...demoForm, name: 'Kept' });
     const before = await apps.findByClientId(id);
-    const log = actions();
+    const log = captureLogs();
     const asked = await post(`/console/apps/${id}/secret`).expect(200);
     expect(asked.text).toContain('Kept');
     expect(asked.text).toContain('name="confirm"');
@@ -296,7 +286,7 @@ describe('changing an app', () => {
   it('sends a reload of a posted address to the app, and changes nothing', async () => {
     const { id } = await create();
     const before = await apps.findByClientId(id);
-    const log = actions();
+    const log = captureLogs();
     for (const action of ['secret', 'delete']) {
       await admin
         .get(`/console/apps/${id}/${action}`)
@@ -310,7 +300,7 @@ describe('changing an app', () => {
 
   it('disables and enables', async () => {
     const { id } = await create();
-    const log = actions();
+    const log = captureLogs();
     for (const [action, disabled] of [
       ['disable', true],
       ['enable', false],
@@ -343,7 +333,7 @@ describe('changing an app', () => {
 
   it('deletes only after a confirmation page', async () => {
     const { id } = await create({ ...demoForm, name: 'Doomed' });
-    const log = actions();
+    const log = captureLogs();
     const asked = await post(`/console/apps/${id}/delete`).expect(200);
     expect(asked.text).toContain('Doomed');
     expect(asked.text).toContain('name="confirm"');

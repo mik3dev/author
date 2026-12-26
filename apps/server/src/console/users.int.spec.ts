@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { Logger } from '@nestjs/common';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import type request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -15,6 +14,7 @@ import {
   openBrowser,
 } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { captureLogs } from '../../test/logs.js';
 import { UsersRepository } from '../users/users.repository.js';
 
 const UNKNOWN = '00000000-0000-4000-8000-000000000000';
@@ -45,17 +45,6 @@ const passwordIn = (html: string): string =>
 /** As htmx asks. */
 const htmx = <T extends request.Test>(test: T): T =>
   test.set('hx-request', 'true').set('accept', '*/*') as T;
-const logged = () => {
-  const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
-  const lines = () => log.mock.calls.map(([line]) => String(line));
-  return {
-    lines,
-    events: () =>
-      lines()
-        .map(line => JSON.parse(line) as Record<string, unknown>)
-        .filter(({ event }) => event === 'admin.action'),
-  };
-};
 
 describe('access to the users pages', () => {
   it('is closed to anonymous and to non-admin users', async () => {
@@ -110,7 +99,7 @@ describe('creating a user', () => {
   });
 
   it('creates a user with a temporary password shown once, to be changed at first login', async () => {
-    const log = logged();
+    const log = captureLogs();
     const email = newEmail();
     const res = await post('/console/users', { name: ' Grace ', email }).expect(201);
     const password = passwordIn(res.text);
@@ -155,7 +144,7 @@ describe('creating a user', () => {
   it('says when the email is already used', async () => {
     const existing = await addAccount(server);
     const before = (await users.list()).length;
-    const log = logged();
+    const log = captureLogs();
     const email = ` ${existing.email.toUpperCase()} `;
     const res = await post('/console/users', { name: 'Typed "name"', email }).expect(409);
     expect(res.text).toContain('value="Typed &quot;name&quot;"');

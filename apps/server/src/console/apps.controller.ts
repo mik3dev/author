@@ -16,8 +16,10 @@ import {
   typedValues,
   typeChoices,
 } from './app-view.js';
+import { consolePages, pushUrl } from './page.js';
 
 const LIST = '/console/apps';
+const render = consolePages('apps');
 const pathOf = ({ clientId }: Pick<AppRecord, 'clientId'>): string => `${LIST}/${clientId}`;
 
 // What a redirect may ask the detail page to say. Only these words: anything else in the address is
@@ -29,16 +31,6 @@ const NOTICES = new Map([
 ]);
 const withNotice = (app: Pick<AppRecord, 'clientId'>, word: string): string =>
   `${pathOf(app)}?notice=${word}`;
-
-function render(res: Response, view: string, page: object): void {
-  res.render(`console/${view}`, { layout: 'console/layout', nav: { apps: true }, ...page });
-}
-
-/**
- * htmx puts this in the address bar instead of the URL that was posted to: it must be one that a
- * reload can get.
- */
-const pushUrl = (res: Response, url: string): Response => res.set('HX-Push-Url', url);
 
 /** Never names, URIs or secrets. */
 const audit = ({ admin }: AdminRequest, action: string, clientId: string): void =>

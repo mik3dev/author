@@ -18,6 +18,7 @@ import { formField } from '../http/params.js';
 import type { AdminRequest } from '../sso/admin.guard.js';
 import { SsoService } from '../sso/sso.service.js';
 import { type User, UsersRepository } from '../users/users.repository.js';
+import { consolePages, pushUrl } from './page.js';
 import {
   EMAIL_IN_USE,
   EMPTY_USER,
@@ -30,6 +31,7 @@ import {
 } from './user-view.js';
 
 const LIST = '/console/users';
+const render = consolePages('users');
 const pathOf = ({ id }: Pick<User, 'id'>): string => `${LIST}/${id}`;
 // 59 characters at most with the library's word list; 7 words could pass the limit of 64.
 const PASSPHRASE = { words: 6 };
@@ -49,16 +51,6 @@ const ADMIN = new Map([
   ['grant', { isAdmin: true, action: 'user.grant-admin', notice: 'granted' }],
   ['revoke', { isAdmin: false, action: 'user.revoke-admin', notice: 'revoked' }],
 ]);
-
-function render(res: Response, view: string, page: object): void {
-  res.render(`console/${view}`, { layout: 'console/layout', nav: { users: true }, ...page });
-}
-
-/**
- * htmx puts this in the address bar instead of the URL that was posted to: it must be one that a
- * reload can get.
- */
-const pushUrl = (res: Response, url: string): Response => res.set('HX-Push-Url', url);
 
 /** Never emails, names or passwords. */
 const audit = ({ admin }: AdminRequest, action: string, userId: string): void =>

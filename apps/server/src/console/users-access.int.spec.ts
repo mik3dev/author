@@ -11,6 +11,7 @@ import {
   openBrowser,
 } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { captureLogs } from '../../test/logs.js';
 import { untilBlockedBy } from '../../test/locks.js';
 import { sha256Hex } from '../opaque.js';
 import { CodeStore } from '../tokens/code-store.js';
@@ -43,17 +44,6 @@ const post = (path: string, form: object = {}, browser: Browser = admin) =>
 const act = (user: { id: string }, action: string, form: object = {}, browser?: Browser) =>
   post(`/console/users/${user.id}/${action}`, form, browser);
 const pathOf = (user: { id: string }) => `/console/users/${user.id}`;
-const actions = () => {
-  const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
-  const lines = () => log.mock.calls.map(([line]) => String(line));
-  return {
-    lines,
-    events: () =>
-      lines()
-        .map(line => JSON.parse(line) as Record<string, unknown>)
-        .filter(({ event }) => event === 'admin.action'),
-  };
-};
 const event = (action: string, user: { id: string }, by: { id: string } = ada) => ({
   event: 'admin.action',
   action: `user.${action}`,
@@ -139,7 +129,7 @@ describe('closing what a user has open', () => {
       throw new Error('connection lost');
     });
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
-    const log = actions();
+    const log = captureLogs();
     await act(account, action, form).expect(500);
     expect(await users.findById(account.id)).toEqual(before);
     expect(await open()).toEqual(ALL_OPEN);
@@ -175,7 +165,7 @@ describe('closing what a user has open', () => {
 describe('disabling and enabling', () => {
   it('acts on one click, says so and logs it', async () => {
     const account = await addAccount(server);
-    const log = actions();
+    const log = captureLogs();
     for (const [action, disabled, notice] of [
       ['disable', true, 'User disabled. Their sessions were closed.'],
       ['enable', false, 'User enabled.'],
@@ -201,7 +191,7 @@ describe('disabling and enabling', () => {
 describe('closing sessions', () => {
   it('says so and logs it', async () => {
     const account = await addAccount(server);
-    const log = actions();
+    const log = captureLogs();
     const { headers } = await act(account, 'end-sessions').expect(303);
     expect(headers.location).toBe(`${pathOf(account)}?notice=sessions`);
     expect((await admin.get(headers.location!)).text).toContain('role="status">Sessions closed.<');
@@ -213,7 +203,7 @@ describe('resetting a password', () => {
   it('asks first, and changes nothing', async () => {
     const { account, open, ALL_OPEN } = await withEverything();
     const before = await users.findById(account.id);
-    const log = actions();
+    const log = captureLogs();
     const res = await act(account, 'reset-password').expect(200);
     expect(res.text).toContain('name="confirm"');
     expect(res.text).toContain(account.name);
@@ -227,7 +217,7 @@ describe('resetting a password', () => {
 
   it('shows the temporary password once, to be changed at the next sign-in', async () => {
     const account = await addAccount(server);
-    const log = actions();
+    const log = captureLogs();
     const res = await act(account, 'reset-password', { confirm: 'yes' }).expect(200);
     const password = TEMPORARY.exec(res.text)![1]!;
     expect(res.text.split(password)).toHaveLength(2);
@@ -263,7 +253,7 @@ describe('resetting a password', () => {
 describe('administrators', () => {
   it('grants and removes on one click', async () => {
     const { account, browser } = await signedIn();
-    const log = actions();
+    const log = captureLogs();
     await browser.get('/console/users').expect(403);
     const granted = await act(account, 'admin', { admin: 'grant' }).expect(303);
     expect(granted.headers.location).toBe(`${pathOf(account)}?notice=granted`);
@@ -290,7 +280,7 @@ describe('administrators', () => {
     ['disable', {}, /cannot be disabled/],
     ['admin', { admin: 'revoke' }, /cannot stop being an administrator/],
   ])('refuses to %s the last admin and says why', async (action, form, why) => {
-    const log = actions();
+    const log = captureLogs();
     const res = await act(ada, action, form).expect(409);
     expect(res.text).toMatch(why);
     expect(res.text).toContain('only active administrator');
