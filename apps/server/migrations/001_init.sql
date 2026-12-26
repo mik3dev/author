@@ -31,13 +31,16 @@ CREATE TABLE apps (
 );
 
 CREATE TABLE sso_sessions (
-  sid          uuid PRIMARY KEY,
-  cookie_hash  text NOT NULL UNIQUE,
-  user_id      uuid NOT NULL REFERENCES users ON DELETE CASCADE,
-  auth_time_ms double precision NOT NULL,
-  amr          text[] NOT NULL,
-  restricted   boolean NOT NULL DEFAULT false,
-  expires_at   double precision NOT NULL
+  sid             uuid PRIMARY KEY,
+  cookie_hash     text NOT NULL UNIQUE,
+  user_id         uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  auth_time_ms    double precision NOT NULL,
+  amr             text[] NOT NULL,
+  restricted      boolean NOT NULL DEFAULT false,
+  credential_hash text, -- SHA-256 hex of the password_hash that opened a restricted session
+  expires_at      double precision NOT NULL,
+  CONSTRAINT sso_sessions_restricted_has_credential
+    CHECK (restricted = (credential_hash IS NOT NULL))
 );
 CREATE INDEX sso_sessions_user_idx ON sso_sessions (user_id);
 CREATE INDEX sso_sessions_expires_idx ON sso_sessions (expires_at);

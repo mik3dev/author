@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { addAccount, changePassword, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
@@ -76,5 +77,36 @@ describe('login limits', () => {
     const browser = open();
     for (let i = 0; i < 10; i++) await changePassword(browser, 'x').expect(303);
     await changePassword(browser, 'x').expect(429);
+  });
+
+  it('logs one event when a block starts, not one per refused request', async () => {
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    const throttled = () =>
+      log.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('throttled'))
+        .map(line => JSON.parse(line));
+    const event = { event: 'login.failed', reason: 'throttled' };
+    try {
+      const { email } = await addAccount(server);
+      for (let i = 0; i < 10; i++) await login(open(), wrong(email)).expect(401);
+      expect(throttled()).toEqual([]);
+      for (let i = 0; i < 3; i++) await login(open(), wrong(email)).expect(429);
+      expect(throttled()).toEqual([event]); // the account's
+      await later(14 * MINUTE, () => login(open(), wrong(email)).expect(429));
+      expect(throttled()).toHaveLength(1);
+
+      const browser = open();
+      const spend = async () => {
+        for (let i = 0; i < 10; i++) await changePassword(browser, 'x').expect(303);
+        for (let i = 0; i < 3; i++) await changePassword(browser, 'x').expect(429);
+      };
+      await spend();
+      expect(throttled()).toEqual([event, event]); // the address's
+      await later(MINUTE + 1, spend); // a new block, as soon as the first one ends
+      expect(throttled()).toEqual([event, event, event]);
+    } finally {
+      log.mockRestore();
+    }
   });
 });

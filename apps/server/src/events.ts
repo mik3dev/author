@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 export type EventName =
   | 'login.succeeded'
   | 'login.failed'
+  | 'password.changed'
   | 'refresh.reused'
   | 'code.replayed'
   | 'keys.rotated'

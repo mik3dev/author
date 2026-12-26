@@ -11,6 +11,7 @@ import {
 } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { newOpaque } from '../opaque.js';
+import { SsoService } from '../sso/sso.service.js';
 import { UsersRepository } from '../users/users.repository.js';
 
 const NEW_PASSWORD = 'a brand new passphrase';
@@ -203,6 +204,10 @@ describe('a login that races a change of the account', () => {
       await change();
       return { ok: true, ...(newHash !== undefined && { newHash }) };
     });
+  const failures = () => {
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    return () => log.mock.calls.map(([line]) => JSON.parse(String(line)));
+  };
 
   it('stores an upgraded hash, and nothing else', async () => {
     const account = await addAccount(server, { mustChangePassword: true });
@@ -225,18 +230,73 @@ describe('a login that races a change of the account', () => {
     expect(await sessionsOf(account)).toEqual([]);
   });
 
+  it('gives nothing to a temporary password that was just replaced by another', async () => {
+    const account = await addAccount(server, { mustChangePassword: true });
+    const second = await passwords.hash('second temporary');
+    const events = failures();
+    during(async () => {
+      await users.setPassword(account.id, second, true);
+      await server.app.get(SsoService).endAllForUser(account.id);
+    });
+    const res = await login(open(), account).expect(401);
+    expect(cookiesOf(res)).toEqual([]);
+    expect(await sessionsOf(account)).toEqual([]);
+    expect(events()).toEqual([
+      { event: 'login.failed', reason: 'wrong_password', userId: account.id },
+    ]);
+    await login(open(), { ...account, password: 'second temporary' }).expect(303);
+  });
+
   it('answers like a wrong password when the user was just disabled', async () => {
     const account = await addAccount(server);
     const wrong = await login(open(), { ...account, password: 'wrong' }).expect(401);
-    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    const events = failures();
     during(() => users.setDisabled(account.id, true));
     const res = await login(open(), account).expect(401);
     expect(res.text).toBe(wrong.text);
     expect(cookiesOf(res)).toEqual([]);
-    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+    expect(events()).toEqual([{ event: 'login.failed', reason: 'disabled', userId: account.id }]);
+  });
+
+  it('checks again once, and gives up when the account changes again', async () => {
+    const account = await addAccount(server);
+    const events = failures();
+    during(() => users.setPassword(account.id, 'one', false));
+    during(() => users.setPassword(account.id, 'two', false));
+    await login(open(), account).expect(401);
+    expect(await sessionsOf(account)).toEqual([]);
+    expect(events()).toEqual([
       { event: 'login.failed', reason: 'account_changed', userId: account.id },
     ]);
   });
+
+  it.each([false, true])(
+    'lets two simultaneous logins in while the hash is upgraded (temporary: %s)',
+    async mustChangePassword => {
+      const account = await addAccount(server, { mustChangePassword });
+      const { password, passwordHash: old } = account;
+      const verify = passwords.verifyAndRehash.bind(passwords);
+      const both = Promise.withResolvers<void>();
+      let waiting = 0;
+      // Both verify the old hash before either stores its new one.
+      vi.spyOn(passwords, 'verifyAndRehash').mockImplementation(async (hash, typed) => {
+        if (hash !== old) return verify(hash, typed);
+        const newHash = await passwords.hash(typed);
+        if (++waiting === 2) both.resolve();
+        await both.promise;
+        return { ok: true, newHash };
+      });
+      const browsers = [open(), open()];
+      const results = await Promise.all(browsers.map(browser => login(browser, account)));
+      expect(results.map(res => res.status)).toEqual([303, 303]);
+      expect(await sessionsOf(account)).toHaveLength(2);
+      const stored = await users.findById(account.id);
+      expect(stored?.passwordHash).not.toBe(old);
+      expect(await passwords.verify(stored!.passwordHash, password)).toBe(true);
+      const page = mustChangePassword ? '/login/password' : '/login';
+      for (const browser of browsers) await browser.get(page).expect(200);
+    },
+  );
 });
 
 describe('/login/password', () => {
@@ -310,6 +370,42 @@ describe('/login/password', () => {
     await login(browser, account).expect(303); // a full session is not enough either
     await changePassword(browser, NEW_PASSWORD).expect(303).expect('location', '/login');
     await login(open(), account).expect(303);
+  });
+
+  it('is closed to the holder of a temporary password that was replaced', async () => {
+    // No endAllForUser: the session must be worthless as soon as the password is another.
+    const { account, browser } = await withTemporaryPassword();
+    const second = await passwords.hash('second temporary');
+    await users.setPassword(account.id, second, true);
+    await browser.get('/login/password').expect(303).expect('location', '/login');
+    await changePassword(browser, NEW_PASSWORD).expect(303).expect('location', '/login');
+    expect(await users.findById(account.id)).toMatchObject({
+      passwordHash: second,
+      mustChangePassword: true,
+    });
+    await browser.get('/login').expect(200, /<form/);
+  });
+
+  it('is closed also when the replacement lands between reading the session and the user', async () => {
+    const { account, browser } = await withTemporaryPassword();
+    const second = await passwords.hash('second temporary');
+    const findById = users.findById.bind(users);
+    vi.spyOn(users, 'findById').mockImplementationOnce(async id => {
+      await users.setPassword(id, second, true);
+      return findById(id);
+    });
+    await changePassword(browser, 'second temporary').expect(303).expect('location', '/login');
+    expect((await findById(account.id))?.passwordHash).toBe(second);
+  });
+
+  it('logs password.changed once, without the password', async () => {
+    const { account, browser } = await withTemporaryPassword();
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    await changePassword(browser, 'short').expect(400);
+    await changePassword(browser, NEW_PASSWORD).expect(303);
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      { event: 'password.changed', userId: account.id },
+    ]);
   });
 
   it('never overwrites a password that was reset meanwhile', async () => {

@@ -14,12 +14,26 @@ export interface SsoSession {
   restricted: boolean;
 }
 
+/** A session that only replaces the temporary password it was opened with. */
+export interface RestrictedSession extends SsoSession {
+  /** SHA-256 of the stored hash of that password. */
+  credentialHash: string;
+}
+
+interface StartOptions {
+  /** The stored hash that the login verified, or just wrote. */
+  passwordHash: string;
+  previous?: string;
+  restricted?: boolean;
+}
+
 /** The user was disabled, or their password replaced, since the login read them. */
 export class SessionRefused extends UnauthorizedException {}
 
 // Enough to choose a password; a temporary one is known to somebody else.
 const RESTRICTED_MS = 15 * 60_000;
 const AMR = ['pwd'];
+const COLUMNS = `s.sid, s.user_id AS "userId", s.auth_time_ms AS "authTimeMs", s.amr, s.restricted`;
 
 /**
  * Used codes stay: they are how a replay is detected. Always sessions first, then codes, so that
@@ -62,41 +76,49 @@ export class SsoService {
 
   /** The live session of an enabled user. Never a restricted one. */
   find(cookieValue: string | undefined): Promise<SsoSession | undefined> {
-    return this.lookUp(cookieValue, false);
+    return this.lookUp<SsoSession>(cookieValue, false, COLUMNS);
   }
 
   /** Only for the page that replaces a temporary password: this is not a signed-in user. */
-  findRestricted(cookieValue: string | undefined): Promise<SsoSession | undefined> {
-    return this.lookUp(cookieValue, true);
+  findRestricted(cookieValue: string | undefined): Promise<RestrictedSession | undefined> {
+    const columns = `${COLUMNS}, s.credential_hash AS "credentialHash"`;
+    return this.lookUp<RestrictedSession>(cookieValue, true, columns);
   }
 
   /**
    * Starts a session with a new cookie, in place of the one of the `previous` cookie.
-   * Throws `SessionRefused` for a disabled user, and when `restricted` does not match whether the
-   * password is temporary: then the password that was checked is not the current one.
+   * Throws `SessionRefused` for a disabled user, when `passwordHash` is not the stored one any more,
+   * and when `restricted` does not match whether the password is temporary. The last one does not
+   * notice a temporary password replaced by another temporary one: `passwordHash` does.
    */
   async start(
     userId: string,
-    { previous, restricted = false }: { previous?: string; restricted?: boolean },
+    { passwordHash, previous, restricted = false }: StartOptions,
   ): Promise<{ cookieValue: string; session: SsoSession }> {
     const cookieValue = newOpaque();
     const session = await inTransaction(this.pool, async client => {
       // The lock makes a racing "disable" or "reset password" wait for this session, and end it; or
       // makes this wait for them, and then find no row.
       const { rowCount } = await client.query(
-        `SELECT FROM users WHERE id = $1 AND NOT disabled AND must_change_password = $2
-         FOR SHARE`,
-        [userId, restricted],
+        `SELECT FROM users
+          WHERE id = $1 AND NOT disabled AND must_change_password = $2 AND password_hash = $3
+            FOR SHARE`,
+        [userId, restricted, passwordHash],
       );
       if (rowCount === 0) return undefined;
       const kept = previous === undefined ? undefined : await endPrevious(client, userId, previous);
-      return this.insert(client, sha256Hex(cookieValue), {
+      const started: SsoSession = {
         sid: kept ?? randomUUID(),
         userId,
         authTimeMs: Date.now(),
         amr: AMR,
         restricted,
+      };
+      await this.insert(client, started, {
+        cookieHash: sha256Hex(cookieValue),
+        credentialHash: restricted ? sha256Hex(passwordHash) : null,
       });
+      return started;
     });
     if (session === undefined) throw new SessionRefused();
     return { cookieValue, session };
@@ -112,27 +134,35 @@ export class SsoService {
 
   private async insert(
     client: PoolClient,
-    cookieHash: string,
-    session: SsoSession,
-  ): Promise<SsoSession> {
-    const { sid, userId, authTimeMs, amr, restricted } = session;
+    { sid, userId, authTimeMs, amr, restricted }: SsoSession,
+    { cookieHash, credentialHash }: { cookieHash: string; credentialHash: string | null },
+  ): Promise<void> {
     const lifetimeMs = restricted ? RESTRICTED_MS : this.config.ttl.ssoSec * 1000;
     await client.query(
       `INSERT INTO sso_sessions
-         (sid, cookie_hash, user_id, auth_time_ms, amr, restricted, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [sid, cookieHash, userId, authTimeMs, amr, restricted, authTimeMs + lifetimeMs],
+         (sid, cookie_hash, user_id, auth_time_ms, amr, restricted, credential_hash, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        sid,
+        cookieHash,
+        userId,
+        authTimeMs,
+        amr,
+        restricted,
+        credentialHash,
+        authTimeMs + lifetimeMs,
+      ],
     );
-    return session;
   }
 
-  private async lookUp(
+  private async lookUp<T extends SsoSession>(
     cookieValue: string | undefined,
     restricted: boolean,
-  ): Promise<SsoSession | undefined> {
+    columns: string,
+  ): Promise<T | undefined> {
     if (cookieValue === undefined) return undefined;
-    const { rows } = await this.pool.query<SsoSession>(
-      `SELECT s.sid, s.user_id AS "userId", s.auth_time_ms AS "authTimeMs", s.amr, s.restricted
+    const { rows } = await this.pool.query<T>(
+      `SELECT ${columns}
          FROM sso_sessions s JOIN users u ON u.id = s.user_id
         WHERE s.cookie_hash = $1 AND s.expires_at > $2 AND s.restricted = $3 AND NOT u.disabled`,
       [sha256Hex(cookieValue), Date.now(), restricted],

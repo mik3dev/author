@@ -18,19 +18,31 @@ const PUBLIC = [
   'POST /setup',
 ];
 
+// What else Express runs, in order. A mounted router or app would be one more, and its routes are
+// not in `routesOf`: look at anything new here before adding it.
+const LAYERS = [
+  '', // Nest's request hooks
+  '', // the files of public/
+  'urlencodedParser',
+  'jsonParser',
+  '', // Nest's 404
+  '', // Nest's error handler
+];
+
 let server: TestServer;
 beforeAll(async () => {
   server = await startServer();
 });
 afterAll(() => server.close());
 
+const layersOf = (app: NestExpressApplication) =>
+  (app.getHttpAdapter().getInstance() as Express).router.stack;
+
 /** Every registered route, as `METHOD /path`. */
-function routesOf(app: NestExpressApplication): string[] {
-  const { stack } = (app.getHttpAdapter().getInstance() as Express).router;
-  return stack
+const routesOf = (app: NestExpressApplication): string[] =>
+  layersOf(app)
     .flatMap(({ route }) => (route ? [route] : []))
     .flatMap(route => route.stack.map(({ method }) => `${method.toUpperCase()} ${route.path}`));
-}
 
 async function signedIn(options: { isAdmin: boolean }) {
   const account = await addAccount(server, options);
@@ -53,6 +65,11 @@ describe('AdminGuard', () => {
       expect([303, 401], route).toContain(res.status);
       if (res.status === 303) expect(res.headers.get('location'), route).toBe('/login');
     }
+  });
+
+  it('has no other way in: every layer that is not a route is a known one', () => {
+    const others = layersOf(server.app).filter(({ route }) => !route);
+    expect(others.map(({ handle }) => handle.name)).toEqual(LAYERS);
   });
 
   it('opens the console to an admin only', async () => {

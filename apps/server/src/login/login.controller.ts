@@ -7,8 +7,9 @@ import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { logEvent } from '../events.js';
 import { PageException } from '../http/error-pages.filter.js';
 import { formField } from '../http/params.js';
+import { sha256Hex } from '../opaque.js';
 import { readSsoCookie, setSsoCookie } from '../sso/cookie.js';
-import { SessionRefused, SsoService } from '../sso/sso.service.js';
+import { type RestrictedSession, SessionRefused, SsoService } from '../sso/sso.service.js';
 import { passwordProblem } from '../users/passwords.js';
 import { type User, UsersRepository } from '../users/users.repository.js';
 import {
@@ -76,8 +77,8 @@ export class LoginController {
   ): Promise<void> {
     const request = requestIdOf(body);
     const email = formField(body, 'email');
-    const user = await this.authenticate(email, formField(body, 'password') ?? '');
-    if (user === undefined || !(await this.startSession(req, res, user))) {
+    const user = await this.signIn(req, res, email, formField(body, 'password') ?? '');
+    if (user === undefined) {
       return res.status(401).render('login', { title: 'Sign in', email, request, failed: true });
     }
     logEvent('login.succeeded', { userId: user.id });
@@ -92,9 +93,9 @@ export class LoginController {
     @Res() res: Response,
   ): Promise<void> {
     const request = requestIdOf(query);
-    const user = await this.restrictedUser(req);
-    if (user === undefined) return res.redirect(303, withRequest('/login', request));
-    this.passwordPage(res, user, { request });
+    const found = await this.restricted(req);
+    if (found === undefined) return res.redirect(303, withRequest('/login', request));
+    this.passwordPage(res, found.user, { request });
   }
 
   @Post('password')
@@ -105,12 +106,13 @@ export class LoginController {
     @Res() res: Response,
   ): Promise<void> {
     const request = requestIdOf(body);
-    const user = await this.restrictedUser(req);
-    if (user === undefined) return res.redirect(303, withRequest('/login', request));
+    const found = await this.restricted(req);
+    if (found === undefined) return res.redirect(303, withRequest('/login', request));
+    const { user, session } = found;
     const password = formField(body, 'password') ?? '';
     const error = await this.newPasswordProblem(user, password);
     if (error !== undefined) return this.passwordPage(res.status(400), user, { request, error });
-    if (!(await this.replacePassword(req, res, user, password))) {
+    if (!(await this.replacePassword(req, res, session, password))) {
       return res.redirect(303, withRequest('/login', request));
     }
     this.finish(res, user, request);
@@ -122,6 +124,22 @@ export class LoginController {
     page: { request?: string; error?: string },
   ): void {
     res.render('change-password', { title: 'Choose a new password', email, ...page });
+  }
+
+  /** Checks the credentials and starts the session. Undefined, and logged, when either fails. */
+  private async signIn(
+    req: Request,
+    res: Response,
+    email: string | undefined,
+    password: string,
+  ): Promise<User | undefined> {
+    const first = await this.authenticate(email, password);
+    if (first === undefined || (await this.startSession(req, res, first))) return first;
+    // The account changed after its password was checked. It may be harmless (another login of the
+    // same user upgraded the hash), so everything is checked again, once, as it is now.
+    const second = await this.authenticate(email, password);
+    if (second === undefined || (await this.startSession(req, res, second))) return second;
+    return refuse('account_changed', second.id);
   }
 
   /** The user, when the password is theirs. Every failure costs about the same time. */
@@ -137,31 +155,43 @@ export class LoginController {
     const result = await this.passwords.verifyAndRehash(user.passwordHash, password);
     if (!result.ok) return refuse('wrong_password', user.id);
     if (user.disabled) return refuse('disabled', user.id);
-    if (result.newHash !== undefined) {
-      await this.users.upgradeHash(user.id, user.passwordHash, result.newHash);
-    }
-    return user;
+    const { newHash } = result;
+    // Not stored: the hash that was verified is not the current one, and no session will start.
+    const upgraded =
+      newHash !== undefined && (await this.users.upgradeHash(user.id, user.passwordHash, newHash));
+    return upgraded ? { ...user, passwordHash: newHash } : user;
   }
 
-  /** False when the account changed after its password was checked. */
-  private async startSession(req: Request, res: Response, user: User): Promise<boolean> {
+  /** False when the account is not as `user` says any more. */
+  private async startSession(
+    req: Request,
+    res: Response,
+    user: Pick<User, 'id' | 'passwordHash' | 'mustChangePassword'>,
+  ): Promise<boolean> {
     try {
       const { cookieValue } = await this.sso.start(user.id, {
+        passwordHash: user.passwordHash,
         previous: readSsoCookie(req, this.config),
         restricted: user.mustChangePassword,
       });
       setSsoCookie(res, this.config, cookieValue);
       return true;
     } catch (error) {
-      if (!(error instanceof SessionRefused)) throw error;
-      refuse('account_changed', user.id);
-      return false;
+      if (error instanceof SessionRefused) return false;
+      throw error;
     }
   }
 
-  private async restrictedUser(req: Request): Promise<User | undefined> {
+  /** The restricted session and its user, while the password that opened it is the current one. */
+  private async restricted(
+    req: Request,
+  ): Promise<{ session: RestrictedSession; user: User } | undefined> {
     const session = await this.sso.findRestricted(readSsoCookie(req, this.config));
-    return session && this.users.findById(session.userId);
+    const user = session && (await this.users.findById(session.userId));
+    if (user === undefined || sha256Hex(user.passwordHash) !== session?.credentialHash) {
+      return undefined;
+    }
+    return { session, user };
   }
 
   private async newPasswordProblem(user: User, password: string): Promise<string | undefined> {
@@ -175,14 +205,16 @@ export class LoginController {
   private async replacePassword(
     req: Request,
     res: Response,
-    user: User,
+    { userId, credentialHash }: RestrictedSession,
     password: string,
   ): Promise<boolean> {
-    const hash = await this.passwords.hash(password);
-    const replaced = await this.users.replaceTemporaryPassword(user.id, user.passwordHash, hash);
-    if (!replaced) return false;
-    await this.sso.endAllForUser(user.id);
-    return this.startSession(req, res, { ...user, mustChangePassword: false });
+    const passwordHash = await this.passwords.hash(password);
+    if (!(await this.users.replaceTemporaryPassword(userId, credentialHash, passwordHash))) {
+      return false;
+    }
+    logEvent('password.changed', { userId });
+    await this.sso.endAllForUser(userId);
+    return this.startSession(req, res, { id: userId, passwordHash, mustChangePassword: false });
   }
 
   /** Where a user who just signed in goes. */

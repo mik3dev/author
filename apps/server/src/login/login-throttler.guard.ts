@@ -1,7 +1,8 @@
 import { type ExecutionContext, Inject, Injectable } from '@nestjs/common';
-import { ThrottlerGuard } from '@nestjs/throttler';
+import { ThrottlerGuard, type ThrottlerLimitDetail } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
+import { logEvent } from '../events.js';
 import { formField } from '../http/params.js';
 import { readSsoCookie } from '../sso/cookie.js';
 import { SsoService } from '../sso/sso.service.js';
@@ -24,6 +25,9 @@ const ACCOUNT_LIMIT = { name: 'account', limit: 10, ttl: 15 * 60_000 };
  */
 @Injectable()
 export class LoginThrottlerGuard extends ThrottlerGuard {
+  /** When each block that was logged ends, by the key of its counter. */
+  private blocks: ReadonlyMap<string, number> = new Map();
+
   override async canActivate(context: ExecutionContext): Promise<boolean> {
     if (!(await super.canActivate(context))) return false;
     const account = await this.accountOf(context.switchToHttp().getRequest<Request>());
@@ -37,6 +41,24 @@ export class LoginThrottlerGuard extends ThrottlerGuard {
       getTracker: () => account,
       generateKey: (ctx, tracker, name) => this.generateKey(ctx, tracker, name), // hashes it
     });
+  }
+
+  protected override async throwThrottlingException(
+    context: ExecutionContext,
+    detail: ThrottlerLimitDetail,
+  ): Promise<void> {
+    this.logNewBlock(detail);
+    return super.throwThrottlingException(context, detail);
+  }
+
+  /** One event per block, not per refused request: the storage does not say which one began it. */
+  private logNewBlock({ key, ttl, timeToBlockExpire }: ThrottlerLimitDetail): void {
+    const now = Date.now();
+    const end = now + timeToBlockExpire * 1000; // rounded up to a second
+    // The next block of a key ends at least a whole `ttl` later than this one.
+    if (end < (this.blocks.get(key) ?? 0) + ttl / 2) return;
+    this.blocks = new Map([...this.blocks].filter(([, ends]) => ends > now)).set(key, end);
+    logEvent('login.failed', { reason: 'throttled' });
   }
 
   /** Whose account the request is about. */

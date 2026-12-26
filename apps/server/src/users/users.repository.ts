@@ -118,20 +118,29 @@ export class UsersRepository {
     );
   }
 
-  /** Stores the upgraded hash of the same password, unless `verified` was replaced meanwhile. */
-  async upgradeHash(id: string, verified: string, hash: string): Promise<void> {
-    await this.pool.query(
+  /** Stores the upgraded hash of the same password; false when `verified` was replaced meanwhile. */
+  async upgradeHash(id: string, verified: string, hash: string): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
       'UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2',
       [id, verified, hash],
     );
+    return rowCount === 1;
   }
 
-  /** Replaces a temporary password by the user's own; false when `temporary` is not it any more. */
-  async replaceTemporaryPassword(id: string, temporary: string, hash: string): Promise<boolean> {
+  /**
+   * Replaces a temporary password by the user's own. `credentialHash` is the one that the restricted
+   * session was opened with: false when that password is not the current one any more.
+   */
+  async replaceTemporaryPassword(
+    id: string,
+    credentialHash: string,
+    hash: string,
+  ): Promise<boolean> {
     const { rowCount } = await this.pool.query(
       `UPDATE users SET password_hash = $3, must_change_password = false
-       WHERE id = $1 AND password_hash = $2 AND must_change_password`,
-      [id, temporary, hash],
+       WHERE id = $1 AND must_change_password
+         AND encode(sha256(convert_to(password_hash, 'UTF8')), 'hex') = $2`,
+      [id, credentialHash, hash],
     );
     return rowCount === 1;
   }
