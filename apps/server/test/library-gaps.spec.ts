@@ -1,8 +1,10 @@
 import { generateKeyPairSync } from 'node:crypto';
 import {
+  type KeyStore,
   keyStoreResolver,
   signJwt,
   StaticKeyStore,
+  TokenError,
   verifyJwt,
   type VerifyOptions,
 } from '@mik3dev/auth-crypto';
@@ -13,9 +15,17 @@ import {
   type AuthModuleOptions,
   MemoryRefreshTokenStore,
 } from '@mik3dev/nestjs-auth';
-import type { INestApplicationContext } from '@nestjs/common';
+import {
+  Controller,
+  type DynamicModule,
+  Get,
+  type INestApplication,
+  type INestApplicationContext,
+  Module,
+} from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { afterAll, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import request from 'supertest';
+import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 // Each test pins what the library does today. One that turns red after an upgrade means the
 // workaround marked GAP(Gn) can go (docs/library-gaps.md).
@@ -61,6 +71,117 @@ describe('library gaps', () => {
 
   it('G9: the library exports no CSRF check for forms', async () => {
     expect(Object.keys(await import('@mik3dev/nestjs-auth'))).not.toContain('passesCsrf');
+  });
+
+  it('G18: verifyJwt without an audience or an issuer accepts any', async () => {
+    const store = await StaticKeyStore.create([{ privateKey: ed25519Pem() }]);
+    const token = await signJwt(
+      await store.getActiveSigningKey(),
+      { sub: 'u' },
+      { issuer: 'https://evil.example', audience: 'https://other.example', expiresIn: 60 },
+    );
+    const missing = undefined as unknown as string; // a cast, or a setting that is not there
+    const verify = (issuer: string, audience: string) =>
+      verifyJwt(token, keyStoreResolver(store), { issuer, audience, algorithms: ['Ed25519'] });
+    await expect(verify('https://issuer.example', AUDIENCE)).rejects.toThrow('Invalid token');
+    await expect(verify('https://evil.example', missing)).resolves.toHaveProperty('sub', 'u');
+    await expect(verify(missing, 'https://other.example')).resolves.toHaveProperty('sub', 'u');
+  });
+
+  it('G19: a key store that fails looks like a bad token, but for the name of the cause', async () => {
+    const store = await StaticKeyStore.create([{ privateKey: ed25519Pem() }]);
+    const token = await signJwt(
+      await store.getActiveSigningKey(),
+      { sub: 'u' },
+      { issuer: 'https://issuer.example', audience: AUDIENCE, expiresIn: 60 },
+    );
+    const failure = (sent: string, keys: Pick<KeyStore, 'getVerificationKeys'>) =>
+      verifyJwt(sent, keyStoreResolver(keys as KeyStore), {
+        issuer: 'https://issuer.example',
+        audience: AUDIENCE,
+        algorithms: ['Ed25519'],
+      }).catch((error: unknown) => error);
+    const outage = await failure(token, {
+      getVerificationKeys: () => Promise.reject(new Error('database gone')),
+    });
+    const forged = await failure(`${token.slice(0, -8)}AAAAAAAA`, store);
+    for (const error of [outage, forged]) {
+      expect(error).toBeInstanceOf(TokenError);
+      expect(error).toHaveProperty('message', 'Invalid token');
+    }
+    expect(outage).toHaveProperty('cause', { name: 'KeyResolutionError' });
+    expect(forged).not.toHaveProperty('cause.name', 'KeyResolutionError');
+  });
+});
+
+@Controller()
+class ProtectedController {
+  @Get('protected')
+  read(): string {
+    return 'ok';
+  }
+}
+
+describe('library gaps over HTTP', () => {
+  let app: INestApplication | undefined;
+  afterEach(() => app?.close());
+
+  /** An app of the library's module and one route, with nothing of ours. */
+  async function serve(imports: DynamicModule[]): Promise<INestApplication> {
+    @Module({ imports, controllers: [ProtectedController] })
+    class TestModule {}
+    app = await NestFactory.create(TestModule, { logger: false });
+    return app.init();
+  }
+
+  const issuer = 'https://issuer.example';
+  const sessions = { accessTokenExpiresIn: 300, refreshTokenExpiresIn: 3600 };
+
+  it.each<[string, () => DynamicModule]>([
+    [
+      'AuthenticationClientModule',
+      () => {
+        const { publicKey } = generateKeyPairSync('ed25519');
+        const key = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+        return AuthenticationClientModule.register({
+          keys: [{ publicKey: key }],
+          issuer,
+          audience: AUDIENCE,
+        });
+      },
+    ],
+    [
+      'AuthenticationModule',
+      () =>
+        AuthenticationModule.register({
+          keys: [{ privateKey: ed25519Pem() }],
+          issuer,
+          audience: AUDIENCE,
+          ...sessions,
+          refreshTokenStore: new MemoryRefreshTokenStore(),
+        }),
+    ],
+  ])('G1: the 401 of the guard of %s has no WWW-Authenticate', async (_, module) => {
+    const server = (await serve([module()])).getHttpServer();
+    const none = await request(server).get('/protected').expect(401);
+    const bad = await request(server).get('/protected').auth('nonsense', { type: 'bearer' });
+    expect(bad.status).toBe(401);
+    for (const res of [none, bad]) expect(res.headers).not.toHaveProperty('www-authenticate');
+  });
+
+  it('G20: the 500 of the JWKS route says that caches may keep it', async () => {
+    const keyStore = await StaticKeyStore.create([{ privateKey: ed25519Pem() }]);
+    const module = AuthenticationModule.register({
+      keyStore,
+      issuer,
+      audience: AUDIENCE,
+      ...sessions,
+      refreshTokenStore: new MemoryRefreshTokenStore(),
+    });
+    const server = (await serve([module])).getHttpServer();
+    vi.spyOn(keyStore, 'getVerificationKeys').mockRejectedValue(new Error('database gone'));
+    const res = await request(server).get('/.well-known/jwks.json').expect(500);
+    expect(res.headers['cache-control']).toBe('public, max-age=300');
   });
 });
 
