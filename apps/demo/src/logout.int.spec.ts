@@ -111,7 +111,7 @@ describe('"Log out"', () => {
     expect((await press('/logout', cookie)).headers.location).toBe(first.headers.location);
     // "Start over" forgets the address as well.
     expect((await press('/start-over', cookie)).headers.location).toBe('/');
-    expect((await press('/logout', cookie)).headers.location).toBe('/');
+    expect((await press('/logout', cookie)).headers.location).toBe(`${server.url}/end-session`);
   });
 
   it('is over for every page while it waits for author', async () => {
@@ -189,8 +189,26 @@ describe('"Log out"', () => {
     expect(loginOf(demo, cookie)).toBeUndefined();
   });
 
-  it('leads to the start page without a login', async () => {
-    await openBrowser(demo).post('/logout').expect(303).expect('location', '/');
+  it('has author ask when the demo has forgotten the login', async () => {
+    const { account, app, author, browser, cookie } = await signedIn(server, demo);
+    demo.app.get(Sessions).remove(cookie.split('=')[1]); // it expired, or the demo was restarted
+    const res = await browser.post('/logout').expect(303);
+    expect(res.headers.location).toBe(`${server.url}/end-session`);
+    expect(cookieOf(res)).toContain('author-demo=;');
+    const question = await author.get(pathOf(res.headers.location as string)).expect(200);
+    expect(question.text).toContain(account.email);
+    expect(question.text).toMatch(/<form method="post" action="\/logout">[^]*Sign out/);
+    await author.post('/logout').expect(200, /You are signed out/);
+    const next = await start(browser, { client_id: app.clientId, client_secret: app.secret });
+    expect(await asksForPassword(author, next)).toBe(true);
+  });
+
+  it('ends at the page of author for whoever is signed in nowhere', async () => {
+    const res = await openBrowser(demo).post('/logout').expect(303);
+    expect(res.headers.location).toBe(`${server.url}/end-session`);
+    await openBrowser(server)
+      .get('/end-session')
+      .expect(200, /You are signed out/);
   });
 });
 

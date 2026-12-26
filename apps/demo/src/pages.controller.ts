@@ -259,6 +259,10 @@ export class PagesController {
    * author, for every click that is still to come, and the cookie that leads to it. For all other
    * pages the login is over before the first wait.
    *
+   * ponytail: another button or a reload before the answer is there ends on the start page, with
+   * the session in author still open. If that matters, have the start page say so while there is an
+   * exit, and offer "Log out" again.
+   *
    * What this cannot end is an access token that is already out: the API checks it without asking
    * author, and takes it until it expires. That is why they live for minutes.
    */
@@ -273,14 +277,18 @@ export class PagesController {
     res.redirect(303, exit);
   }
 
-  /** A "Log out" without a login: the second click of two, or from an old page. */
+  /**
+   * A "Log out" without a login: the second click of two, or from an old page. The demo forgets
+   * long before author does, so its user may still be signed in there. Without an ID token to name
+   * the session, author asks them first.
+   */
   private leave(res: Response, id: string | undefined): void {
     const exit = this.sessions.exitOf(id);
     if (exit === undefined) {
       this.sessions.remove(id);
       clearCookie(res, this.config);
     }
-    res.redirect(303, exit ?? '/');
+    res.redirect(303, exit ?? `${this.config.issuer}/end-session`);
   }
 
   /** Gives the tokens of a login back that is over, without making anybody wait for author. */
