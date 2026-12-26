@@ -10,13 +10,13 @@ export function allowedScopes(client: OAuthClient): ReadonlySet<string> {
   );
 }
 
-/** The scopes to grant, in the order asked for; unknown ones are dropped. */
+/** The scopes to grant, in the order asked for; unknown ones are dropped. A service may get none. */
 export function resolveScope(requested: string | undefined, client: OAuthClient): string[] {
   const allowed = allowedScopes(client);
   // RFC 6749 3.2: a parameter without a value counts as omitted.
   if (client.type === 'service' && !requested) return [...allowed];
   const granted = [...new Set(requested?.split(' '))].filter(scope => allowed.has(scope));
-  if (granted.length === 0) {
+  if (granted.length === 0 && client.type !== 'service') {
     throw new OAuthError('invalid_scope', 'None of the requested scopes can be granted.');
   }
   return granted;

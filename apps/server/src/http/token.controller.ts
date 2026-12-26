@@ -10,6 +10,7 @@ import { parseClientAuth } from '../oauth/client-auth.js';
 import { OAuthError } from '../oauth/errors.js';
 import { checkResource, sentOnce } from '../oauth/params.js';
 import { verifyPkce } from '../oauth/pkce.js';
+import { resolveScope } from '../oauth/scope.js';
 import { type CodeGrant, CodeStore, type LinkedTokens } from '../tokens/code-store.js';
 import { type IssuedTokens, TokenIssuer, type UserGrant } from '../tokens/token-issuer.js';
 import { CrossSite } from './csrf.guard.js';
@@ -21,7 +22,8 @@ interface TokenResponse {
   access_token: string;
   token_type: 'Bearer';
   expires_in: number;
-  scope: string;
+  /** Left out when it is empty: the token of a service may have none. */
+  scope?: string;
   refresh_token?: string;
   id_token?: string;
 }
@@ -53,7 +55,7 @@ const responseOf = (issued: IssuedTokens, idToken?: string): TokenResponse => ({
   access_token: issued.accessToken,
   token_type: 'Bearer',
   expires_in: issued.expiresIn,
-  scope: issued.scope.join(' '),
+  ...(issued.scope.length > 0 && { scope: issued.scope.join(' ') }),
   ...(issued.refreshToken !== undefined && { refresh_token: issued.refreshToken }),
   ...(idToken !== undefined && { id_token: idToken }),
 });
@@ -83,11 +85,22 @@ export class TokenController {
         return this.exchangeCode(app, params);
       case 'refresh_token':
         return this.refresh(app, params);
+      case 'client_credentials':
+        return this.issueForService(app, params);
       case null:
         throw new OAuthError('invalid_request', 'The grant_type is missing.');
       default:
         throw new OAuthError('unsupported_grant_type', 'This grant_type is not supported.');
     }
+  }
+
+  private async issueForService(app: AppRecord, params: URLSearchParams): Promise<TokenResponse> {
+    if (app.type !== 'service') {
+      throw new OAuthError('unauthorized_client', 'Only a service application can use this grant.');
+    }
+    checkResource(params, app);
+    const scope = resolveScope(params.get('scope') ?? undefined, app);
+    return responseOf(await this.issuer.issueForService(app, scope));
   }
 
   /** Nothing is consumed before every check has passed. */

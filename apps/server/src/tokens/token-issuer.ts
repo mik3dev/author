@@ -65,11 +65,14 @@ export const issuerOptions = (
   globalGuard: false,
 });
 
+type AccessOnly = Pick<IssuedTokens, 'accessToken' | 'expiresIn'>;
+
 const authTimeSec = ({ authTimeMs }: UserGrant): number => Math.floor(authTimeMs / 1000);
 
 interface OwnClaims {
   jti: string;
   exp: number;
+  /** Always there in the token of a user. */
   scope: string;
 }
 
@@ -101,6 +104,23 @@ export class TokenIssuer {
     // GAP(G6): the library does not say which `jti` it gave to the token.
     const { jti, exp } = ownClaims(issued.accessToken);
     return { ...issued, scope: grant.scope, jti, accessExpiresAt: exp * 1000 };
+  }
+
+  /** An access token for the app itself: nobody signed in. */
+  // GAP(G7): without `issueSession`, which wants an `amr` and stores a refresh token.
+  async issueForService(
+    { clientId, audience }: Pick<AppRecord, 'clientId' | 'audience'>,
+    scope: string[],
+  ): Promise<IssuedTokens> {
+    const claims = {
+      sub: clientId,
+      client_id: clientId,
+      // An empty string is not a scope (RFC 6749 3.3).
+      ...(scope.length > 0 && { scope: scope.join(' ') }),
+    };
+    const issued = await this.signAccess(claims, audience);
+    const { jti, exp } = ownClaims(issued.accessToken);
+    return { ...issued, scope, jti, accessExpiresAt: exp * 1000 };
   }
 
   /**
@@ -184,10 +204,7 @@ export class TokenIssuer {
   }
 
   // GAP(G7): `issueSession` always stores a refresh token. This is its access token without one.
-  private async signAlone(
-    grant: UserGrant,
-  ): Promise<Pick<IssuedTokens, 'accessToken' | 'expiresIn'>> {
-    const expiresIn = this.config.ttl.accessSec;
+  private signAlone(grant: UserGrant): Promise<AccessOnly> {
     const claims = {
       sub: grant.subject,
       client_id: grant.clientId,
@@ -196,9 +213,17 @@ export class TokenIssuer {
       auth_time: authTimeSec(grant),
       scope: grant.scope.join(' '),
     };
+    return this.signAccess(claims, grant.audience);
+  }
+
+  private async signAccess(
+    claims: Record<string, unknown>,
+    audience: string | null,
+  ): Promise<AccessOnly> {
+    const expiresIn = this.config.ttl.accessSec;
     const accessToken = await signJwt(await this.keys.access.getActiveSigningKey(), claims, {
       issuer: this.options.issuer,
-      audience: grant.audience ?? this.options.issuer,
+      audience: audience ?? this.options.issuer,
       expiresIn,
       typ: 'at+jwt',
       jwtId: randomUUID(),

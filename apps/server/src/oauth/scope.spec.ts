@@ -41,10 +41,14 @@ describe('resolveScope', () => {
   it('treats an empty request of a service app as missing', () =>
     expect(resolveScope('', client({ type: 'service', extraScopes: ['a'] }))).toEqual(['a']));
 
-  it('gives a service app without scopes an empty list, unless it asks for one', () => {
-    const c = client({ type: 'service' });
-    expect(resolveScope(undefined, c)).toEqual([]);
-    expect(() => resolveScope('openid', c)).toThrow(invalidScope);
+  it('gives a service app an empty list when nothing is left: its token needs no scope', () => {
+    const none = client({ type: 'service' });
+    for (const requested of [undefined, '', 'openid']) {
+      expect(resolveScope(requested, none)).toEqual([]);
+    }
+    const some = client({ type: 'service', extraScopes: ['a'] });
+    expect(resolveScope('openid nope', some)).toEqual([]);
+    expect(resolveScope('   ', some)).toEqual([]);
   });
 
   it('returns a copy of the app scopes', () => {

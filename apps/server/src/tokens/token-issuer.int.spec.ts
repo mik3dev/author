@@ -125,6 +125,38 @@ describe('TokenIssuer.issueForUser', () => {
   });
 });
 
+describe('TokenIssuer.issueForService', () => {
+  const service = { clientId: randomUUID(), audience: API };
+
+  it('signs for the app itself, with nothing about a person', async () => {
+    const issued = await issuer.issueForService(service, ['jobs:read', 'jobs:run']);
+    const claims = await accessClaims(issued.accessToken);
+    expect(claims).toEqual({
+      iss: config.issuer,
+      aud: API,
+      sub: service.clientId,
+      client_id: service.clientId,
+      scope: 'jobs:read jobs:run',
+      iat: expect.any(Number),
+      exp: Number(claims.iat) + 111,
+      jti: issued.jti,
+    });
+    expect(issued).toEqual({
+      accessToken: expect.any(String),
+      expiresIn: 111,
+      scope: ['jobs:read', 'jobs:run'],
+      jti: expect.any(String),
+      accessExpiresAt: Number(claims.exp) * 1000,
+    });
+  });
+
+  it('leaves the scope out when there is none', async () => {
+    const issued = await issuer.issueForService(service, []);
+    expect(await accessClaims(issued.accessToken)).not.toHaveProperty('scope');
+    expect(issued.scope).toEqual([]);
+  });
+});
+
 describe('TokenIssuer.idToken', () => {
   it('is for the client, signed with RS256, and carries no profile data', async () => {
     const grant = grantOf();

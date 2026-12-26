@@ -137,3 +137,36 @@ export async function refreshFamiliesOf(
   );
   return rows[0];
 }
+
+export interface ServiceApp {
+  app: AppRecord;
+  secret: string;
+}
+
+export async function newService(
+  { app: nest }: Pick<TestServer, 'app'>,
+  changes: Partial<AppInput> = {},
+): Promise<ServiceApp> {
+  const input = appInput({
+    type: 'service',
+    redirectUris: [],
+    audience: 'https://api.example',
+    refreshEnabled: false,
+    ...changes,
+  });
+  const { app, secret } = await nest.get(AppsService).create(input);
+  return { app, secret: secret as string };
+}
+
+/** A token for the app itself, with the secret in the body. */
+export const clientCredentials = (
+  server: Pick<TestServer, 'address'>,
+  { app, secret }: Pick<Scene, 'app' | 'secret'>,
+  changes: ParamChanges = {},
+) =>
+  postToken(server, {
+    grant_type: 'client_credentials',
+    client_id: app.clientId,
+    client_secret: secret ?? null,
+    ...changes,
+  });
