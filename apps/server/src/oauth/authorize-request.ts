@@ -125,11 +125,19 @@ function readRequest(
   };
 }
 
+/** One pass: `getAll` per name is quadratic, and anyone can send thousands of names. */
+function checkRepeated(params: URLSearchParams): void {
+  const seen = new Set<string>();
+  for (const [name, value] of params) {
+    // Empty counts as omitted; `resource` may repeat (RFC 8707).
+    if (value === '' || name === 'resource') continue;
+    if (seen.has(name)) throw new OAuthError('invalid_request', 'A parameter is repeated.');
+    seen.add(name);
+  }
+}
+
 function checkParameters(params: URLSearchParams): void {
-  const repeated = [...params.keys()].some(
-    name => name !== 'resource' && values(params, name).length > 1,
-  );
-  if (repeated) throw new OAuthError('invalid_request', 'A parameter is repeated.');
+  checkRepeated(params);
   // Checked first: with a request object the other parameters may all be inside it.
   if (single(params, 'request')) {
     throw new OAuthError('request_not_supported', 'The request parameter is not supported.');

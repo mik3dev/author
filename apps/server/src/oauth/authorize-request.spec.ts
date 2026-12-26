@@ -75,9 +75,24 @@ describe('validateAuthorizeRequest', () => {
     ['repeated client_id', { client_id: ['a', 'a'] }, web],
     ['repeated redirect_uri', { redirect_uri: [REDIRECT, REDIRECT] }, web],
     ['a service client', {}, client({ type: 'service', redirectUris: [REDIRECT] })],
-  ])('shows a page for %s', (_, change: Change, registered: OAuthClient | undefined) =>
-    expect(validateAuthorizeRequest(params(change), registered).kind).toBe('page'),
-  );
+  ])('shows a page for %s', (name, change: Change, registered: OAuthClient | undefined) => {
+    const unknown = ['no client', 'no client_id', 'an empty client_id'].includes(name);
+    expect(validateAuthorizeRequest(params(change), registered)).toEqual({
+      kind: 'page',
+      error: expect.objectContaining({ code: unknown ? 'invalid_client' : 'invalid_request' }),
+    });
+  });
+
+  // A quadratic check takes many seconds here and blocks the event loop.
+  it.each([
+    ['empty', () => 'a&'.repeat(30_000)],
+    ['distinct', () => Array.from({ length: 30_000 }, (_, i) => `p${i}=1`).join('&')],
+  ])('handles 30,000 %s parameters in linear time', (_, extra) => {
+    const query = new URLSearchParams(`${params({}).toString()}&${extra()}`);
+    const startedAt = performance.now();
+    expect(validateAuthorizeRequest(query, web).kind).toBe('ok');
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+  });
 
   it.each([
     [{ response_type: 'token' }, 'unsupported_response_type'],
@@ -207,6 +222,7 @@ describe('nextStep', () => {
     [{ prompt: 'login' }, 1000, 'issue'], // logged in after the request was made
     [{ maxAgeSec: 1 }, -500, 'login'],
     [{ maxAgeSec: 10 }, 500, 'issue'],
+    [{ maxAgeSec: 1 }, 0, 'issue'], // exactly max_age old is not older than it
     [{ prompt: 'none', maxAgeSec: 1 }, -500, 'login_required'],
   ] as const)('%o with login at %s: %s', (change, authTimeMs, step) => {
     const session = authTimeMs === undefined ? undefined : { authTimeMs };
