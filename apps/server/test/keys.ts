@@ -9,6 +9,8 @@ export const db = usePgTestDb();
 export const MINUTE = 60_000;
 export const RETIRE_AFTER_MS = { access: 10 * MINUTE, id: 725 * MINUTE };
 export const START = 1_800_000_000_000;
+/** Who asks for the rotations. */
+export const ADMIN = 'admin-1';
 
 export const envelopeWith = (key: string): Envelope =>
   createEnvelope({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }] });

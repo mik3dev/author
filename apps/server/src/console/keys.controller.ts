@@ -1,6 +1,5 @@
 import { Controller, Get, Post, Query, Redirect, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { logEvent } from '../events.js';
 import { formField } from '../http/params.js';
 import {
   DbKeyStore,
@@ -72,7 +71,7 @@ export class KeysController {
   @Post('rotate')
   async rotate(@Req() req: AdminRequest, @Res() res: Response): Promise<void> {
     try {
-      await this.keys.rotate();
+      await this.keys.rotate(req.admin.id);
     } catch (error) {
       const refusal = refusalOf(error);
       if (refusal === undefined) throw error;
@@ -81,13 +80,6 @@ export class KeysController {
       }
       return this.page(pushUrl(res.status(refusal.status), KEYS), { refusal });
     }
-    const active = (await this.keys.list()).filter(key => key.status === 'active');
-    const kidOf = (line: KeyLine): string => active.find(key => key.line === line)!.kid;
-    logEvent('keys.rotated', {
-      adminId: req.admin.id,
-      accessKid: kidOf('access'),
-      idKid: kidOf('id'),
-    });
     res.redirect(303, `${KEYS}?notice=rotated`);
   }
 

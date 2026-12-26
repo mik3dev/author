@@ -42,3 +42,8 @@ export function silenceNextReply(pool: Pool, text: string): void {
     return reply;
   });
 }
+
+/** The connection drops before the COMMIT reaches the database: nothing is done. */
+export function failNextCommit(pool: Pool): void {
+  onNext(pool, 'COMMIT', () => Promise.reject(new Error('COMMIT was not received')));
+}

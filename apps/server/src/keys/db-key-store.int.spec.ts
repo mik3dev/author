@@ -3,6 +3,7 @@ import { importKey, type KeyStore } from '@mik3dev/auth-crypto';
 import { generateKek } from '@mik3dev/auth-envelope';
 import { describe, expect, it } from 'vitest';
 import {
+  ADMIN,
   db,
   envelope,
   envelopeWith,
@@ -106,7 +107,7 @@ describe.concurrent('DbKeyStore', () => {
       const store = await open();
       const [oldActive, oldNext] = await kids(store, 'access');
       const [oldIdActive, oldIdNext] = await kids(store, 'id');
-      await store.rotate();
+      await store.rotate(ADMIN);
       for (const opened of [store, await open()]) {
         expect(await activeKid(opened.access)).toBe(oldNext);
         expect(await activeKid(opened.id)).toBe(oldIdNext);
@@ -121,7 +122,7 @@ describe.concurrent('DbKeyStore', () => {
       const store = await open();
       const [oldActive] = await kids(store, 'access');
       const [oldIdActive] = await kids(store, 'id');
-      await store.rotate();
+      await store.rotate(ADMIN);
       const retiring = (await store.access.getVerificationKeys()).filter(
         key => key.status === 'retiring',
       );
@@ -135,10 +136,10 @@ describe.concurrent('DbKeyStore', () => {
       const { clock, open } = await setup();
       const store = await open();
       const [first] = await kids(store, 'id');
-      await store.rotate();
+      await store.rotate(ADMIN);
       const [second] = await kids(store, 'id');
       clock.now += 15 * MINUTE;
-      await store.rotate();
+      await store.rotate(ADMIN);
 
       const published = await store.access.getVerificationKeys();
       expect(published.map(key => `${key.alg}:${key.status}`)).toEqual([
@@ -160,7 +161,7 @@ describe.concurrent('DbKeyStore', () => {
       const store = await open();
       const [oldActive] = await kids(store, 'access');
       const [oldIdActive] = await kids(store, 'id');
-      await store.rotate();
+      await store.rotate(ADMIN);
 
       clock.now = START + RETIRE_AFTER_MS.access - 1;
       expect(await verificationKids(store.access)).toContain(oldActive);
@@ -181,9 +182,9 @@ describe.concurrent('DbKeyStore', () => {
       const store = await open();
       const [oldActive] = await kids(store, 'access');
       const [oldIdActive] = await kids(store, 'id');
-      await store.rotate();
+      await store.rotate(ADMIN);
       clock.now += 15 * MINUTE; // past the access window, inside the id one
-      await store.rotate();
+      await store.rotate(ADMIN);
       const stored = (await rows()).map(row => row.kid);
       expect(stored).not.toContain(oldActive);
       expect(stored).toContain(oldIdActive);
@@ -193,7 +194,7 @@ describe.concurrent('DbKeyStore', () => {
     it('reports until when a retiring key verifies, for each line', async () => {
       const { open } = await setup();
       const store = await open();
-      await store.rotate();
+      await store.rotate(ADMIN);
       expect((await store.list()).map(k => [k.line, k.status, k.verifiesUntilMs])).toEqual([
         ['access', 'active', null],
         ['access', 'next', null],
@@ -208,7 +209,7 @@ describe.concurrent('DbKeyStore', () => {
       const { clock, open } = await setup();
       const store = await open();
       clock.now += MINUTE;
-      await store.rotate();
+      await store.rotate(ADMIN);
       const access = (await store.list()).filter(key => key.line === 'access');
       expect(access).toEqual([
         expect.objectContaining({ status: 'active', createdAtMs: START, retiredAtMs: null }),
@@ -222,9 +223,9 @@ describe.concurrent('DbKeyStore', () => {
     it('says when the next rotation will be possible', async () => {
       const { clock, open } = await setup();
       const store = await open();
-      await store.rotate();
+      await store.rotate(ADMIN);
       clock.now += MINUTE + 1;
-      await expect(store.rotate()).rejects.toMatchObject({
+      await expect(store.rotate(ADMIN)).rejects.toMatchObject({
         name: 'RotationTooSoonError',
         retryAtMs: START + 15 * MINUTE,
         retryAfterSec: 14 * 60,
@@ -235,10 +236,10 @@ describe.concurrent('DbKeyStore', () => {
       const { clock, open, rows } = await setup();
       const store = await open();
       clock.now = START + 60 * MINUTE;
-      await store.rotate();
+      await store.rotate(ADMIN);
       const before = await rows();
       clock.now = START;
-      const refused = store.rotate();
+      const refused = store.rotate(ADMIN);
       await expect(refused).rejects.toBeInstanceOf(RotationClockError);
       await expect(refused).rejects.toMatchObject({
         lastRotationMs: START + 60 * MINUTE,
@@ -247,28 +248,28 @@ describe.concurrent('DbKeyStore', () => {
       expect(await rows()).toEqual(before);
       // Not ahead when the clock says the same moment.
       clock.now = START + 60 * MINUTE;
-      await expect(store.rotate()).rejects.toBeInstanceOf(RotationTooSoonError);
+      await expect(store.rotate(ADMIN)).rejects.toBeInstanceOf(RotationTooSoonError);
     });
 
     it('refuses a second rotation within 15 minutes, also after a restart', async () => {
       const { clock, open, rows } = await setup();
       const store = await open();
-      await store.rotate();
+      await store.rotate(ADMIN);
       clock.now += 15 * MINUTE - 1;
       const before = await rows();
-      await expect(store.rotate()).rejects.toThrow(RotationTooSoonError);
+      await expect(store.rotate(ADMIN)).rejects.toThrow(RotationTooSoonError);
       const restarted = await open();
-      await expect(restarted.rotate()).rejects.toThrow(RotationTooSoonError);
+      await expect(restarted.rotate(ADMIN)).rejects.toThrow(RotationTooSoonError);
       expect(await rows()).toEqual(before);
       clock.now += 1;
-      await restarted.rotate();
+      await restarted.rotate(ADMIN);
     });
 
     it('lets exactly one of two concurrent rotations win', async () => {
       const { open, rows } = await setup();
       const store = await open();
       const [, next] = await kids(store, 'access');
-      const results = await Promise.allSettled([store.rotate(), store.rotate()]);
+      const results = await Promise.allSettled([store.rotate(ADMIN), store.rotate(ADMIN)]);
       expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
       const lost = results.find(result => result.status === 'rejected');
       expect(lost?.reason).toBeInstanceOf(RotationTooSoonError);
@@ -280,7 +281,7 @@ describe.concurrent('DbKeyStore', () => {
       const { open, rows, url } = await setup();
       const a = await open();
       const b = await open({ pool: await db.freshPool(url) });
-      const results = await Promise.allSettled([a.rotate(), b.rotate()]);
+      const results = await Promise.allSettled([a.rotate(ADMIN), b.rotate(ADMIN)]);
       expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
       expect(await b.list()).toEqual(await a.list());
       expect(await rows()).toHaveLength(6);
@@ -291,12 +292,12 @@ describe.concurrent('DbKeyStore', () => {
     const { open, url } = await setup();
     const a = await open();
     const b = await open({ pool: await db.freshPool(url) });
-    await a.rotate();
+    await a.rotate(ADMIN);
     for (const line of ['access', 'id'] as const) {
       expect(await verificationKids(a[line])).toContain(await activeKid(b[line]));
       expect(await verificationKids(b[line])).toContain(await activeKid(a[line]));
     }
-    await expect(b.rotate()).rejects.toThrow(RotationTooSoonError);
+    await expect(b.rotate(ADMIN)).rejects.toThrow(RotationTooSoonError);
     expect(await b.list()).toEqual(await a.list());
     expect(await activeKid(b.id)).toBe(await activeKid(a.id));
   });
@@ -351,11 +352,11 @@ describe.concurrent('DbKeyStore', () => {
       });
       const [before, listed] = [await rows(), await store.list()];
       broken = true;
-      await expect(store.rotate()).rejects.toThrow('seal failure');
+      await expect(store.rotate(ADMIN)).rejects.toThrow('seal failure');
       expect(await rows()).toEqual(before);
       expect(await store.list()).toEqual(listed);
       broken = false;
-      await store.rotate();
+      await store.rotate(ADMIN);
     });
 
     it('survives a connection lost during a rotation', async () => {
@@ -383,11 +384,11 @@ describe.concurrent('DbKeyStore', () => {
       const [before, listed] = [await rows(), await store.list()];
       drop = true;
       // Without a listener on the client, the 'error' event would end the process.
-      await expect(store.rotate()).rejects.toThrow();
+      await expect(store.rotate(ADMIN)).rejects.toThrow();
       expect(await rows()).toEqual(before);
       expect(await store.list()).toEqual(listed);
       drop = false;
-      await store.rotate();
+      await store.rotate(ADMIN);
       await ownPool.end();
     });
   });

@@ -183,6 +183,15 @@ describe('rotating from the console', () => {
     expect(events()).toEqual([]);
   });
 
+  it('lets one of two posts at once rotate, and logs it once', async () => {
+    await age(15 * MINUTE);
+    const next = { accessKid: await kidOf('access', 'next'), idKid: await kidOf('id', 'next') };
+    const events = captureEvents('keys.rotated');
+    const answers = await Promise.all([rotate(), rotate()]);
+    expect(answers.map(({ status }) => status).sort()).toEqual([303, 429]);
+    expect(events()).toEqual([{ event: 'keys.rotated', adminId: ada.id, ...next }]);
+  });
+
   it('says that the clock was ahead, not that it is too soon', async () => {
     await age(-60 * MINUTE);
     const before = await rows();

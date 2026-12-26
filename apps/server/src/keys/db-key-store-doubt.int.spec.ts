@@ -1,10 +1,11 @@
 import type { KeyStore } from '@mik3dev/auth-crypto';
 import { Logger } from '@nestjs/common';
+import type { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { db, setup } from '../../test/keys.js';
-import { loseNextCommitReply, silenceNextReply } from '../../test/lost-commit.js';
+import { ADMIN, db, MINUTE, setup } from '../../test/keys.js';
+import { failNextCommit, loseNextCommitReply, silenceNextReply } from '../../test/lost-commit.js';
 import { captureEvents } from '../../test/logs.js';
-import type { DbKeyStore, KeyLine } from './db-key-store.js';
+import { type DbKeyStore, type KeyLine, RotationTooSoonError } from './db-key-store.js';
 import { withKeyLock } from './sealed-secrets.js';
 
 // Not concurrent: these tests spy on the logger, which is shared, and Vitest clears every mock when
@@ -31,7 +32,7 @@ describe('a lost reply to COMMIT', () => {
     const { store, pool, next, idNext } = await opened();
     captureEvents('keys.rotated');
     loseNextCommitReply(pool);
-    await expect(store.rotate()).rejects.toThrow('reply to COMMIT lost');
+    await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
     vi.spyOn(pool, 'connect').mockImplementation(() => {
       throw new Error('nothing is read any more');
     });
@@ -44,11 +45,13 @@ describe('a lost reply to COMMIT', () => {
     const events = captureEvents('keys.rotated');
     silenceNextReply(pool, 'COMMIT');
     const started = Date.now();
-    await expect(store.rotate()).rejects.toThrow('Query read timeout');
+    await expect(store.rotate(ADMIN)).rejects.toThrow('Query read timeout');
     expect(Date.now() - started).toBeGreaterThan(4_000);
     expect(await activeKid(store.access)).toBe(next);
     expect(await activeKid(store.id)).toBe(idNext);
-    expect(events()).toHaveLength(1);
+    expect(events()).toEqual([
+      { event: 'keys.rotated', adminId: ADMIN, accessKid: next, idKid: idNext, unconfirmed: true },
+    ]);
   }, 20_000);
 
   it('signs nothing with the retired key while the database cannot be read', async () => {
@@ -63,7 +66,7 @@ describe('a lost reply to COMMIT', () => {
       .mockImplementationOnce(down as never)
       .mockImplementationOnce(down as never);
 
-    await expect(store.rotate()).rejects.toThrow('reply to COMMIT lost');
+    await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
     await expect(activeKid(store.access)).rejects.toThrow('the database is down');
     await expect(activeKid(store.id)).rejects.toThrow('the database is down');
     expect(await activeKid(store.access)).toBe(next);
@@ -71,8 +74,64 @@ describe('a lost reply to COMMIT', () => {
     expect(warn).toHaveBeenCalledWith('the signing keys could not be read again');
     // The rotation that nobody could report as done is still in the logs.
     expect(events()).toEqual([
-      { event: 'keys.rotated', accessKid: next, idKid: idNext, unconfirmed: true },
+      { event: 'keys.rotated', adminId: ADMIN, accessKid: next, idKid: idNext, unconfirmed: true },
     ]);
+  });
+});
+
+/** A rotation that is done, whose reply is lost, and the database cannot be read after it. */
+function loseReplyAndReading(pool: Pool): void {
+  vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+  loseNextCommitReply(pool);
+  vi.mocked(pool.connect).mockImplementationOnce((() =>
+    Promise.reject(new Error('the database is down'))) as never);
+}
+
+describe('the log of a rotation in doubt', () => {
+  const late = (accessKid: string, idKid: string) => ({
+    event: 'keys.rotated',
+    adminId: ADMIN,
+    accessKid,
+    idKid,
+    unconfirmed: true,
+  });
+
+  it('is written once when the next click is what notices it', async () => {
+    const { store, pool, next, idNext } = await opened();
+    const events = captureEvents('keys.rotated');
+    loseReplyAndReading(pool);
+    await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
+    expect(events()).toEqual([]);
+
+    await expect(store.rotate('admin-2')).rejects.toBeInstanceOf(RotationTooSoonError);
+    await store.list();
+    expect(events()).toEqual([late(next, idNext)]);
+  });
+
+  it('is written before that of a later rotation, which would hide it', async () => {
+    const { store, pool, clock, next, idNext } = await opened();
+    const events = captureEvents('keys.rotated');
+    loseReplyAndReading(pool);
+    await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
+    clock.now += 15 * MINUTE;
+
+    await store.rotate('admin-2');
+    const second = { accessKid: await activeKid(store.access), idKid: await activeKid(store.id) };
+    expect(events()).toEqual([
+      late(next, idNext),
+      { event: 'keys.rotated', adminId: 'admin-2', ...second },
+    ]);
+  });
+
+  it('says nothing about a rotation that did not happen', async () => {
+    const { store, pool, rows } = await opened();
+    const events = captureEvents('keys.rotated');
+    const [signing, before] = [await activeKid(store.access), await rows()];
+    failNextCommit(pool);
+    await expect(store.rotate(ADMIN)).rejects.toThrow('COMMIT was not received');
+    expect(await activeKid(store.access)).toBe(signing);
+    expect(await rows()).toEqual(before);
+    expect(events()).toEqual([]);
   });
 });
 
@@ -84,7 +143,7 @@ describe('a rotation that fails before COMMIT', () => {
       `UPDATE signing_keys SET sealed_private = 'damaged' WHERE line = 'id' AND status = 'next'`,
     );
     const before = await rows();
-    await expect(store.rotate()).rejects.toThrow('the KEK does not open');
+    await expect(store.rotate(ADMIN)).rejects.toThrow('the KEK does not open');
     const connect = vi.spyOn(pool, 'connect');
     expect(await activeKid(store.access)).toBe(signing);
     await store.id.getActiveSigningKey();
@@ -102,7 +161,7 @@ describe('reading the keys again', () => {
     loseNextCommitReply(pool);
     vi.mocked(pool.connect).mockImplementationOnce((() =>
       Promise.reject(new Error('the database is down'))) as never);
-    await expect(store.rotate()).rejects.toThrow('reply to COMMIT lost');
+    await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
     warn.mockClear();
 
     const held = Promise.withResolvers<void>();

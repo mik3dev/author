@@ -89,6 +89,33 @@ type LoadedKey = Readonly<{
   retiredAtMs: number | null;
 }>;
 
+/** A rotation as the logs tell it. */
+type Rotation = Readonly<{
+  adminId: string;
+  /** What signs from it on. */
+  accessKid: string;
+  idKid: string;
+  /** The next access key that it made: the database has it only if the rotation happened. */
+  madeKid: string;
+}>;
+
+function rotationIn(keys: readonly LoadedKey[], adminId: string): Rotation {
+  const kid = (line: KeyLine, status: KeyStatus): string =>
+    keys.find(k => k.line === line && k.key.status === status)!.key.kid; // loadKeys checked them
+  return {
+    adminId,
+    accessKid: kid('access', 'active'),
+    idKid: kid('id', 'active'),
+    madeKid: kid('access', 'next'),
+  };
+}
+
+/** Every rotation that happened is logged once, here; `unconfirmed` when it was noticed late. */
+function logRotation({ adminId, accessKid, idKid }: Rotation, late?: 'unconfirmed'): void {
+  const unconfirmed = late && { unconfirmed: true };
+  logEvent('keys.rotated', { adminId, accessKid, idKid, ...unconfirmed });
+}
+
 const generateKeys = promisify(generateKeyPair);
 
 async function generatePem(line: KeyLine): Promise<string> {
@@ -233,9 +260,9 @@ export class DbKeyStore {
 
   /**
    * Set when COMMIT was sent for a rotation and no reply said how it went, until the database has
-   * been read again. Holds the access kid that signed before.
+   * been read again.
    */
-  private doubt?: { before: string };
+  private doubt?: Rotation;
   /** The one reading of the database that everybody waits for. */
   private reading?: Promise<void>;
 
@@ -263,18 +290,19 @@ export class DbKeyStore {
   /**
    * Promotes `next` in both lines and keeps the old keys for verification only.
    * Within 15 minutes of the previous rotation, by any server, throws RotationTooSoonError, or
-   * RotationClockError when that rotation is dated after now.
+   * RotationClockError when that rotation is dated after now. Logs `keys.rotated` for `adminId`.
    */
-  async rotate(): Promise<void> {
+  async rotate(adminId: string): Promise<void> {
     const now = this.now();
-    let sent: { before: string } | undefined;
+    let sent: Rotation | undefined;
     const { last, keys } = await withKeyLock(this.pool, async client => {
-      const before = this.loadedActive('access').kid;
+      // A rotation in doubt is settled first: this one would hide it.
+      if (this.doubt !== undefined) this.adopt(await loadKeys(client, this.envelope));
       const last = await rotateRows(client, this.envelope, this.retireAfterMs, now);
       // Before the commit: if the new keys cannot be loaded, nothing changes.
       const keys = await loadKeys(client, this.envelope);
       // Nothing is left but COMMIT: only from here on can the outcome be unknown.
-      if (last === undefined) sent = { before };
+      if (last === undefined) sent = rotationIn(keys, adminId);
       return { last, keys };
     }).catch(async (error: unknown) => {
       if (sent !== undefined) {
@@ -285,9 +313,9 @@ export class DbKeyStore {
       throw error;
     });
     // Also when it was refused: another server may be the one that rotated.
-    this.keys = keys;
-    this.doubt = undefined;
+    this.adopt(keys);
     if (last !== undefined) throw refusal(last, now);
+    logRotation(sent!);
   }
 
   async list(): Promise<KeySummary[]> {
@@ -321,11 +349,11 @@ export class DbKeyStore {
   }
 
   /** Under the lock, so that an unfinished COMMIT is waited for. */
-  private read(doubt: { before: string }): Promise<void> {
+  private read(doubt: Rotation): Promise<void> {
     return withKeyLock(this.pool, client => loadKeys(client, this.envelope), RELOAD_LIMITS)
       .then(keys => {
         // Another rotation may have settled it, or raised a new doubt, meanwhile.
-        if (this.doubt === doubt) this.adopt(doubt, keys);
+        if (this.doubt === doubt) this.adopt(keys);
       })
       .catch((error: unknown) => {
         if (this.doubt !== doubt) return;
@@ -337,13 +365,13 @@ export class DbKeyStore {
       });
   }
 
-  private adopt({ before }: { before: string }, keys: readonly LoadedKey[]): void {
+  /** Takes keys that were just read, and settles the rotation in doubt, if there is one. */
+  private adopt(keys: readonly LoadedKey[]): void {
+    const doubt = this.doubt;
     this.keys = keys;
     this.doubt = undefined;
-    const [accessKid, idKid] = LINES.map(line => this.loadedActive(line).kid);
-    // The rotation that was reported as failed did happen: the logs must say so.
-    if (accessKid !== before) {
-      logEvent('keys.rotated', { accessKid: accessKid!, idKid: idKid!, unconfirmed: true });
+    if (doubt !== undefined && keys.some(({ key }) => key.kid === doubt.madeKid)) {
+      logRotation(doubt, 'unconfirmed');
     }
   }
 
