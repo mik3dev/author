@@ -5,7 +5,7 @@ export const signingKeyContext = (kid: string): string => `signing-key:${kid}`;
 const secretContext = (name: string): string => `secret:${name}`;
 
 // The idle limit is longer than generating the keys (RSA 3072) takes: the transaction waits for that.
-const LOCK_LIMITS = { lockMs: 30_000, idleMs: 60_000 };
+export const LOCK_LIMITS = { lockMs: 30_000, idleMs: 60_000 };
 
 /**
  * Runs `task` in a transaction, one at a time across every server on this database: what is

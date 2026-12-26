@@ -1,10 +1,11 @@
 import type { KeyStore } from '@mik3dev/auth-crypto';
 import { Logger } from '@nestjs/common';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { setup } from '../../test/keys.js';
+import { db, setup } from '../../test/keys.js';
 import { loseNextCommitReply } from '../../test/lost-commit.js';
 import { captureEvents } from '../../test/logs.js';
 import type { DbKeyStore, KeyLine } from './db-key-store.js';
+import { withKeyLock } from './sealed-secrets.js';
 
 // Not concurrent: these tests spy on the logger, which is shared, and Vitest clears every mock when
 // a test starts.
@@ -61,4 +62,58 @@ describe('a lost reply to COMMIT', () => {
       { event: 'keys.rotated', accessKid: next, idKid: idNext, unconfirmed: true },
     ]);
   });
+});
+
+describe('a rotation that fails before COMMIT', () => {
+  it('leaves nothing in doubt: signing goes on without reading the database', async () => {
+    const { store, pool, rows } = await opened();
+    const signing = await activeKid(store.access);
+    await pool.query(
+      `UPDATE signing_keys SET sealed_private = 'damaged' WHERE line = 'id' AND status = 'next'`,
+    );
+    const before = await rows();
+    await expect(store.rotate()).rejects.toThrow('the KEK does not open');
+    const connect = vi.spyOn(pool, 'connect');
+    expect(await activeKid(store.access)).toBe(signing);
+    await store.id.getActiveSigningKey();
+    expect(await store.list()).toHaveLength(4);
+    expect(connect).not.toHaveBeenCalled();
+    expect(await rows()).toEqual(before);
+  });
+});
+
+describe('reading the keys again', () => {
+  it('uses one connection for all who wait, and gives up after about 5 s', async () => {
+    const { store, pool, url } = await opened();
+    captureEvents('keys.rotated');
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    loseNextCommitReply(pool);
+    vi.mocked(pool.connect).mockImplementationOnce((() =>
+      Promise.reject(new Error('the database is down'))) as never);
+    await expect(store.rotate()).rejects.toThrow('reply to COMMIT lost');
+    warn.mockClear();
+
+    const held = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    const holder = withKeyLock(await db.freshPool(url), async () => {
+      held.resolve();
+      await done.promise;
+    });
+    await held.promise;
+    const connect = vi.spyOn(pool, 'connect');
+    connect.mockClear();
+    const started = Date.now();
+    const signatures = await Promise.allSettled(
+      Array.from({ length: 12 }, () => store.access.getActiveSigningKey()),
+    );
+    const took = Date.now() - started;
+    done.resolve();
+    await holder;
+
+    expect(signatures.map(result => result.status)).toEqual(Array(12).fill('rejected'));
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledExactlyOnceWith('the signing keys could not be read again');
+    expect(took).toBeGreaterThan(4_000);
+    expect(took).toBeLessThan(8_000);
+  }, 20_000);
 });

@@ -13,6 +13,7 @@ import type { Pool, PoolClient } from 'pg';
 import { logEvent } from '../events.js';
 import {
   assertKekOpensStored,
+  LOCK_LIMITS,
   openSealed,
   signingKeyContext,
   withKeyLock,
@@ -67,6 +68,8 @@ const logger = new Logger('Keys');
 const LINES = ['access', 'id'] as const satisfies KeyLine[];
 const ALGORITHMS = { access: 'Ed25519', id: 'RS256' } as const satisfies Record<KeyLine, string>;
 const RSA_BITS = 3072;
+// Who reads the keys again keeps signatures waiting: it gives up sooner than a rotation does.
+const RELOAD_LIMITS = { ...LOCK_LIMITS, lockMs: 5000 };
 // Longer than clients cache the JWKS, so they know a key before it signs.
 const MIN_ROTATION_INTERVAL_MS = 15 * 60_000;
 
@@ -228,8 +231,13 @@ export class DbKeyStore {
         .map(({ key }) => key),
   };
 
-  /** True after a failed rotation, until the database has been read again. */
-  private stale = false;
+  /**
+   * Set when COMMIT was sent for a rotation and no reply said how it went, until the database has
+   * been read again. Holds the access kid that signed before.
+   */
+  private doubt?: { before: string };
+  /** The one reading of the database that everybody waits for. */
+  private reading?: Promise<void>;
 
   private constructor(
     private readonly pool: Pool,
@@ -259,20 +267,26 @@ export class DbKeyStore {
    */
   async rotate(): Promise<void> {
     const now = this.now();
+    let sent: { before: string } | undefined;
     const { last, keys } = await withKeyLock(this.pool, async client => {
+      const before = this.loadedActive('access').kid;
       const last = await rotateRows(client, this.envelope, this.retireAfterMs, now);
       // Before the commit: if the new keys cannot be loaded, nothing changes.
-      return { last, keys: await loadKeys(client, this.envelope) };
+      const keys = await loadKeys(client, this.envelope);
+      // Nothing is left but COMMIT: only from here on can the outcome be unknown.
+      if (last === undefined) sent = { before };
+      return { last, keys };
     }).catch(async (error: unknown) => {
-      // The reply to COMMIT may be what was lost, and the database has rotated: nothing is signed
-      // from here on without reading it again.
-      this.stale = true;
-      await this.reload().catch(() => logger.warn('the signing keys could not be read again'));
+      if (sent !== undefined) {
+        this.doubt = sent;
+        // `reload` logs its own failure; the rotation's is the one to report.
+        await this.reload().catch(() => undefined);
+      }
       throw error;
     });
     // Also when it was refused: another server may be the one that rotated.
     this.keys = keys;
-    this.stale = false;
+    this.doubt = undefined;
     if (last !== undefined) throw refusal(last, now);
   }
 
@@ -298,14 +312,34 @@ export class DbKeyStore {
     );
   }
 
-  /** Reads the database again if it has to. Under the lock: an unfinished COMMIT is waited for. */
+  /**
+   * Reads the database again while a rotation is in doubt. Nothing is signed until then: after a
+   * lost reply with the database still unreadable, signing is refused until it can be read.
+   */
   private async reload(): Promise<void> {
-    if (!this.stale) return;
-    const keys = await withKeyLock(this.pool, client => loadKeys(client, this.envelope));
-    if (!this.stale) return; // another call read them meanwhile
-    const before = this.loadedActive('access').kid;
+    while (this.doubt !== undefined) await (this.reading ??= this.read(this.doubt));
+  }
+
+  /** Under the lock, so that an unfinished COMMIT is waited for. */
+  private read(doubt: { before: string }): Promise<void> {
+    return withKeyLock(this.pool, client => loadKeys(client, this.envelope), RELOAD_LIMITS)
+      .then(keys => {
+        // Another rotation may have settled it, or raised a new doubt, meanwhile.
+        if (this.doubt === doubt) this.adopt(doubt, keys);
+      })
+      .catch((error: unknown) => {
+        if (this.doubt !== doubt) return;
+        logger.warn('the signing keys could not be read again');
+        throw error;
+      })
+      .finally(() => {
+        this.reading = undefined;
+      });
+  }
+
+  private adopt({ before }: { before: string }, keys: readonly LoadedKey[]): void {
     this.keys = keys;
-    this.stale = false;
+    this.doubt = undefined;
     const [accessKid, idKid] = LINES.map(line => this.loadedActive(line).kid);
     // The rotation that was reported as failed did happen: the logs must say so.
     if (accessKid !== before) {
