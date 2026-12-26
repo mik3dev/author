@@ -1,0 +1,31 @@
+<h1>{{title}}</h1>
+<p>This is a separate app that asks author who you are.</p>
+<section class="panel" aria-labelledby="register-title">
+  <h2 id="register-title">1. Register this app in author</h2>
+  <p><a href="{{newAppUrl}}">Open “New app” in author’s console</a>, choose the type Web (or SPA / native, for an app without a secret) and paste these values:</p>
+  <dl>
+    <dt>Redirect URIs</dt>
+    <dd><code class="value">{{redirectUri}}</code></dd>
+    <dt>Post-logout redirect URIs</dt>
+    <dd><code class="value">{{postLogoutUri}}</code></dd>
+    <dt>API audience</dt>
+    <dd><code class="value">{{audience}}</code></dd>
+  </dl>
+</section>
+<section class="panel" aria-labelledby="test-title">
+  <h2 id="test-title">2. Paste what author gave you</h2>
+  <form method="post" action="/login">
+    <div class="field">
+      <label for="client_id">client_id</label>
+      <input id="client_id" name="client_id" value="{{clientId}}" required autocomplete="off"
+        autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="client_secret">client_secret</label>
+      <input id="client_secret" name="client_secret" type="password" autocomplete="off"
+        aria-describedby="client_secret-hint">
+      <p class="hint" id="client_secret-hint">Leave it empty for a public app. The demo keeps it in memory only.</p>
+    </div>
+    <button type="submit">Test login</button>
+  </form>
+</section>

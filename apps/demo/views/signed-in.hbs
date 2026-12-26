@@ -1,0 +1,19 @@
+<h1>Hello, {{subject}}</h1>
+<p>author signed you in, and the demo checked the answer.</p>
+<div class="actions">
+  <form method="post" action="/login"><button type="submit">Test login again</button></form>
+  <form method="post" action="/start-over"><button class="secondary" type="submit">Start over</button></form>
+</div>
+<section class="panel" aria-labelledby="scope-title">
+  <h2 id="scope-title">Granted scope</h2>
+  <p><code>{{scope}}</code></p>
+</section>
+{{#each tokens}}
+<section class="panel">
+  <h2>{{name}}</h2>
+  <h3>Header</h3>
+  <pre>{{header}}</pre>
+  <h3>Claims</h3>
+  <pre>{{claims}}</pre>
+</section>
+{{/each}}

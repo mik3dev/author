@@ -1,0 +1,223 @@
+/* The quiet style of author's pages, in another colour and under a solid header: nobody should
+   wonder which of the two sites they are on. */
+:root {
+  color-scheme: light dark;
+  --bg: #f7f6f9;
+  --surface: #ffffff;
+  --text: #1e1b24;
+  --muted: #5d566a;
+  --border: #8e869c;
+  --accent: #6b2fc0;
+  --on-accent: #ffffff;
+  --line: color-mix(in srgb, var(--border) 35%, transparent);
+  --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151218;
+    --surface: #1f1b24;
+    --text: #edebef;
+    --muted: #b3a9bd;
+    --border: #7f7289;
+    --accent: #c3a1ff;
+    --on-accent: #22103d;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font:
+    1rem/1.5 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.column {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding-inline: 1rem;
+}
+
+header {
+  padding-block: 0.75rem;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+header .column {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 1rem;
+}
+
+.brand {
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.server {
+  font-size: 0.875rem;
+}
+
+main {
+  padding-block: 2rem 4rem;
+}
+
+h1 {
+  margin-top: 0;
+  font-size: 1.5rem;
+  line-height: 1.25;
+}
+
+h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+}
+
+h3 {
+  margin: 1rem 0 0.25rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+a {
+  color: var(--accent);
+}
+
+.panel {
+  margin: 0 0 1rem;
+  padding: 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.panel > :first-child {
+  margin-top: 0;
+}
+
+.panel > :last-child {
+  margin-bottom: 0;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: 13rem minmax(0, 1fr);
+  gap: 0.625rem 1rem;
+  margin: 0;
+}
+
+dt {
+  color: var(--muted);
+}
+
+dd {
+  margin: 0;
+}
+
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 0.875rem;
+}
+
+pre {
+  margin: 0;
+  padding: 0.75rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  white-space: pre-wrap;
+}
+
+.value {
+  display: block;
+  padding: 0.125rem 0.5rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  user-select: all;
+}
+
+.field {
+  margin-bottom: 1rem;
+}
+
+label {
+  display: block;
+  font-weight: 600;
+}
+
+input {
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  font: inherit;
+}
+
+.hint {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+button {
+  padding: 0.5rem 1rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid var(--accent);
+  border-radius: 0.375rem;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.secondary {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+header :focus-visible {
+  outline-color: var(--on-accent);
+}
+
+@media (max-width: 40rem) {
+  dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  dd {
+    margin-bottom: 0.75rem;
+  }
+
+  dd:last-child {
+    margin-bottom: 0;
+  }
+}

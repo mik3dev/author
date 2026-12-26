@@ -1,0 +1,15 @@
+<h1>{{title}}</h1>
+<p role="alert">{{text}}</p>
+{{#if error}}
+<section class="panel">
+  <dl>
+    <dt>error</dt>
+    <dd><code>{{error}}</code></dd>
+    {{#if description}}
+    <dt>error_description</dt>
+    <dd>{{description}}</dd>
+    {{/if}}
+  </dl>
+</section>
+{{/if}}
+<p><a href="/">Back to the start</a></p>

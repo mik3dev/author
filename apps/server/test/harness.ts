@@ -33,7 +33,7 @@ export interface TestServer {
 }
 
 // The issuer holds the port, so it must be known before the app exists.
-async function freePort(): Promise<number> {
+export async function freePort(): Promise<number> {
   const probe = createServer().listen(0);
   await once(probe, 'listening');
   const { port } = probe.address() as AddressInfo;

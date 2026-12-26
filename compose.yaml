@@ -1,5 +1,6 @@
-# Runs author on http://localhost:3000 with generated secrets: `docker compose up`.
-# A production operator must change three things:
+# Runs author on http://localhost:3000 with generated secrets, and a demo app that signs in with it
+# on http://localhost:3001: `docker compose up`.
+# A production operator must remove the `demo` service and change three things:
 #   1. AUTHOR_ISSUER: the public https:// origin.
 #   2. The KEK: mount your own file in `author` instead of the `server-secret` volume and point
 #      KEK_FILE at it (43 base64url characters, readable by uid 1000). Keep a backup: without it
@@ -44,7 +45,7 @@ services:
     restart: unless-stopped
 
   author:
-    build: .
+    build: { context: ., target: server }
     image: author:local
     environment:
       AUTHOR_ISSUER: http://localhost:3000
@@ -69,6 +70,34 @@ services:
       timeout: 3s
       retries: 12
     init: true # forwards SIGTERM, so that stopping is immediate
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ['no-new-privileges:true']
+    restart: unless-stopped
+
+  demo:
+    build: { context: ., target: demo }
+    image: author-demo:local
+    environment:
+      DEMO_URL: http://localhost:3001
+      AUTHOR_ISSUER: http://localhost:3000 # what the browser uses
+      AUTHOR_INTERNAL_URL: http://author:3000 # where the demo itself reaches it
+      # Local demo only: plain http between containers. Never copy this to production.
+      DEMO_INSECURE_HTTP: '1'
+    ports:
+      - '127.0.0.1:3001:3001' # this machine only
+    depends_on:
+      author: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    init: true
     read_only: true
     tmpfs: [/tmp]
     security_opt: ['no-new-privileges:true']
