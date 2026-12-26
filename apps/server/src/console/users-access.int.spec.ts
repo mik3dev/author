@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
+import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { addApp } from '../../test/apps.js';
 import {
@@ -232,21 +233,87 @@ describe('resetting a password', () => {
       .expect('location', '/login/password');
   });
 
-  it('is allowed on oneself, and says that it signs out', async () => {
+  it('keeps the session that resets its own password, and closes the others', async () => {
     const { account, browser } = await signedIn({ isAdmin: true });
+    const elsewhere = openBrowser(server);
+    await login(elsewhere, account).expect(303);
     const asked = await act(account, 'reset-password', {}, browser).expect(200);
-    expect(asked.text).toContain('You will be signed out');
+    expect(asked.text).toContain('You stay signed in here');
+    expect(asked.text).not.toContain('You will be signed out');
     const res = await act(account, 'reset-password', { confirm: 'yes' }, browser).expect(200);
-    const password = TEMPORARY.exec(res.text)![1]!;
-    expect(res.text).toContain('href="/login"');
-    await browser.get(pathOf(account)).expect(303).expect('location', '/login');
-    await login(browser, { email: account.email, password })
+    expect(res.text).toContain('You are still signed in here');
+    expect(res.text).toContain(`href="${pathOf(account)}">Done</a>`);
+    await browser.get(pathOf(account)).expect(200);
+    await elsewhere.get('/console').expect(303).expect('location', '/login');
+
+    // As after a lost answer: the form is sent again.
+    const again = await act(account, 'reset-password', { confirm: 'yes' }, browser).expect(200);
+    const password = TEMPORARY.exec(again.text)![1]!;
+    await browser.get(pathOf(account)).expect(200);
+    const next = openBrowser(server);
+    await login(next, { email: account.email, password })
       .expect(303)
       .expect('location', '/login/password');
-    await changePassword(browser, 'a password of my own')
-      .expect(303)
-      .expect('location', '/console');
+    await changePassword(next, 'a password of my own').expect(303).expect('location', '/console');
     await users.setAdmin(account.id, false);
+  });
+
+  it('closes its own tokens and unused codes all the same', async () => {
+    const { account, browser, open } = await withEverything();
+    await users.setAdmin(account.id, true);
+    await act(account, 'reset-password', { confirm: 'yes' }, browser).expect(200);
+    expect(await open()).toEqual({ sessions: 1, codes: 0, revoked: 1 });
+    await users.setAdmin(account.id, false);
+  });
+
+  it('writes nothing over a password that was changed meanwhile', async () => {
+    const { account, open, ALL_OPEN } = await withEverything();
+    const passwords = server.app.get(PasswordService);
+    const hash = passwords.hash.bind(passwords);
+    vi.spyOn(passwords, 'hash').mockImplementationOnce(async password => {
+      await users.setPassword(account.id, 'changed meanwhile', false);
+      return hash(password);
+    });
+    const log = captureLogs();
+    const res = await act(account, 'reset-password', { confirm: 'yes' }).expect(409);
+    expect(res.text).toMatch(/role="alert"[^>]*autofocus/);
+    expect(res.text).toContain('was changed meanwhile');
+    expect(res.text).not.toMatch(TEMPORARY);
+    expect(res.headers['hx-push-url']).toBe(pathOf(account));
+    expect(await users.findById(account.id)).toMatchObject({
+      passwordHash: 'changed meanwhile',
+      mustChangePassword: false,
+    });
+    expect(await open()).toEqual(ALL_OPEN);
+    expect(log.events()).toEqual([]);
+  });
+
+  it('shows one password for two resets at once, and it works', async () => {
+    const account = await addAccount(server);
+    const passwords = server.app.get(PasswordService);
+    const hash = passwords.hash.bind(passwords);
+    const bothRead = Promise.withResolvers<void>();
+    let arrived = 0;
+    vi.spyOn(passwords, 'hash').mockImplementation(async password => {
+      if (++arrived === 2) bothRead.resolve();
+      await bothRead.promise;
+      return hash(password);
+    });
+    const both = await Promise.all(
+      [1, 2].map(() => act(account, 'reset-password', { confirm: 'yes' })),
+    );
+    vi.restoreAllMocks();
+    expect(both.map(({ status }) => status).sort()).toEqual([200, 409]);
+    const password = TEMPORARY.exec(both.find(({ status }) => status === 200)!.text)![1]!;
+    await login(openBrowser(server), { email: account.email, password })
+      .expect(303)
+      .expect('location', '/login/password');
+  });
+
+  it('sends the confirmation once', async () => {
+    const account = await addAccount(server);
+    const { text } = await act(account, 'reset-password').expect(200);
+    expect(text).toMatch(/<form[^>]*reset-password" hx-sync="this:drop">/);
   });
 });
 
@@ -268,6 +335,14 @@ describe('administrators', () => {
         .rowCount,
     ).toBe(1);
     expect(log.events()).toEqual([event('grant-admin', account), event('revoke-admin', account)]);
+  });
+
+  it('leads who removes themselves to the sign-in page, not to a refusal', async () => {
+    const { account, browser } = await signedIn({ isAdmin: true });
+    await act(account, 'admin', { admin: 'revoke' }, browser)
+      .expect(303)
+      .expect('location', '/login');
+    await browser.get('/login').expect(200, /You are signed in/);
   });
 
   it('refuses a form that says neither', async () => {

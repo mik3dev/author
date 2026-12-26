@@ -105,19 +105,35 @@ export class UsersRepository {
     return rows;
   }
 
-  async setPassword(
-    id: string,
-    hash: string,
-    mustChange: boolean,
-    also?: WithChange,
-  ): Promise<void> {
+  async setPassword(id: string, hash: string, mustChange: boolean): Promise<void> {
     if (!UUID.test(id)) return;
-    await inTransaction(this.pool, async client => {
-      await client.query(
-        'UPDATE users SET password_hash = $2, must_change_password = $3 WHERE id = $1',
-        [id, hash, mustChange],
+    await this.pool.query(
+      'UPDATE users SET password_hash = $2, must_change_password = $3 WHERE id = $1',
+      [id, hash, mustChange],
+    );
+  }
+
+  /**
+   * Stores a temporary password in place of the one of `previousHash`, and runs `also` with it.
+   * False, with nothing done, when that password is not the current one any more: so of two resets
+   * at once, only the one that stays is shown.
+   */
+  async resetPassword(
+    id: string,
+    previousHash: string,
+    hash: string,
+    also?: WithChange,
+  ): Promise<boolean> {
+    if (!UUID.test(id)) return false;
+    return inTransaction(this.pool, async client => {
+      const { rowCount } = await client.query(
+        `UPDATE users SET password_hash = $3, must_change_password = true
+          WHERE id = $1 AND password_hash = $2`,
+        [id, previousHash, hash],
       );
+      if (rowCount !== 1) return false;
       await also?.(client);
+      return true;
     });
   }
 

@@ -21,6 +21,7 @@ import { type User, UsersRepository } from '../users/users.repository.js';
 import { consolePages, pushUrl } from './page.js';
 import {
   EMAIL_IN_USE,
+  EMAIL_IN_USE_LEAD,
   EMPTY_USER,
   parseUser,
   typedUser,
@@ -56,8 +57,13 @@ const ADMIN = new Map([
 const audit = ({ admin }: AdminRequest, action: string, userId: string): void =>
   logEvent('admin.action', { action, userId, adminId: admin.id });
 
-function newPage(res: Response, values: UserForm, errors: UserErrors = {}): void {
-  const page = { title: 'New user', values, errors, problems: userProblems(errors) };
+function newPage(
+  res: Response,
+  values: UserForm,
+  errors: UserErrors = {},
+  lead = 'The user was not created.',
+): void {
+  const page = { title: 'New user', values, errors, lead, problems: userProblems(errors) };
   render(res, 'user-form', page);
 }
 
@@ -99,8 +105,8 @@ export class UsersController {
     @Res() res: Response,
   ): Promise<void> {
     const typed = typedUser(body);
-    const refuse = (status: number, errors: UserErrors): void =>
-      newPage(pushUrl(res.status(status), `${LIST}/new`), typed, errors);
+    const refuse = (status: number, errors: UserErrors, lead?: string): void =>
+      newPage(pushUrl(res.status(status), `${LIST}/new`), typed, errors, lead);
     const parsed = parseUser(typed);
     if (!parsed.ok) return refuse(400, parsed.errors);
     const { password, passwordHash } = await this.temporaryPassword();
@@ -110,7 +116,7 @@ export class UsersController {
       isAdmin: false,
       mustChangePassword: true,
     });
-    if (user === 'duplicate') return refuse(409, EMAIL_IN_USE);
+    if (user === 'duplicate') return refuse(409, EMAIL_IN_USE, EMAIL_IN_USE_LEAD);
     audit(req, 'user.create', user.id);
     const page = { title: 'User created', notice: 'User created.', password };
     detailPage(pushUrl(res.status(201), pathOf(user)), req, user, page);
@@ -176,7 +182,14 @@ export class UsersController {
       return render(stay, 'user-reset', page);
     }
     const { password, passwordHash } = await this.temporaryPassword();
-    await this.users.setPassword(user.id, passwordHash, true, this.endAll(user));
+    // One's own session stays: if this answer is lost, another reset repairs it.
+    const kept = user.id === req.admin.id ? req.adminSid : undefined;
+    const end = this.endAll(user, kept);
+    if (!(await this.users.resetPassword(user.id, user.passwordHash, passwordHash, end))) {
+      const current = await this.existing(user.id);
+      const refusal = `The password of ${current.name} was changed meanwhile, so nothing was done. Try again.`;
+      return detailPage(res.status(409), req, current, { refusal });
+    }
     audit(req, 'user.reset-password', user.id);
     const changed = { ...user, mustChangePassword: true };
     detailPage(stay, req, changed, { title: 'Temporary password', password });
@@ -207,6 +220,8 @@ export class UsersController {
     const done = await this.users.setAdmin(user.id, change.isAdmin);
     if (done === 'last-admin') return this.refuse(res, req, user, 'stop being an administrator');
     audit(req, change.action, user.id);
+    // The console is closed to them now; the sign-in page says that they are still signed in.
+    if (!change.isAdmin && user.id === req.admin.id) return res.redirect(303, '/login');
     res.redirect(303, `${pathOf(user)}?notice=${change.notice}`);
   }
 
@@ -219,9 +234,9 @@ export class UsersController {
     });
   }
 
-  /** Every session, refresh token and unused code, in the transaction of the change. */
-  private endAll({ id }: User): (client: PoolClient) => Promise<void> {
-    return client => this.sso.endAllForUser(id, client);
+  /** Every session but `keptSid`, refresh token and unused code, in the transaction of the change. */
+  private endAll({ id }: User, keptSid?: string): (client: PoolClient) => Promise<void> {
+    return client => this.sso.endAllForUser(id, client, keptSid);
   }
 
   private async temporaryPassword(): Promise<{ password: string; passwordHash: string }> {

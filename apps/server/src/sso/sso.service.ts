@@ -47,8 +47,12 @@ async function endWhere(
   column: 'sid' | 'user_id',
   id: string,
   revokeRefreshTokens: () => Promise<void>,
+  keptSid: string | null = null,
 ): Promise<void> {
-  await client.query(`DELETE FROM sso_sessions WHERE ${column} = $1`, [id]);
+  await client.query(`DELETE FROM sso_sessions WHERE ${column} = $1 AND sid IS DISTINCT FROM $2`, [
+    id,
+    keptSid,
+  ]);
   await revokeRefreshTokens();
   await client.query(`DELETE FROM authorization_codes WHERE ${column} = $1 AND used_at IS NULL`, [
     id,
@@ -142,16 +146,15 @@ export class SsoService {
   }
 
   /**
-   * With every refresh token of the user, also those that outlived their session. With `db`, as part
-   * of its transaction.
+   * With every refresh token of the user, also those that outlived their session, and every unused
+   * code. With `db`, as part of its transaction. The session `keptSid` stays, and nothing else.
    */
-  endAllForUser(userId: string, db?: PoolClient): Promise<void> {
+  endAllForUser(userId: string, db?: PoolClient, keptSid?: string): Promise<void> {
     const run = async (client: PoolClient): Promise<void> => {
       // The user first, like `start`: a login that is starting commits, and its session ends too.
       await client.query('SELECT FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
-      await endWhere(client, 'user_id', userId, () =>
-        this.refreshTokens.revokeSubject(userId, client),
-      );
+      const revoke = () => this.refreshTokens.revokeSubject(userId, client);
+      await endWhere(client, 'user_id', userId, revoke, keptSid);
     };
     return db === undefined ? inTransaction(this.pool, run) : run(db);
   }

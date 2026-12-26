@@ -152,6 +152,8 @@ describe('creating a user', () => {
     expect(res.text).toMatch(/name="email"[^>]*aria-invalid="true"/);
     expect(res.text).toMatch(/id="email-error"[^>]*>Another user has this email/);
     expect(res.text).not.toMatch(TEMPORARY);
+    expect(res.text).not.toContain('was not created');
+    expect(res.text).toContain('The user may already be in the list.');
     expect(res.headers['hx-push-url']).toBe('/console/users/new');
     expect(await users.list()).toHaveLength(before);
     expect(log.events()).toEqual([]);

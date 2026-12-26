@@ -8,7 +8,7 @@
 {{#if password}}
 <section class="panel secret" aria-labelledby="secret-title">
   <h2 id="secret-title">Temporary password</h2>
-  <p>Copy it now: it will not be shown again. {{#if self}}You were signed out: sign in with it, and choose a new one.{{else}}Give it to {{user.name}}, who chooses a new one at the next sign-in.{{/if}}</p>
+  <p>Copy it now: it will not be shown again. {{#if self}}You are still signed in here: you need it at your next sign-in, and choose a new one then.{{else}}Give it to {{user.name}}, who chooses a new one at the next sign-in.{{/if}}</p>
   <code class="value" id="temporary-password">{{password}}</code>
 </section>
 {{/if}}
@@ -30,7 +30,7 @@
   </dl>
 </section>
 {{#if password}}
-<p class="actions">{{#if self}}<a class="button" href="/login">Sign in</a>{{else}}<a class="button" href="/console/users/{{user.id}}">Done</a>{{/if}}</p>
+<p class="actions"><a class="button" href="/console/users/{{user.id}}">Done</a></p>
 {{else}}
 <section class="panel rows" aria-labelledby="access-title">
   <h2 id="access-title">Access</h2>

@@ -3,7 +3,7 @@
   <h1 tabindex="-1"{{#if boosted}}{{#unless problems}} autofocus{{/unless}}{{/if}}>New user</h1>
 </div>
 {{#if problems}}
-{{> error-summary lead="The user was not created."}}
+{{> error-summary lead=lead}}
 {{/if}}
 {{!-- The server validates: `novalidate` keeps one look and one set of messages for every error. --}}
 <form class="panel" method="post" action="/console/users" hx-sync="this:drop" novalidate>

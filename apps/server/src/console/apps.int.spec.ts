@@ -269,7 +269,7 @@ describe('changing an app', () => {
     const asked = await post(`/console/apps/${id}/secret`).expect(200);
     expect(asked.text).toContain('Kept');
     expect(asked.text).toContain('name="confirm"');
-    expect(asked.text).toContain(`action="/console/apps/${id}/secret"`);
+    expect(asked.text).toContain(`action="/console/apps/${id}/secret" hx-sync="this:drop"`);
     expect(asked.text).not.toContain('id="client-secret"');
     expect(asked.headers['hx-push-url']).toBe(`/console/apps/${id}`);
     expect(await apps.findByClientId(id)).toEqual(before);

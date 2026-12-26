@@ -2,10 +2,10 @@
 <div class="page-head">
   <h1 tabindex="-1"{{#if boosted}} autofocus{{/if}}>Reset the password of {{user.name}}?</h1>
 </div>
-<form class="panel danger-zone" method="post" action="/console/users/{{user.id}}/reset-password">
+<form class="panel danger-zone" method="post" action="/console/users/{{user.id}}/reset-password" hx-sync="this:drop">
   {{#if self}}
-  <p>This is your own account. You will be signed out and will sign in with the new temporary password, which is shown once.</p>
-  <p><strong>Copy it before you leave that page:</strong> if it is lost and there is no other administrator, nobody can get into this console.</p>
+  <p>This is your own account. You get a temporary password, shown to you once. Your current password stops working, your other sessions and your app sign-ins are closed.</p>
+  <p><strong>You stay signed in here</strong>, and need the new password the next time you sign in. If you lose it before then, reset it again.</p>
   {{else}}
   <p><strong>{{user.name}}</strong> (<code>{{user.email}}</code>) gets a temporary password, shown to you once. The current password stops working, and every session and app sign-in of theirs is closed.</p>
   {{/if}}

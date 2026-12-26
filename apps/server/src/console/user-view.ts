@@ -11,6 +11,8 @@ export type UserErrors = Partial<UserForm>;
 
 export const EMPTY_USER: UserForm = { name: '', email: '' };
 export const EMAIL_IN_USE: UserErrors = { email: 'Another user has this email.' };
+/** A form sent twice gets here too, after it did create the user. */
+export const EMAIL_IN_USE_LEAD = 'The user may already be in the list.';
 
 /** What was typed, to put it back in a form that was refused. */
 export const typedUser = (body: object): UserForm => ({
