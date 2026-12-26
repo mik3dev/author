@@ -72,8 +72,8 @@ const authTimeSec = ({ authTimeMs }: UserGrant): number => Math.floor(authTimeMs
 interface OwnClaims {
   jti: string;
   exp: number;
-  /** Always there in the token of a user. */
-  scope: string;
+  /** The token of a service may have none. */
+  scope?: string;
 }
 
 /** Reads a token that this server just signed: there is nothing to verify. */
@@ -147,7 +147,7 @@ export class TokenIssuer {
       accessToken,
       refreshToken,
       expiresIn,
-      scope: scope.split(' '),
+      scope: scope?.split(' ') ?? [],
       familyId: stored.familyId,
       jti,
       accessExpiresAt: exp * 1000,
