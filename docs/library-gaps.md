@@ -16,6 +16,10 @@ Found by reading the library's source and the published `1.0.0-alpha.3` types. *
 | G8 | Verification accepts exactly one expected audience | `/userinfo` must accept tokens issued for any app's API | `auth-crypto`, `nestjs-auth` | spec §8.3 | | |
 | G9 | The CSRF check only runs for tokens read by the library's cookie extractor | Login and console forms need the same check | `nestjs-auth` | Same rule, reimplemented in a small guard | | |
 | G10 | Postgres stores exist only as example code | Every production user must copy them | **Stays in the app**: already decided in the library's spec §14 (branch `docs/spec-v1-gaps`) | Adapted from `examples/auth-server`, with its contract tests | | |
-| G11 | The sealed, rotating key store exists only as an example, and rotates in memory | A restart brings a rotated-out key back | **Stays in the app** [call], for the same reason as G10: it needs a database schema | Database-backed store (spec §8.4) | | |
+| G11 | The sealed, rotating key store exists only as an example, and rotates in memory | A restart brings a rotated-out key back | **Stays in the app** [call], for the same reason as G10: it needs a database schema | Database-backed store (spec §8.4): `src/keys/db-key-store.ts` | | |
 | G12 | `refreshSession` does not tell the app that a token was reused | Library issue [#37](https://github.com/mik3dev/nestjs-authentication-module/issues/37); `onAuthEvent` is already designed there | `nestjs-auth` | `author`'s own store logs it when `consume` returns `reused` | | |
 | G13 | No OAuth/OIDC server protocol | Not in the library's scope today | New package, strong candidate | `src/oauth/` (spec §8.1) | | |
+| G14 | `importKey` accepts key material only as strings, so an opened private key cannot be zeroed after import | `src/keys/db-key-store.ts` (`importRow`) | `auth-crypto` | None: only the opened bytes are zeroed | | |
+| G15 | The example's body-parser error filter misses `parameters.too.many`: a urlencoded body with more than 1000 fields gets a non-constant body | `PARSER_ERROR_TYPES` in `examples/auth-server/src/http-errors.ts` | The library's examples | | | |
+
+Gaps that stay in the app have no pinning test, because there is no library behaviour to wait for.
