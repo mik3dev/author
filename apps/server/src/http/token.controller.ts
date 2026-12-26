@@ -8,14 +8,14 @@ import { logEvent } from '../events.js';
 import { AuthorizationFlow } from '../login/authorization-flow.js';
 import { parseClientAuth } from '../oauth/client-auth.js';
 import { OAuthError } from '../oauth/errors.js';
-import { checkResource, sentOnce } from '../oauth/params.js';
+import { checkResource } from '../oauth/params.js';
 import { verifyPkce } from '../oauth/pkce.js';
 import { resolveScope } from '../oauth/scope.js';
 import { type CodeGrant, CodeStore, type LinkedTokens } from '../tokens/code-store.js';
 import { type IssuedTokens, TokenIssuer, type UserGrant } from '../tokens/token-issuer.js';
 import { CrossSite } from './csrf.guard.js';
 import { OAuthErrorFilter } from './oauth-error.filter.js';
-import { paramsOf } from './params.js';
+import { formParams } from './params.js';
 
 /** The body of RFC 6749 5.1. */
 interface TokenResponse {
@@ -29,18 +29,11 @@ interface TokenResponse {
 }
 
 // Per address: the backend of an app sends the refreshes of all its users from one.
-const TOKEN_LIMIT = { default: { limit: 1200, ttl: 60_000 } };
+export const TOKEN_LIMIT = { default: { limit: 1200, ttl: 60_000 } };
 
 /** One answer for every code that is no good, so that it tells nothing about the code. */
 const invalidGrant = (): OAuthError =>
   new OAuthError('invalid_grant', 'The code is not valid for this request.');
-
-function formParams(req: Request): URLSearchParams {
-  if (!req.is('application/x-www-form-urlencoded')) {
-    throw new OAuthError('invalid_request', 'The body must be form-encoded.');
-  }
-  return sentOnce(paramsOf(req));
-}
 
 /** For the grants that stand for a user. */
 function refuseService({ type }: AppRecord): void {

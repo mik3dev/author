@@ -21,6 +21,7 @@ const PUBLIC = [
   'POST /authorize', // the same, from a form of the app
   'POST /login',
   'POST /login/password',
+  'POST /revoke', // authenticates the app itself
   'POST /setup',
   'POST /token', // authenticates the app itself
   'POST /userinfo', // the same as with GET

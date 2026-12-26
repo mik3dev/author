@@ -1,4 +1,6 @@
 import type { Request } from 'express';
+import { OAuthError } from '../oauth/errors.js';
+import { sentOnce } from '../oauth/params.js';
 
 /** A form field, only when it appears exactly once: a repeated one counts as missing. */
 export function formField(body: unknown, name: string): string | undefined {
@@ -16,6 +18,14 @@ export function paramsOf(req: Request): URLSearchParams {
   // The raw query: Express's parser would merge or rename some names.
   const start = req.originalUrl.indexOf('?');
   return new URLSearchParams(start === -1 ? '' : req.originalUrl.slice(start + 1));
+}
+
+/** The parameters of an endpoint that apps post a form to, each of them once. */
+export function formParams(req: Request): URLSearchParams {
+  if (!req.is('application/x-www-form-urlencoded')) {
+    throw new OAuthError('invalid_request', 'The body must be form-encoded.');
+  }
+  return sentOnce(paramsOf(req));
 }
 
 function formEntries(req: Request): [string, string][] {

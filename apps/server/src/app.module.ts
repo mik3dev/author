@@ -29,6 +29,7 @@ import { Pruner } from './db/prune.js';
 import { AuthorizeController } from './http/authorize.controller.js';
 import { CsrfGuard } from './http/csrf.guard.js';
 import { DiscoveryController } from './http/discovery.controller.js';
+import { RevokeController } from './http/revoke.controller.js';
 import { TokenController } from './http/token.controller.js';
 import { UserinfoController } from './http/userinfo.controller.js';
 import { DbKeyStore } from './keys/db-key-store.js';
@@ -209,6 +210,7 @@ export class AppModule {
         LoginController,
         TokenController,
         UserinfoController,
+        RevokeController,
         DiscoveryController,
         HomeController,
         AppsController,

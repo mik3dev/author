@@ -57,15 +57,16 @@ export const newCode = ({ app }: Pick<TestServer, 'app'>, { grant }: Scene): Pro
 
 let addresses = 0;
 
-/** `POST /token` as an app does. From its own address each time: the limit is per address. */
+/** `POST /token` as an app does, or to another path. From its own address: the limit is per address. */
 export function postToken(
   { address }: Pick<TestServer, 'address'>,
   params: ParamChanges,
   headers: Record<string, string> = {},
+  path = '/token',
 ) {
   const n = ++addresses;
   return request(address)
-    .post('/token')
+    .post(path)
     .set({ 'x-forwarded-for': `10.2.${n >> 8}.${n & 255}`, ...headers })
     .type('form')
     .send(toParams(params).toString());
@@ -124,6 +125,20 @@ export const refresh = (
     client_secret: secret ?? null,
     ...changes,
   });
+
+/** A revocation by the app of the scene, with the secret in the body. */
+export const revoke = (
+  server: Pick<TestServer, 'address'>,
+  { app, secret }: Pick<Scene, 'app' | 'secret'>,
+  token: string,
+  changes: ParamChanges = {},
+) =>
+  postToken(
+    server,
+    { token, client_id: app.clientId, client_secret: secret ?? null, ...changes },
+    {},
+    '/revoke',
+  );
 
 /** How many refresh families the user has, and how many of them are revoked. */
 export async function refreshFamiliesOf(
