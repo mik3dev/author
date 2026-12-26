@@ -1,0 +1,36 @@
+import type { NextFunction, Request, Response } from 'express';
+
+const CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "form-action 'self'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+const FORM_ACTION = "form-action 'self'";
+
+/** Where the static files live: the only responses that may be cached by default. */
+export const ASSETS_PREFIX = '/assets/';
+
+export function securityHeaders(req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('Content-Security-Policy', CSP);
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  // A route that may be cached says so itself, and replaces this.
+  if (!req.path.startsWith(ASSETS_PREFIX)) res.setHeader('Cache-Control', 'no-store');
+  next();
+}
+
+/**
+ * Lets this response's forms lead to `uri` too: browsers apply `form-action` to the redirect that
+ * follows a post. `uri` must already be validated.
+ */
+export function setFormTargets(res: Response, uri: string): void {
+  const { protocol, origin } = new URL(uri);
+  const source = protocol === 'http:' || protocol === 'https:' ? origin : protocol;
+  const csp = String(res.getHeader('Content-Security-Policy'));
+  res.setHeader('Content-Security-Policy', csp.replace(FORM_ACTION, `${FORM_ACTION} ${source}`));
+}

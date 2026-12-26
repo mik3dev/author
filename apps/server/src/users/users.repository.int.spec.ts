@@ -1,0 +1,149 @@
+import type { Pool } from 'pg';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { usePgTestDb } from '../../test/test-db.js';
+import { parseEmail, parseName, type User, UsersRepository } from './users.repository.js';
+
+const db = usePgTestDb();
+
+let pool: Pool;
+let users: UsersRepository;
+beforeAll(async () => {
+  pool = await db.freshPool();
+  users = new UsersRepository(pool);
+});
+beforeEach(async () => {
+  await pool.query('DELETE FROM users');
+});
+
+const input = (email: string, isAdmin = false) => ({
+  email,
+  name: 'Ada',
+  passwordHash: 'hash',
+  isAdmin,
+  mustChangePassword: false,
+});
+
+async function add(email: string, isAdmin = false): Promise<User> {
+  const user = await users.create(input(email, isAdmin));
+  if (user === 'duplicate') throw new Error('duplicate');
+  return user;
+}
+
+const twoAdmins = async (): Promise<[User, User]> => [
+  await add('a@example.com', true),
+  await add('b@example.com', true),
+];
+
+const activeAdmins = async (): Promise<number> =>
+  (await users.list()).filter(user => user.isAdmin && !user.disabled).length;
+
+describe('UsersRepository', () => {
+  it('finds a user whatever the case and spaces of the email', async () => {
+    const created = await add(' Ada@Example.com ');
+    expect(created.email).toBe('ada@example.com');
+    expect(await users.findByEmail('ada@example.com')).toEqual(created);
+    expect(await users.findByEmail('  ADA@EXAMPLE.COM ')).toEqual(created);
+    expect(await users.findById(created.id)).toEqual(created);
+  });
+
+  it('returns every field of a new user', async () => {
+    const user = await add('ada@example.com');
+    expect(user).toEqual({
+      id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      email: 'ada@example.com',
+      name: 'Ada',
+      passwordHash: 'hash',
+      isAdmin: false,
+      disabled: false,
+      mustChangePassword: false,
+      createdAt: expect.any(Date),
+    });
+  });
+
+  it('refuses a second user with the same normalized email', async () => {
+    await add('ada@example.com');
+    expect(await users.create(input(' ADA@example.com'))).toBe('duplicate');
+  });
+
+  it('finds nothing for an unknown email or id, also a malformed id', async () => {
+    expect(await users.findByEmail('nobody@example.com')).toBeUndefined();
+    expect(await users.findById('00000000-0000-0000-0000-000000000000')).toBeUndefined();
+    expect(await users.findById('nope')).toBeUndefined();
+  });
+
+  it('sets a password and whether it must change', async () => {
+    const { id } = await add('ada@example.com');
+    await users.setPassword(id, 'other', true);
+    expect(await users.findById(id)).toMatchObject({
+      passwordHash: 'other',
+      mustChangePassword: true,
+    });
+  });
+
+  it('knows whether there is an admin', async () => {
+    await add('a@example.com');
+    expect(await users.hasAdmin()).toBe(false);
+    await add('b@example.com', true);
+    expect(await users.hasAdmin()).toBe(true);
+  });
+
+  it('creates the first admin only while there is none, also when two requests race', async () => {
+    const first = (email: string) =>
+      users.createFirstAdmin({ email, name: 'Ada', passwordHash: 'hash' });
+    const results = await Promise.all([first('a@example.com'), first('b@example.com')]);
+    expect(results.filter(result => result === 'exists')).toHaveLength(1);
+    expect(await users.list()).toMatchObject([{ isAdmin: true, mustChangePassword: false }]);
+    expect(await first('c@example.com')).toBe('exists');
+  });
+
+  it('refuses to disable or demote the last active admin, also when two requests race', async () => {
+    for (let round = 0; round < 5; round++) {
+      await pool.query('DELETE FROM users');
+      const [a, b] = await twoAdmins();
+      const r = await Promise.all([users.setDisabled(a.id, true), users.setAdmin(b.id, false)]);
+      expect(r.sort()).toEqual(['last-admin', 'ok']);
+      expect(await activeAdmins()).toBe(1);
+    }
+  });
+
+  it('keeps the only active admin, and accepts changes that change nothing', async () => {
+    const [a, b] = await twoAdmins();
+    expect(await users.setDisabled(a.id, true)).toBe('ok');
+    expect(await users.setDisabled(a.id, true)).toBe('ok');
+    expect(await users.setAdmin(a.id, false)).toBe('ok'); // disabled: not an active admin
+    expect(await users.setDisabled(b.id, true)).toBe('last-admin');
+    expect(await users.setAdmin(b.id, false)).toBe('last-admin');
+    expect(await users.setAdmin(b.id, true)).toBe('ok');
+    expect(await users.setDisabled(a.id, false)).toBe('ok');
+    expect(await users.setDisabled('nope', true)).toBe('ok');
+    expect(await activeAdmins()).toBe(1);
+  });
+});
+
+describe('user fields', () => {
+  it.each([
+    [' Ada@Example.COM ', 'ada@example.com'],
+    ['jose\u0301@example.com', 'jos\u00e9@example.com'],
+    ['no-at.example.com', undefined],
+    ['two@@example.com', undefined],
+    ['@example.com', undefined],
+    ['ada@', undefined],
+    ['a da@example.com', undefined],
+    ['ada\u0000@example.com', undefined],
+    [`${'a'.repeat(243)}@example.com`, undefined],
+    [undefined, undefined],
+  ])('email %j: %j', (value, expected) => {
+    expect(parseEmail(value)).toBe(expected);
+  });
+
+  it.each([
+    ['  Ada Lovelace ', 'Ada Lovelace'],
+    ['a'.repeat(100), 'a'.repeat(100)],
+    ['a'.repeat(101), undefined],
+    ['   ', undefined],
+    ['Ada\nLovelace', undefined],
+    [undefined, undefined],
+  ])('name %j: %j', (value, expected) => {
+    expect(parseName(value)).toBe(expected);
+  });
+});

@@ -7,20 +7,28 @@ import {
   Inject,
   Logger,
   Module,
-  ServiceUnavailableException,
+  Res,
 } from '@nestjs/common';
-import { AuthenticationModule, MemoryTokenRevocationStore } from '@mik3dev/nestjs-auth';
+import { APP_GUARD, Reflector } from '@nestjs/core';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { AuthenticationModule, MemoryTokenRevocationStore, Public } from '@mik3dev/nestjs-auth';
 import { ENVELOPE, type Envelope, EnvelopeModule } from '@mik3dev/nestjs-auth/envelope';
 import { PasswordModule } from '@mik3dev/nestjs-auth/password';
+import type { Response } from 'express';
 import type { Pool, QueryConfig } from 'pg';
 import type { ServerConfig } from './config.js';
 import { DbModule, PG_POOL } from './db/pool.js';
+import { CsrfGuard } from './http/csrf.guard.js';
 import { DbKeyStore } from './keys/db-key-store.js';
 import { openOrCreateSecret } from './keys/sealed-secrets.js';
+import { SetupController } from './setup/setup.controller.js';
+import { SetupService } from './setup/setup.service.js';
+import { UsersRepository } from './users/users.repository.js';
 
 // `query_timeout` is read per query by pg, but @types/pg only declares it on the client.
 const PING: QueryConfig & { query_timeout: number } = { text: 'SELECT 1', query_timeout: 2000 };
 
+@Public()
 @Controller()
 class HealthController {
   private readonly logger = new Logger('Health');
@@ -28,18 +36,33 @@ class HealthController {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
   @Get('healthz')
-  async health(): Promise<{ ok: true }> {
+  async health(@Res({ passthrough: true }) res: Response): Promise<{ ok: boolean }> {
     try {
       await this.pool.query(PING);
     } catch (error) {
       // The code only: the message may name the host or the user.
       const code = (error as { code?: unknown }).code;
       this.logger.warn(`Postgres did not answer${typeof code === 'string' ? ` (${code})` : ''}`);
-      throw new ServiceUnavailableException({ ok: false });
+      // Not thrown: errors get the constant body or an error page.
+      res.status(503);
+      return { ok: false };
     }
     return { ok: true };
   }
 }
+
+// Per address. Applied only where a route asks for ThrottlerGuard. No rate-limit headers.
+const throttlerModule = (): DynamicModule =>
+  ThrottlerModule.forRoot({ setHeaders: false, throttlers: [{ ttl: 60_000, limit: 5 }] });
+
+// Global guards run in the order listed: the CSRF check stays first.
+const guards = ({ issuer }: ServerConfig) => [
+  {
+    provide: APP_GUARD,
+    inject: [Reflector],
+    useFactory: (reflector: Reflector) => new CsrfGuard(reflector, issuer),
+  },
+];
 
 // A key verifies for this long after the last token it signed has expired.
 const RETIRE_MARGIN_SEC = 300;
@@ -122,8 +145,10 @@ export class AppModule {
         KeysModule.forRoot(config.ttl),
         passwordModule(config),
         authenticationModule(config),
+        throttlerModule(),
       ],
-      controllers: [HealthController],
+      controllers: [HealthController, SetupController],
+      providers: [...guards(config), UsersRepository, SetupService],
     };
   }
 }

@@ -1,0 +1,176 @@
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import type { Pool, PoolClient } from 'pg';
+import { PG_POOL } from '../db/pool.js';
+
+// Adapted from the library example's `src/storage/pg/pg-users.repository.ts`.
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  passwordHash: string;
+  isAdmin: boolean;
+  disabled: boolean;
+  mustChangePassword: boolean;
+  createdAt: Date;
+}
+
+type NewUser = Pick<User, 'email' | 'name' | 'passwordHash' | 'isAdmin' | 'mustChangePassword'>;
+
+const COLUMNS = `id, email, name, password_hash AS "passwordHash", is_admin AS "isAdmin",
+  disabled, must_change_password AS "mustChangePassword", created_at AS "createdAt"`;
+const UNIQUE_VIOLATION = '23505';
+// The id column is a uuid: anything else would be a query error instead of "no such user".
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const EMAIL = /^[^@\s\p{Cc}]+@[^@\s\p{Cc}]+$/u;
+const CONTROL = /\p{Cc}/u;
+const EMAIL_MAX = 254;
+const NAME_MAX = 100;
+
+export const normalizeEmail = (email: string): string =>
+  email.trim().toLowerCase().normalize('NFC');
+
+/** The normalized address, or undefined when the value is not one. */
+export function parseEmail(value: string | undefined): string | undefined {
+  const email = normalizeEmail(value ?? '');
+  return email.length <= EMAIL_MAX && EMAIL.test(email) ? email : undefined;
+}
+
+export function parseName(value: string | undefined): string | undefined {
+  const name = (value ?? '').trim();
+  const length = [...name].length;
+  return length >= 1 && length <= NAME_MAX && !CONTROL.test(name) ? name : undefined;
+}
+
+async function insert(db: Pool | PoolClient, user: NewUser): Promise<User> {
+  const { rows } = await db.query<User>(
+    `INSERT INTO users (id, email, name, password_hash, is_admin, must_change_password)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLUMNS}`,
+    [
+      randomUUID(),
+      normalizeEmail(user.email),
+      user.name,
+      user.passwordHash,
+      user.isAdmin,
+      user.mustChangePassword,
+    ],
+  );
+  return rows[0] as User;
+}
+
+async function adminExists(db: Pool | PoolClient): Promise<boolean> {
+  const { rows } = await db.query<{ found: boolean }>(
+    'SELECT EXISTS (SELECT FROM users WHERE is_admin) AS found',
+  );
+  return rows[0]?.found === true;
+}
+
+async function isLastActiveAdmin(client: PoolClient, id: string): Promise<boolean> {
+  const { rows } = await client.query<{ id: string }>(
+    'SELECT id FROM users WHERE is_admin AND NOT disabled LIMIT 2',
+  );
+  return rows.length === 1 && rows[0]?.id === id.toLowerCase();
+}
+
+@Injectable()
+export class UsersRepository {
+  constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
+
+  async create(input: NewUser): Promise<User | 'duplicate'> {
+    try {
+      return await insert(this.pool, input);
+    } catch (error) {
+      if ((error as { code?: unknown }).code === UNIQUE_VIOLATION) return 'duplicate';
+      throw error;
+    }
+  }
+
+  async findByEmail(email: string): Promise<User | undefined> {
+    const { rows } = await this.pool.query<User>(`SELECT ${COLUMNS} FROM users WHERE email = $1`, [
+      normalizeEmail(email),
+    ]);
+    return rows[0];
+  }
+
+  async findById(id: string): Promise<User | undefined> {
+    if (!UUID.test(id)) return undefined;
+    const { rows } = await this.pool.query<User>(`SELECT ${COLUMNS} FROM users WHERE id = $1`, [
+      id,
+    ]);
+    return rows[0];
+  }
+
+  async list(): Promise<User[]> {
+    const { rows } = await this.pool.query<User>(
+      `SELECT ${COLUMNS} FROM users ORDER BY created_at, id`,
+    );
+    return rows;
+  }
+
+  async setPassword(id: string, hash: string, mustChange: boolean): Promise<void> {
+    if (!UUID.test(id)) return;
+    await this.pool.query(
+      'UPDATE users SET password_hash = $2, must_change_password = $3 WHERE id = $1',
+      [id, hash, mustChange],
+    );
+  }
+
+  setDisabled(id: string, disabled: boolean): Promise<'ok' | 'last-admin'> {
+    return this.setFlag(id, 'disabled', disabled, disabled);
+  }
+
+  setAdmin(id: string, isAdmin: boolean): Promise<'ok' | 'last-admin'> {
+    return this.setFlag(id, 'is_admin', isAdmin, !isAdmin);
+  }
+
+  hasAdmin(): Promise<boolean> {
+    return adminExists(this.pool);
+  }
+
+  createFirstAdmin(
+    input: Pick<NewUser, 'email' | 'name' | 'passwordHash'>,
+  ): Promise<User | 'exists'> {
+    return this.serialized(async client =>
+      (await adminExists(client))
+        ? 'exists'
+        : insert(client, { ...input, isAdmin: true, mustChangePassword: false }),
+    );
+  }
+
+  /** `removes`: the new value takes an active admin away. */
+  private async setFlag(
+    id: string,
+    column: 'disabled' | 'is_admin',
+    value: boolean,
+    removes: boolean,
+  ): Promise<'ok' | 'last-admin'> {
+    if (!UUID.test(id)) return 'ok';
+    return this.serialized(async client => {
+      if (removes && (await isLastActiveAdmin(client, id))) return 'last-admin';
+      await client.query(`UPDATE users SET ${column} = $2 WHERE id = $1`, [id, value]);
+      return 'ok';
+    });
+  }
+
+  /**
+   * One at a time across servers: "is there another admin?" and the write that depends on the
+   * answer must not interleave.
+   */
+  private async serialized<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    let failed = true;
+    try {
+      // Read committed: what runs after the lock sees what its previous holder committed.
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      await client.query(`SELECT pg_advisory_xact_lock('users'::regclass::oid::bigint)`);
+      const result = await run(client);
+      await client.query('COMMIT');
+      failed = false;
+      return result;
+    } finally {
+      // A failed client is closed, which also rolls its transaction back.
+      client.release(failed);
+    }
+  }
+}

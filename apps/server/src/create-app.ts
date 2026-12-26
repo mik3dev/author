@@ -1,68 +1,30 @@
-import { type ArgumentsHost, Catch, HttpException } from '@nestjs/common';
-import {
-  type AbstractHttpAdapter,
-  BaseExceptionFilter,
-  HttpAdapterHost,
-  NestFactory,
-} from '@nestjs/core';
+import { join } from 'node:path';
+import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
 import type { ServerConfig } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
+import { ErrorPagesFilter } from './http/error-pages.filter.js';
+import { ASSETS_PREFIX, securityHeaders } from './http/security-headers.js';
 
 const BODY_LIMIT = '10kb';
-const INVALID_REQUEST = { message: 'invalid request' } as const;
-
-// Adapted from the library example's `src/http-errors.ts`.
-// body-parser's error types (http-errors `type`): parse / size / verify failures, but also an
-// unsupported encoding or charset, an aborted or mis-sized request. Their messages echo request
-// headers ("unsupported content encoding \"br-x\""), so every one gets the constant body.
-const PARSER_ERROR_TYPES = new Set([
-  'charset.unsupported',
-  'encoding.unsupported',
-  'parameters.too.many',
-  'request.aborted',
-  'request.size.invalid',
-  'stream.encoding.set',
-  'stream.not.readable',
-]);
-
-type ParserError = { statusCode: number };
-const isParserError = (e: unknown): e is ParserError =>
-  typeof e === 'object' &&
-  e !== null &&
-  'type' in e &&
-  typeof e.type === 'string' &&
-  (e.type.startsWith('entity.') || PARSER_ERROR_TYPES.has(e.type)) &&
-  'statusCode' in e &&
-  typeof e.statusCode === 'number';
-
-/**
- * body-parser errors (invalid JSON, body too large, bad encoding...) carry messages that echo
- * parser detail or request headers: answer with the status and a constant body instead. Everything
- * else goes to Nest's default handling (unknown errors stay a 500).
- */
-@Catch()
-class BodyParserErrorFilter extends BaseExceptionFilter {
-  constructor(private readonly adapter: AbstractHttpAdapter) {
-    super(adapter);
-  }
-
-  override catch(exception: unknown, host: ArgumentsHost): void {
-    // The Express adapter wraps body-parser's error as an HttpException with it as `cause`.
-    const cause = exception instanceof HttpException ? exception.cause : undefined;
-    if (!isParserError(cause)) return super.catch(exception, host);
-    this.adapter.reply(host.switchToHttp().getResponse(), INVALID_REQUEST, cause.statusCode);
-  }
-}
+// One level up from both `src/` and `dist/`.
+const VIEWS = join(import.meta.dirname, '..', 'views');
+const PUBLIC = join(import.meta.dirname, '..', 'public');
 
 function configure(app: NestExpressApplication, config: ServerConfig): void {
+  app.use(securityHeaders); // first: static files and parser errors carry the headers too
+  app.useStaticAssets(PUBLIC, { prefix: ASSETS_PREFIX, index: false, redirect: false });
+  app.setBaseViewsDir(VIEWS);
+  app.setViewEngine('hbs');
+  // Errors that reach Express itself never show a stack, whatever NODE_ENV says.
+  app.set('env', 'production');
   app.useBodyParser('urlencoded', { extended: false, limit: BODY_LIMIT });
   app.useBodyParser('json', { limit: BODY_LIMIT });
   app.set('trust proxy', config.trustProxyHops);
   app.disable('x-powered-by');
-  app.useGlobalFilters(new BodyParserErrorFilter(app.get(HttpAdapterHost).httpAdapter));
+  app.useGlobalFilters(new ErrorPagesFilter());
 }
 
 /** The app, initialized (`app.init()` already ran) but not listening. */

@@ -1,0 +1,30 @@
+<h1>{{title}}</h1>
+<p>Create the first administrator. The setup code is printed in the server log.</p>
+<form method="post" action="/setup">
+  <div class="field">
+    <label for="code">Setup code</label>
+    <input id="code" name="code" required autocomplete="off" autocapitalize="none" spellcheck="false"
+      {{#if errors.code}}aria-invalid="true" aria-describedby="code-error"{{/if}}>
+    {{#if errors.code}}<p class="error" id="code-error">{{errors.code}}</p>{{/if}}
+  </div>
+  <div class="field">
+    <label for="name">Name</label>
+    <input id="name" name="name" value="{{name}}" required autocomplete="name"
+      {{#if errors.name}}aria-invalid="true" aria-describedby="name-error"{{/if}}>
+    {{#if errors.name}}<p class="error" id="name-error">{{errors.name}}</p>{{/if}}
+  </div>
+  <div class="field">
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" value="{{email}}" required autocomplete="username"
+      {{#if errors.email}}aria-invalid="true" aria-describedby="email-error"{{/if}}>
+    {{#if errors.email}}<p class="error" id="email-error">{{errors.email}}</p>{{/if}}
+  </div>
+  <div class="field">
+    <label for="password">Password</label>
+    <p class="hint" id="password-hint">8 to 64 characters.</p>
+    <input id="password" name="password" type="password" required autocomplete="new-password"
+      {{#if errors.password}}aria-invalid="true" aria-describedby="password-hint password-error"{{else}}aria-describedby="password-hint"{{/if}}>
+    {{#if errors.password}}<p class="error" id="password-error">{{errors.password}}</p>{{/if}}
+  </div>
+  <button type="submit">Create administrator</button>
+</form>

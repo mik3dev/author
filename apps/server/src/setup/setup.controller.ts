@@ -1,0 +1,43 @@
+import { Body, Controller, Get, NotFoundException, Post, Res, UseGuards } from '@nestjs/common';
+import { ThrottlerGuard } from '@nestjs/throttler';
+import { Public } from '@mik3dev/nestjs-auth';
+import type { Response } from 'express';
+import { formField } from '../http/params.js';
+import { type SetupErrors, type SetupForm, SetupService } from './setup.service.js';
+
+interface SetupPage {
+  name?: string;
+  email?: string;
+  errors?: SetupErrors;
+}
+
+const render = (res: Response, page: SetupPage): void =>
+  res.render('setup', { title: 'Set up author', errors: {}, ...page });
+
+@Public()
+@Controller('setup')
+export class SetupController {
+  constructor(private readonly setup: SetupService) {}
+
+  @Get()
+  async show(@Res() res: Response): Promise<void> {
+    if (!(await this.setup.isOpen())) throw new NotFoundException();
+    render(res, {});
+  }
+
+  @Post()
+  @UseGuards(ThrottlerGuard)
+  async submit(@Body() body: unknown, @Res() res: Response): Promise<void> {
+    const form: SetupForm = {
+      code: formField(body, 'code'),
+      name: formField(body, 'name'),
+      email: formField(body, 'email'),
+      password: formField(body, 'password'),
+    };
+    const outcome = await this.setup.submit(form);
+    if (outcome.status === 'closed') throw new NotFoundException();
+    if (outcome.status === 'created') return res.redirect(303, '/login');
+    // Never the password or the code.
+    render(res.status(400), { name: form.name, email: form.email, errors: outcome.errors });
+  }
+}

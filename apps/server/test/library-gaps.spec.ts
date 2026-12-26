@@ -16,4 +16,8 @@ describe('library gaps', () => {
       StaticKeyStore.create([{ privateKey: ed25519Pem }, { privateKey: rsaPem }]),
     ).rejects.toThrow('exactly one active key is required, found 2');
   });
+
+  it('G9: the library exports no CSRF check for forms', async () => {
+    expect(Object.keys(await import('@mik3dev/nestjs-auth'))).not.toContain('passesCsrf');
+  });
 });
