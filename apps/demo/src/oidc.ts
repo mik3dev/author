@@ -26,13 +26,22 @@ export interface DecodedToken {
   claims: unknown;
 }
 
-/** What a page shows of a login. No token is kept: only what was read from them. */
+/**
+ * A login that worked. The tokens are for "Call API", "Refresh token" and "Log out", and stay in
+ * the memory of the demo: never in a page, a log or a cookie. A page shows what `decode` reads.
+ */
 export interface LoginResult {
+  /** The client that signed in, for the requests that follow. */
+  provider: client.Configuration;
   /** What to call the user. */
   name: string;
   scope: string;
-  idToken: DecodedToken | undefined;
-  accessToken: DecodedToken | undefined;
+  idToken: string;
+  accessToken: string;
+  /** Undefined when the app has refresh tokens switched off in author. */
+  refreshToken: string | undefined;
+  /** When the tokens last changed, if they did. */
+  refreshedAt?: number;
 }
 
 /**
@@ -90,9 +99,9 @@ export async function startLogin(
 }
 
 /** Reads a token without checking it, for display only. Undefined when it is not a JWT. */
-function decode(token: string | undefined): DecodedToken | undefined {
-  const parts = token?.split('.');
-  if (parts?.length !== 3) return undefined;
+export function decode(token: string): DecodedToken | undefined {
+  const parts = token.split('.');
+  if (parts.length !== 3) return undefined;
   try {
     const [header, claims] = parts
       .slice(0, 2)
@@ -130,9 +139,44 @@ export async function finishLogin(pending: PendingLogin, callback: URL): Promise
   // `idTokenExpected` makes sure there are claims.
   const { sub } = tokens.claims() as client.IDToken;
   return {
+    provider: pending.provider,
     name: await nameOf(pending.provider, tokens.access_token, sub),
     scope: tokens.scope ?? SCOPE, // left out when it is what was asked for
-    idToken: decode(tokens.id_token),
-    accessToken: decode(tokens.access_token),
+    idToken: tokens.id_token as string,
+    accessToken: tokens.access_token,
+    refreshToken: tokens.refresh_token,
   };
+}
+
+/** New tokens for the refresh token, which works once: never call this twice with the same one. */
+export async function refreshLogin(
+  login: LoginResult & { refreshToken: string },
+): Promise<LoginResult> {
+  const tokens = await client.refreshTokenGrant(login.provider, login.refreshToken);
+  return {
+    ...login,
+    scope: tokens.scope ?? login.scope,
+    accessToken: tokens.access_token,
+    refreshToken: tokens.refresh_token ?? login.refreshToken, // a server may let it go on
+    refreshedAt: Date.now(),
+  };
+}
+
+/** Gives the tokens back. With the refresh token, author ends every one that came from it. */
+export async function revokeLogin(login: LoginResult): Promise<void> {
+  const { provider, refreshToken, accessToken } = login;
+  await client.tokenRevocation(provider, refreshToken ?? accessToken);
+}
+
+/** Comes back from author in `state`, and tells the start page what to say. */
+export const LOGGED_OUT = 'logged-out';
+
+/** Where to send the browser to end the session that it has in author. */
+export function endSessionUrl(config: DemoConfig, { provider, idToken }: LoginResult): URL {
+  // Adds the `client_id`: once the ID token has expired, that is all that names the app.
+  return client.buildEndSessionUrl(provider, {
+    id_token_hint: idToken,
+    post_logout_redirect_uri: `${config.publicUrl}/`,
+    state: LOGGED_OUT, // nothing to protect here, unlike the `state` of a login: a word will do
+  });
 }

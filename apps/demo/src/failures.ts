@@ -8,6 +8,8 @@ export interface Failure {
   /** What author said, when it said something. */
   error?: string;
   description?: string;
+  /** Offers a new login with the credentials that the demo still has. */
+  again?: boolean;
 }
 
 export const STALE_LOGIN: Failure = {
@@ -27,14 +29,28 @@ const unreachable = (error: unknown): boolean =>
   (error instanceof TypeError && error.message === 'fetch failed') ||
   (error instanceof client.ClientError && error.code === 'OAUTH_TIMEOUT');
 
-export function failureOf(error: unknown): Failure {
+/** author does not take the refresh token any more: signed out, revoked or expired. */
+export const isSessionEnd = (error: unknown): boolean =>
+  error instanceof client.ResponseBodyError && error.error === 'invalid_grant';
+
+/** The page for whatever a request to author threw during a login or a refresh. */
+export function failureOf(error: unknown, during: 'login' | 'refresh' = 'login'): Failure {
+  if (during === 'refresh' && isSessionEnd(error)) {
+    return {
+      status: 400,
+      title: 'Your session ended in author',
+      text: 'author does not accept the refresh token any more, so the demo has dropped its tokens. You need a new login.',
+      error: 'invalid_grant',
+      again: true,
+    };
+  }
   if (
     error instanceof client.AuthorizationResponseError ||
     error instanceof client.ResponseBodyError
   ) {
     return {
       status: 400,
-      title: 'The login failed',
+      title: `The ${during} failed`,
       text: error.error === 'invalid_client' ? WRONG_CLIENT : 'author answered with an error.',
       error: error.error,
       description: error.error_description,
@@ -56,7 +72,7 @@ export function failureOf(error: unknown): Failure {
   }
   return {
     status: 502,
-    title: 'The login could not be completed',
+    title: `The ${during} could not be completed`,
     text: 'The answer from author was not what the demo expects. Check the address of the issuer, and the logs of both.',
   };
 }

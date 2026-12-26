@@ -3,58 +3,31 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Logger } from '@nestjs/common';
-import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-// The real server, with its own test harness and helpers: the demo is a client of what we ship.
-import { AppsService } from '../../server/src/apps/apps.service.js';
-import { appInput } from '../../server/test/apps.js';
-import {
-  type Account,
-  addAccount,
-  type Browser,
-  continuation,
-  login,
-  openBrowser,
-} from '../../server/test/browser.js';
+import { type Account, addAccount, type Browser, openBrowser } from '../../server/test/browser.js';
 import { holdPort, startServer, type TestServer } from '../../server/test/harness.js';
-import type { DemoConfig } from './config.js';
-import { createApp } from './create-app.js';
+import {
+  cookieOf,
+  type Demo,
+  logIn as logInAs,
+  pairOf,
+  pathOf,
+  type Registered,
+  registerDemo,
+  signInAt,
+  start,
+  startDemo,
+} from '../test/demo.js';
 import { Sessions } from './sessions.js';
-
-interface Demo {
-  url: string;
-  address: string;
-  app: NestExpressApplication;
-}
 
 let server: TestServer;
 let demo: Demo;
 let ada: Account;
 
-async function startDemo(changes: Partial<DemoConfig> = {}): Promise<Demo> {
-  const { port, release } = await holdPort();
-  const url = `http://localhost:${port}`;
-  const app = await createApp(
-    {
-      port,
-      publicUrl: url,
-      issuer: server.url,
-      // Another address than the issuer, as between containers.
-      internalIssuerUrl: server.address,
-      insecureHttp: true,
-      ...changes,
-    },
-    { logger: false },
-  );
-  await release();
-  await app.listen(port, '127.0.0.1'); // as the server's harness does, and for its reason
-  return { url, address: `http://127.0.0.1:${port}`, app };
-}
-
 beforeAll(async () => {
   server = await startServer();
-  demo = await startDemo();
+  demo = await startDemo(server);
 });
 // An account per test: author limits the sign-ins of one.
 beforeEach(async () => {
@@ -66,59 +39,14 @@ afterAll(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-interface Registered {
-  clientId: string;
-  secret: string;
-}
+const register = (type: 'web' | 'public' = 'web', at = demo): Promise<Registered> =>
+  registerDemo(server, at, { type });
 
-async function register(type: 'web' | 'public' = 'web', at = demo): Promise<Registered> {
-  const { app, secret } = await server.app.get(AppsService).create(
-    appInput({
-      type,
-      redirectUris: [`${at.url}/callback`],
-      postLogoutRedirectUris: [`${at.url}/`],
-      audience: `${at.url}/api`,
-    }),
-  );
-  return { clientId: app.clientId, secret: secret ?? '' };
-}
+const atAuthor = (author: Browser, authorizationUrl: string): Promise<string> =>
+  signInAt(author, ada, authorizationUrl);
 
-const pathOf = (url: string): string => {
-  const { pathname, search } = new URL(url, server.url);
-  return pathname + search;
-};
-
-/** `POST /login` of the demo: where it sends the browser. */
-async function start(browser: Browser, fields: Record<string, string>): Promise<string> {
-  const res = await browser.post('/login').type('form').send(fields).expect(303);
-  return res.headers.location as string;
-}
-
-/** At author, from the authorization request to the address of the demo's callback. */
-async function atAuthor(author: Browser, authorizationUrl: string): Promise<string> {
-  const authorize = await author.get(pathOf(authorizationUrl)).expect(303);
-  const loginPath = authorize.headers.location as string;
-  let res = await author.get(loginPath);
-  if (res.status === 200) {
-    const request = new URL(loginPath, server.url).searchParams.get('request') as string;
-    res = await author.get(continuation(await login(author, ada, { request })));
-  }
-  expect(res.status).toBe(303);
-  return res.headers.location as string;
-}
-
-async function logIn(browser: Browser, author: Browser, { clientId, secret }: Registered) {
-  const authorizationUrl = await start(browser, { client_id: clientId, client_secret: secret });
-  const callback = await atAuthor(author, authorizationUrl);
-  return { authorizationUrl, callback, res: await browser.get(pathOf(callback)) };
-}
-
-const cookieOf = (res: { headers: Record<string, unknown> }): string =>
-  [res.headers['set-cookie']].flat().join('\n');
-
-/** The `name=value` that a response sets, to send back by hand. */
-const pairOf = (res: { headers: Record<string, unknown> }): string =>
-  cookieOf(res).split(';')[0] as string;
+const logIn = (browser: Browser, author: Browser, app: Registered) =>
+  logInAs(browser, author, ada, app);
 
 /** The start page for exactly this `Cookie` header. */
 const homeWith = async (cookie: string, from = demo): Promise<string> =>
@@ -350,7 +278,7 @@ describe('a login', () => {
   });
 
   it('marks the cookie Secure and __Host- when the demo is on https', async () => {
-    const secure = await startDemo({ publicUrl: 'https://demo.example' });
+    const secure = await startDemo(server, { publicUrl: 'https://demo.example' });
     const mine = await sessionFor('mine', secure);
     expect(mine).toMatch(/^__Host-author-demo=[\w-]{43}$/);
     const res = await request(secure.address)
@@ -417,7 +345,7 @@ describe('a login', () => {
   });
 
   it('leaves nothing behind after a login, another one and "Start over"', async () => {
-    const own = await startDemo();
+    const own = await startDemo(server);
     const [browser, author] = [openBrowser(own), openBrowser(server)];
     const app = await register('web', own);
     const issued: string[] = [];
@@ -559,7 +487,7 @@ describe('a login that fails', () => {
   it('says that author cannot be reached', async () => {
     const closed = await holdPort();
     await closed.release(); // nothing listens there
-    const lost = await startDemo({ internalIssuerUrl: `http://127.0.0.1:${closed.port}` });
+    const lost = await startDemo(server, { internalIssuerUrl: `http://127.0.0.1:${closed.port}` });
     const warn = vi.spyOn(Logger.prototype, 'warn');
     const browser = openBrowser(lost);
     const res = await browser.post('/login').type('form').send({ client_id: 'mine' }).expect(502);
@@ -572,7 +500,10 @@ describe('a login that fails', () => {
 
   it('says so when what answers is not the issuer it expects', async () => {
     // Discovery names another issuer: openid-client refuses it.
-    const other = await startDemo({ issuer: server.address, internalIssuerUrl: server.address });
+    const other = await startDemo(server, {
+      issuer: server.address,
+      internalIssuerUrl: server.address,
+    });
     const res = await openBrowser(other).post('/login').type('form').send({ client_id: 'x' });
     expect(res.status).toBe(502);
     expect(res.text).toContain('could not be completed');

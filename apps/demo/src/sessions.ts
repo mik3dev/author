@@ -1,7 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import type { Credentials, LoginResult, PendingLogin } from './oidc.js';
 
-/** What the demo keeps about one browser: the pasted credentials, and a login or its outcome. */
+/**
+ * What the demo keeps about one browser: the pasted credentials, and a login on its way or its
+ * outcome, tokens included. The browser gets only the id. Never changed, only replaced: so whoever
+ * waited for author can tell whether the session is still the one they started from.
+ */
 export interface DemoSession {
   credentials: Credentials;
   pending?: PendingLogin;

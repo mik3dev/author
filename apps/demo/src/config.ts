@@ -9,6 +9,10 @@ export interface DemoConfig {
 /** Injection token of the demo's config. */
 export const DEMO_CONFIG = Symbol('DEMO_CONFIG');
 
+/** What a token for the demo's own API has as its audience. */
+export const apiAudience = ({ publicUrl }: Pick<DemoConfig, 'publicUrl'>): string =>
+  `${publicUrl}/api`;
+
 type Env = Readonly<Record<string, string | undefined>>;
 
 const invalid = (name: string, why: string): never => {

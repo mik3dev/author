@@ -1,9 +1,38 @@
 <h1>Hello, {{name}}</h1>
 <p>author signed you in, and the demo checked the answer.</p>
 <div class="actions">
-  <form method="post" action="/login"><button type="submit">Test login again</button></form>
+  <form method="get" action="/call-api"><button type="submit">Call API</button></form>
+  {{#if canRefresh}}
+  <form method="post" action="/refresh"><button type="submit">Refresh token</button></form>
+  {{/if}}
+  <form method="post" action="/logout"><button type="submit">Log out</button></form>
+  <form method="post" action="/login"><button class="secondary" type="submit">Test login again</button></form>
   <form method="post" action="/start-over"><button class="secondary" type="submit">Start over</button></form>
 </div>
+{{#unless canRefresh}}
+<p>author gave no refresh token, because refresh tokens are switched off for this app. When the access token expires, the user has to log in again.</p>
+{{/unless}}
+{{#if refreshedAt}}
+<p role="status">Refreshed at {{refreshedAt}} UTC: author replaced the access token and the refresh token.</p>
+{{/if}}
+{{#with answer}}
+<section class="panel" aria-labelledby="answer-title">
+  <h2 id="answer-title">Answer of GET /api/hello</h2>
+  {{#if why}}
+  <p role="alert">{{why}}</p>
+  {{/if}}
+  <dl>
+    <dt>Status</dt>
+    <dd><code>{{status}}</code></dd>
+    {{#if challenge}}
+    <dt>WWW-Authenticate</dt>
+    <dd><code>{{challenge}}</code></dd>
+    {{/if}}
+    <dt>Body</dt>
+    <dd><code>{{body}}</code></dd>
+  </dl>
+</section>
+{{/with}}
 <section class="panel" aria-labelledby="scope-title">
   <h2 id="scope-title">Granted scope</h2>
   <p><code>{{scope}}</code></p>

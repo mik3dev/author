@@ -2,7 +2,9 @@ import { join } from 'node:path';
 import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD, NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { DEMO_CONFIG, type DemoConfig } from './config.js';
+import { AuthenticationClientModule } from '@mik3dev/nestjs-auth';
+import { ApiController } from './api.controller.js';
+import { apiAudience, DEMO_CONFIG, type DemoConfig } from './config.js';
 import { ErrorPagesFilter } from './error-pages.filter.js';
 import { PagesController } from './pages.controller.js';
 import { ASSETS_PREFIX, CsrfGuard, securityHeaders } from './security.js';
@@ -18,7 +20,16 @@ class DemoModule {
   static forRoot(config: DemoConfig): DynamicModule {
     return {
       module: DemoModule,
-      controllers: [PagesController],
+      imports: [
+        // Installs the global guard: every route needs an access token unless it is `@Public()`.
+        AuthenticationClientModule.register({
+          jwksUrl: `${config.internalIssuerUrl}/.well-known/jwks.json`,
+          allowInsecureJwksUrl: config.insecureHttp,
+          issuer: config.issuer, // what tokens say, whatever the address of the keys
+          audience: apiAudience(config),
+        }),
+      ],
+      controllers: [PagesController, ApiController],
       providers: [
         { provide: DEMO_CONFIG, useValue: config },
         { provide: Sessions, useFactory: () => new Sessions() },
