@@ -46,8 +46,8 @@
   <h2 id="access-title">Access</h2>
   {{#unless app.public}}
   <form class="row" method="post" action="/console/apps/{{app.clientId}}/secret">
-    <p><strong>Client secret</strong><br><span class="hint">A new one replaces the old: the old secret stops working at once.</span></p>
-    <button class="secondary" type="submit">Regenerate secret</button>
+    <p><strong>Client secret</strong><br><span class="hint">A new one replaces the old: the old secret stops working at once. You are asked to confirm first.</span></p>
+    <button class="secondary" type="submit">Regenerate secret…</button>
   </form>
   {{/unless}}
   {{#if app.disabled}}

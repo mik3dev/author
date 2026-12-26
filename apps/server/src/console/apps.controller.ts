@@ -123,13 +123,20 @@ export class AppsController {
   async regenerate(
     @Param('id') id: string,
     @Req() req: AdminRequest,
+    @Body() body: object = {},
     @Res() res: Response,
   ): Promise<void> {
-    const secret = await this.service.regenerateSecret(id);
-    audit(req, 'app.secret', id);
     const app = await this.service.existing(id);
-    // 200 and not the 201 that Nest gives a POST: nothing was created.
-    this.detailPage(pushUrl(res.status(200), pathOf(app)), app, { title: 'New secret', secret });
+    // 200 and not the 201 that Nest gives a POST: nothing is created.
+    const stay = pushUrl(res.status(200), pathOf(app));
+    // A public app has no secret to ask about: the service refuses it.
+    if (formField(body, 'confirm') === undefined && app.type !== 'public') {
+      const page = { title: `Regenerate the secret of ${app.name}?`, app: appView(app) };
+      return render(stay, 'app-secret', page);
+    }
+    const secret = await this.service.regenerateSecret(app.clientId);
+    audit(req, 'app.secret', app.clientId);
+    this.detailPage(stay, app, { title: 'New secret', secret });
   }
 
   @Post(':id/disable')

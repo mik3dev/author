@@ -259,7 +259,7 @@ describe('changing an app', () => {
       });
     expect((await token(secretIn(text)).expect(400)).body.error).toBe('invalid_grant');
     const log = actions();
-    const res = await post(`/console/apps/${id}/secret`).expect(200);
+    const res = await post(`/console/apps/${id}/secret`, { confirm: 'yes' }).expect(200);
     expect(res.headers['hx-push-url']).toBe(`/console/apps/${id}`);
     const secret = secretIn(res.text);
     expect(secret).not.toBe(secretIn(text));
@@ -270,6 +270,27 @@ describe('changing an app', () => {
     expect(log.lines().join()).not.toContain(secret);
     expect((await token(secretIn(text)).expect(401)).body.error).toBe('invalid_client');
     expect((await token(secret).expect(400)).body.error).toBe('invalid_grant');
+  });
+
+  it('asks before it replaces a secret', async () => {
+    const { id } = await create({ ...demoForm, name: 'Kept' });
+    const before = await apps.findByClientId(id);
+    const log = actions();
+    const asked = await post(`/console/apps/${id}/secret`).expect(200);
+    expect(asked.text).toContain('Kept');
+    expect(asked.text).toContain('name="confirm"');
+    expect(asked.text).toContain(`action="/console/apps/${id}/secret"`);
+    expect(asked.text).not.toContain('id="client-secret"');
+    expect(asked.headers['hx-push-url']).toBe(`/console/apps/${id}`);
+    expect(await apps.findByClientId(id)).toEqual(before);
+    expect(log.events()).toEqual([]);
+  });
+
+  it('has no secret to ask about for a public app', async () => {
+    const { id } = await create({ ...demoForm, type: 'public' });
+    for (const form of [{}, { confirm: 'yes' }]) {
+      await post(`/console/apps/${id}/secret`, form).expect(400, /has no secret/);
+    }
   });
 
   it('sends a reload of a posted address to the app, and changes nothing', async () => {
