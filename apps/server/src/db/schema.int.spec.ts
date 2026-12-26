@@ -107,7 +107,8 @@ describe('schema', () => {
          FROM pg_class c
          JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
         WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind = 'r'
-          AND (a.attname IN ('expires_at', 'family_id', 'user_id', 'client_id', 'sid', 'subject')
+          AND (a.attname IN ('expires_at', 'family_id', 'user_id', 'client_id', 'sid', 'subject',
+                             'used_at', 'revoked_at')
                OR EXISTS (SELECT 1 FROM pg_constraint f
                            WHERE f.conrelid = c.oid AND f.contype = 'f' AND a.attnum = ANY (f.conkey)))
           AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indkey[0] = a.attnum)`,

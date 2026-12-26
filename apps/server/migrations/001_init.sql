@@ -75,7 +75,10 @@ CREATE TABLE authorization_codes (
 CREATE INDEX authorization_codes_client_idx ON authorization_codes (client_id);
 CREATE INDEX authorization_codes_user_idx ON authorization_codes (user_id);
 CREATE INDEX authorization_codes_sid_idx ON authorization_codes (sid);
-CREATE INDEX authorization_codes_expires_idx ON authorization_codes (expires_at);
+-- For pruning. Used codes stay for weeks, long expired: an index of them all would find them each time.
+CREATE INDEX authorization_codes_expires_idx ON authorization_codes (expires_at)
+  WHERE used_at IS NULL;
+CREATE INDEX authorization_codes_used_idx ON authorization_codes (used_at);
 CREATE INDEX authorization_codes_family_idx ON authorization_codes (family_id);
 
 CREATE TABLE refresh_tokens (
@@ -90,7 +93,7 @@ CREATE TABLE refresh_tokens (
   sid               uuid              -- copied from the session's claims (logout)
 );
 CREATE INDEX refresh_tokens_subject_idx ON refresh_tokens (subject);
--- revokeFamily and the tombstone cleanup below look rows up by family.
+-- Revoking and the pruning of revoked_families look rows up by family.
 CREATE INDEX refresh_tokens_family_idx ON refresh_tokens (family_id);
 CREATE INDEX refresh_tokens_expires_idx ON refresh_tokens (expires_at);
 CREATE INDEX refresh_tokens_client_idx ON refresh_tokens (client_id);
@@ -100,6 +103,7 @@ CREATE TABLE revoked_families (
   family_id  text PRIMARY KEY,
   revoked_at double precision NOT NULL
 );
+CREATE INDEX revoked_families_revoked_idx ON revoked_families (revoked_at);
 
 CREATE TABLE revoked_jtis (
   jti        text PRIMARY KEY,
@@ -107,13 +111,12 @@ CREATE TABLE revoked_jtis (
 );
 CREATE INDEX revoked_jtis_expires_idx ON revoked_jtis (expires_at);
 
--- Pruning, from the library example. With now_ms = extract(epoch from now()) * 1000:
---   DELETE FROM revoked_jtis WHERE expires_at <= now_ms;
---   -- keep consumed markers 5 min past consume so revokeSubject still finds an in-flight family:
---   DELETE FROM refresh_tokens WHERE expires_at <= now_ms AND coalesce(consumed_at, 0) + 300000 <= now_ms;
--- Caveat: do NOT delete revoked_families rows while any of their tokens may still be saved or
--- consumed; delete a tombstone only once no refresh_tokens row of that family remains and the
--- family's longest possible lifetime (sessionMaxAge / refresh TTL) has passed.
+-- src/db/prune.ts deletes old rows every hour, with two rules of the library example:
+-- * Consumed refresh_tokens stay for 5 minutes, also when they have expired, so that revokeSubject
+--   still finds an in-flight family.
+-- * Do NOT delete revoked_families rows while any of their tokens may still be saved or consumed:
+--   only once no refresh_tokens row of that family remains and the family's longest possible
+--   lifetime (sessionMaxAge / refresh TTL) has passed.
 
 CREATE TABLE signing_keys (
   kid            text PRIMARY KEY,

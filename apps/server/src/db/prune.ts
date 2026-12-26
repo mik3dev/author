@@ -1,0 +1,112 @@
+import {
+  Inject,
+  Injectable,
+  Logger,
+  type OnApplicationBootstrap,
+  type OnModuleDestroy,
+} from '@nestjs/common';
+import type { Pool } from 'pg';
+import { SERVER_CONFIG, type ServerConfig } from '../config.js';
+import { PG_POOL } from './pool.js';
+
+const EVERY_MS = 60 * 60_000;
+// A refresh stores its new token right after it used the old one. Until then the old one, expired or
+// not, is how a logout or "disable user" finds the family.
+const UNDER_WAY_MS = 5 * 60_000;
+
+const logger = new Logger('Prune');
+
+/** The rows of `table` to delete: those for which `due` holds. */
+interface Rule {
+  table: string;
+  key: string;
+  due: string;
+  values: number[];
+}
+
+/** What nobody can need any more. Of what was used or revoked, that includes noticing a replay. */
+function rules(nowMs: number, refreshMaxSec: number): Rule[] {
+  const expired = { due: 'expires_at <= $1', values: [nowMs] };
+  // No refresh family that began or was revoked before this can have a live token.
+  const longAgo = nowMs - refreshMaxSec * 1000;
+  return [
+    { table: 'authorization_requests', key: 'id', ...expired },
+    { table: 'sso_sessions', key: 'sid', ...expired },
+    { table: 'revoked_jtis', key: 'jti', ...expired },
+    {
+      table: 'authorization_codes',
+      key: 'code_hash',
+      due: '(used_at IS NULL AND expires_at <= $1) OR used_at <= $2',
+      values: [nowMs, longAgo],
+    },
+    {
+      table: 'refresh_tokens',
+      key: 'token_hash',
+      due: 'expires_at <= $1 AND (consumed_at IS NULL OR consumed_at <= $2)',
+      values: [nowMs, nowMs - UNDER_WAY_MS],
+    },
+    // After its tokens: their family goes in the same run.
+    {
+      table: 'revoked_families',
+      key: 'family_id',
+      due: `revoked_at <= $1 AND NOT EXISTS
+              (SELECT FROM refresh_tokens r WHERE r.family_id = t.family_id)`,
+      values: [longAgo],
+    },
+  ];
+}
+
+/**
+ * Never waits for a row: other transactions lock several of these at once, in an order of their own,
+ * and waiting while holding others is how a deadlock starts. What is locked goes in the next run.
+ */
+const deleteDue = ({ table, key, due }: Rule): string =>
+  `WITH due AS (SELECT ${key} FROM ${table} t WHERE ${due} FOR UPDATE SKIP LOCKED)
+   DELETE FROM ${table} t USING due WHERE t.${key} = due.${key}`;
+
+const codeOf = (error: unknown): string => {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return typeof code === 'string' ? code : 'no code';
+};
+
+/** Deletes old rows, each table on its own. Never throws: a failure is logged, for the next run. */
+export async function prune(pool: Pool, nowMs: number, refreshMaxSec: number): Promise<void> {
+  for (const rule of rules(nowMs, refreshMaxSec)) {
+    try {
+      await pool.query(deleteDue(rule), rule.values);
+    } catch (error) {
+      // The code only: the message may name the host or repeat a value.
+      logger.error(`Pruning ${rule.table} failed (${codeOf(error)})`);
+    }
+  }
+}
+
+/** Prunes at every start, because a server may never run for an hour, and then every hour. */
+@Injectable()
+export class Pruner implements OnApplicationBootstrap, OnModuleDestroy {
+  private timer: NodeJS.Timeout | undefined;
+  private running: Promise<void> | undefined;
+
+  constructor(
+    @Inject(PG_POOL) private readonly pool: Pool,
+    @Inject(SERVER_CONFIG) private readonly config: Pick<ServerConfig, 'ttl'>,
+  ) {}
+
+  /** Returns at once: the start does not wait for it. */
+  onApplicationBootstrap(): void {
+    this.run();
+    this.timer = setInterval(() => this.run(), EVERY_MS).unref();
+  }
+
+  /** Before the pool ends, which is in the last of the shutdown hooks (`DbModule`). */
+  async onModuleDestroy(): Promise<void> {
+    clearInterval(this.timer);
+    await this.running;
+  }
+
+  private run(): void {
+    this.running ??= prune(this.pool, Date.now(), this.config.ttl.refreshMaxSec).finally(() => {
+      this.running = undefined;
+    });
+  }
+}

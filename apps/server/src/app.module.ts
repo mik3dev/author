@@ -25,6 +25,7 @@ import { HomeController } from './console/home.controller.js';
 import { KeysController } from './console/keys.controller.js';
 import { UsersController } from './console/users.controller.js';
 import { DbModule, PG_POOL } from './db/pool.js';
+import { Pruner } from './db/prune.js';
 import { AuthorizeController } from './http/authorize.controller.js';
 import { CsrfGuard } from './http/csrf.guard.js';
 import { DiscoveryController } from './http/discovery.controller.js';
@@ -222,6 +223,7 @@ export class AppModule {
         CodeStore,
         AuthorizationFlow,
         TokenIssuer,
+        Pruner,
       ],
     };
   }

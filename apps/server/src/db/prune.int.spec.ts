@@ -1,0 +1,328 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Logger } from '@nestjs/common';
+import type { Pool, PoolClient } from 'pg';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from 'vitest';
+import { untilBlockedBy } from '../../test/locks.js';
+import { testConfig } from '../../test/test-config.js';
+import { usePgTestDb } from '../../test/test-db.js';
+import { createApp } from '../create-app.js';
+import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
+import { prune, Pruner } from './prune.js';
+
+const db = usePgTestDb();
+const NOW = 1_800_000_000_000;
+const MAX_SEC = 1000;
+const LONG_AGO = NOW - MAX_SEC * 1000;
+const FIVE_MINUTES = 5 * 60_000;
+const HOUR = 60 * 60_000;
+
+let pool: Pool;
+let errors: MockInstance<Logger['error']>;
+beforeAll(async () => {
+  pool = await db.freshPool();
+  await pool.query(
+    `INSERT INTO users (id, email, name, password_hash) VALUES ($1, 'a@example.test', 'A', 'h')`,
+    [USER],
+  );
+  await pool.query(`INSERT INTO apps (client_id, name, type) VALUES ('app', 'App', 'public')`);
+});
+beforeEach(async () => {
+  await pool.query(`TRUNCATE ${Object.keys(TABLES).join(', ')}`);
+  errors = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const USER = randomUUID();
+type Row = Record<string, unknown>;
+
+/** Each table with its key and the columns that a row needs, besides those that a test is about. */
+const TABLES: Record<string, { key: string; row: (key: string) => Row }> = {
+  authorization_requests: { key: 'id', row: id => ({ id, request: '{}', created_at_ms: 1 }) },
+  sso_sessions: {
+    key: 'sid',
+    row: sid => ({ sid, cookie_hash: sid, user_id: USER, auth_time_ms: 1, amr: ['pwd'] }),
+  },
+  authorization_codes: {
+    key: 'code_hash',
+    row: code_hash => ({
+      code_hash,
+      client_id: 'app',
+      redirect_uri: 'https://app.test/cb',
+      code_challenge: 'x',
+      scope: ['openid'],
+      user_id: USER,
+      sid: randomUUID(),
+      auth_time_ms: 1,
+      amr: ['pwd'],
+    }),
+  },
+  refresh_tokens: {
+    key: 'token_hash',
+    row: token_hash => ({ token_hash, family_id: randomUUID(), subject: USER }),
+  },
+  revoked_families: { key: 'family_id', row: family_id => ({ family_id }) },
+  revoked_jtis: { key: 'jti', row: jti => ({ jti }) },
+};
+
+async function add(table: string, columns: Row): Promise<string> {
+  const { key, row } = TABLES[table]!;
+  const all = { ...row(randomUUID()), ...columns };
+  const names = Object.keys(all);
+  await pool.query(
+    `INSERT INTO ${table} (${names.join(', ')}) VALUES (${names.map((_, i) => `$${i + 1}`).join(', ')})`,
+    Object.values(all),
+  );
+  return String(all[key]);
+}
+const keysOf = async (table: string): Promise<string[]> =>
+  (await pool.query(`SELECT ${TABLES[table]!.key} AS key FROM ${table}`)).rows.map(row => row.key);
+const run = (now = NOW) => prune(pool, now, MAX_SEC);
+
+/** What makes a row of each table one to delete. */
+const DUE: [string, Row][] = [
+  ['authorization_requests', { expires_at: NOW }],
+  ['sso_sessions', { expires_at: NOW }],
+  ['authorization_codes', { expires_at: NOW }],
+  ['refresh_tokens', { expires_at: NOW }],
+  ['revoked_families', { revoked_at: LONG_AGO }],
+  ['revoked_jtis', { expires_at: NOW }],
+];
+
+describe('prune', () => {
+  it.each<[string, string, Row, 'kept' | 'deleted']>([
+    ...DUE.map(([table, row]): [string, string, Row, 'deleted'] => [table, 'due', row, 'deleted']),
+    ['authorization_requests', 'live', { expires_at: NOW + 1 }, 'kept'],
+    ['sso_sessions', 'live', { expires_at: NOW + 1 }, 'kept'],
+    ['revoked_jtis', 'live', { expires_at: NOW + 1 }, 'kept'],
+    ['authorization_codes', 'live', { expires_at: NOW + 1 }, 'kept'],
+    ['authorization_codes', 'used', { expires_at: 1, used_at: LONG_AGO + 1 }, 'kept'],
+    ['authorization_codes', 'used long ago', { expires_at: 1, used_at: LONG_AGO }, 'deleted'],
+    ['refresh_tokens', 'live', { expires_at: NOW + 1 }, 'kept'],
+    ['refresh_tokens', 'used, but not expired', { expires_at: NOW + 1, consumed_at: 1 }, 'kept'],
+    [
+      'refresh_tokens',
+      'used just now',
+      { expires_at: NOW, consumed_at: NOW - FIVE_MINUTES + 1 },
+      'kept',
+    ],
+    [
+      'refresh_tokens',
+      'used 5 minutes ago',
+      { expires_at: NOW, consumed_at: NOW - FIVE_MINUTES },
+      'deleted',
+    ],
+    ['revoked_families', 'recent', { revoked_at: LONG_AGO + 1 }, 'kept'],
+  ])('%s, %s: %s', async (table, _, row, outcome) => {
+    const key = await add(table, row);
+    await run();
+    expect(await keysOf(table)).toEqual(outcome === 'kept' ? [key] : []);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('keeps a revoked family while one of its tokens is left, and then no longer', async () => {
+    const family_id = await add('revoked_families', { revoked_at: 1 });
+    await add('refresh_tokens', { family_id, expires_at: NOW + 1, consumed_at: 1 });
+    await run();
+    expect(await keysOf('revoked_families')).toEqual([family_id]);
+    await run(NOW + 1); // the token and the family in one run
+    expect(await keysOf('refresh_tokens')).toEqual([]);
+    expect(await keysOf('revoked_families')).toEqual([]);
+  });
+
+  it('leaves a refresh that is under way within reach of "revoke everything"', async () => {
+    const store = new PgRefreshTokenStore(pool);
+    const session = { subject: USER, amr: ['pwd'], authTimeSec: 1, claims: {} };
+    const token = { familyId: 'f', familyExpiresAt: NOW + HOUR, session };
+    await store.save({ ...token, tokenHash: 'old', expiresAt: NOW });
+    expect((await store.consume('old', NOW - 1)).status).toBe('ok');
+    await run();
+    await store.revokeSubject(USER);
+    await store.save({ ...token, tokenHash: 'new', expiresAt: NOW + HOUR });
+    expect(await store.consume('new', NOW)).toEqual({ status: 'invalid' });
+  });
+});
+
+describe('prune next to other transactions', () => {
+  // The weakest lock of all, and still one that a DELETE waits for.
+  it.each(DUE)('%s: neither waits for a locked row nor deletes it', async (table, row) => {
+    const [locked] = [await add(table, row), await add(table, row)];
+    const other = await pool.connect();
+    try {
+      await other.query('BEGIN');
+      await other.query(`SELECT FROM ${table} WHERE ${TABLES[table]!.key} = $1 FOR KEY SHARE`, [
+        locked,
+      ]);
+      await run();
+      expect(await keysOf(table)).toEqual([locked]);
+      await other.query('COMMIT');
+    } finally {
+      other.release(true);
+    }
+    await run();
+    expect(await keysOf(table)).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('works for two servers at once', async () => {
+    await pool.query(
+      `INSERT INTO refresh_tokens (token_hash, family_id, subject, expires_at)
+       SELECT i, i, 'x', $1 FROM generate_series(1, 3000) i`,
+      [NOW],
+    );
+    await pool.query(
+      `INSERT INTO revoked_families (family_id, revoked_at)
+       SELECT i, 1 FROM generate_series(1, 3000) i`,
+    );
+    await Promise.all([run(), run(), run()]);
+    await run();
+    expect(await keysOf('refresh_tokens')).toEqual([]);
+    expect(await keysOf('revoked_families')).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
+  });
+});
+
+describe('prune when a statement fails', () => {
+  it('logs the table and the code, and goes on with the others', async () => {
+    const other = await db.freshPool();
+    await other.query('ALTER TABLE authorization_requests RENAME TO elsewhere');
+    await other.query('INSERT INTO revoked_jtis VALUES ($1, 1)', ['a-secret-value']);
+    await prune(other, NOW, MAX_SEC);
+    expect(errors.mock.calls).toEqual([['Pruning authorization_requests failed (42P01)']]);
+    expect((await other.query('SELECT FROM revoked_jtis')).rowCount).toBe(0);
+  });
+
+  it('does not throw when there is no database, nor repeat what the error says', async () => {
+    const query = vi.fn().mockRejectedValue(new Error('host db.internal'));
+    await prune({ query } as unknown as Pool, NOW, MAX_SEC);
+    expect(query).toHaveBeenCalledTimes(DUE.length);
+    expect(errors.mock.calls.flat().sort()).toEqual(
+      Object.keys(TABLES)
+        .map(table => `Pruning ${table} failed (no code)`)
+        .sort(),
+    );
+  });
+});
+
+describe('the cost of prune', () => {
+  it('reads no whole table when there is little to delete', async () => {
+    const LIVE = `FROM generate_series(1, 20000) i`;
+    // All of them expired long ago, except the refresh tokens: that is how a year of use looks.
+    await pool.query(`INSERT INTO authorization_codes (code_hash, client_id, redirect_uri,
+        code_challenge, scope, user_id, sid, auth_time_ms, amr, expires_at, used_at)
+      SELECT i, 'app', 'x', 'x', '{openid}', '${USER}', gen_random_uuid(), 1, '{pwd}',
+        ${LONG_AGO} + i, ${LONG_AGO} + i ${LIVE}`);
+    await pool.query(`INSERT INTO refresh_tokens (token_hash, family_id, subject, expires_at,
+      consumed_at) SELECT i, i / 9, 'x', ${NOW} + i, ${NOW} - i * 1000 ${LIVE}`);
+    await pool.query(`INSERT INTO revoked_families SELECT i, ${LONG_AGO} + i ${LIVE}`);
+    await pool.query(`INSERT INTO revoked_jtis SELECT i, ${NOW} + i ${LIVE}`);
+    await pool.query(`INSERT INTO authorization_requests SELECT i, '{}', 1, ${NOW} + i ${LIVE}`);
+    await pool.query(`INSERT INTO sso_sessions (sid, cookie_hash, user_id, auth_time_ms, amr,
+      expires_at) SELECT gen_random_uuid(), i, '${USER}', 1, '{pwd}', ${NOW} + i ${LIVE}`);
+    for (const [table, row] of DUE) await add(table, row);
+    await pool.query(`ANALYZE ${Object.keys(TABLES).join(', ')}`);
+
+    const statements: [string, unknown[]][] = [];
+    const recorder = { query: async (...args: [string, unknown[]]) => statements.push(args) };
+    await prune(recorder as unknown as Pool, NOW, MAX_SEC);
+    expect(statements).toHaveLength(DUE.length);
+    for (const [sql, values] of statements) {
+      const { rows } = await pool.query(`EXPLAIN ${sql}`, values);
+      const plan = rows.map(row => row['QUERY PLAN']).join('\n');
+      expect(plan).toMatch(/Index/);
+      expect(plan).not.toMatch(/Seq Scan/);
+    }
+  });
+});
+
+describe('Pruner', () => {
+  const config = testConfig('postgres://unused');
+  /** A database that answers when the test says so. */
+  function slowPool() {
+    const waiting: (() => void)[] = [];
+    const query = vi.fn(() => new Promise<void>(resolve => waiting.push(resolve)));
+    const answer = async (times = DUE.length) => {
+      for (let i = 0; i < times; i++) {
+        while (waiting.length === 0) await sleep(1); // not vi.waitFor: it moves the fake clock
+        waiting.shift()!();
+      }
+      await sleep(0);
+    };
+    return { query, answer, pool: { query } as unknown as Pool };
+  }
+
+  it('prunes at the start and every hour, one at a time', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { query, answer, pool: slow } = slowPool();
+    const pruner = new Pruner(slow, config);
+    pruner.onApplicationBootstrap();
+    expect(query).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(2 * HOUR); // the first one is still running
+    expect(query).toHaveBeenCalledTimes(1);
+    await answer();
+    expect(query).toHaveBeenCalledTimes(DUE.length);
+    vi.advanceTimersByTime(HOUR - 1);
+    expect(query).toHaveBeenCalledTimes(DUE.length);
+    vi.advanceTimersByTime(1);
+    expect(query).toHaveBeenCalledTimes(DUE.length + 1);
+    await answer();
+    await pruner.onModuleDestroy();
+    vi.advanceTimersByTime(3 * HOUR);
+    expect(query).toHaveBeenCalledTimes(2 * DUE.length);
+  });
+
+  it('does not keep the process alive', async () => {
+    const timer = vi.spyOn(globalThis, 'setInterval');
+    const query = vi.fn().mockResolvedValue(undefined);
+    const pruner = new Pruner({ query } as unknown as Pool, config);
+    pruner.onApplicationBootstrap();
+    expect((timer.mock.results[0]!.value as NodeJS.Timeout).hasRef()).toBe(false);
+    await pruner.onModuleDestroy();
+  });
+});
+
+describe('a server', () => {
+  /** On a migrated database, with something that holds up its first prune. */
+  async function heldUp(during: (holder: PoolClient, url: string) => Promise<void>) {
+    const url = await db.freshUrl();
+    const other = await db.freshPool(url);
+    await other.query('INSERT INTO revoked_jtis VALUES ($1, 1)', ['old']);
+    const holder = await other.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('LOCK TABLE revoked_jtis');
+      await during(holder, url);
+    } finally {
+      holder.release(true);
+    }
+    return other;
+  }
+
+  it('starts without waiting for its first prune, and stops only after it', async () => {
+    const order: string[] = [];
+    const other = await heldUp(async (holder, url) => {
+      const app = await createApp(testConfig(url), { logger: false });
+      const closed = app.close().then(() => order.push('closed'));
+      await untilBlockedBy(pool, holder);
+      await sleep(50);
+      order.push('released');
+      await holder.query('COMMIT');
+      await closed;
+    });
+    expect(order).toEqual(['released', 'closed']);
+    expect(errors).not.toHaveBeenCalled(); // the pool was still open
+    expect((await other.query('SELECT FROM revoked_jtis')).rowCount).toBe(0);
+  });
+});
