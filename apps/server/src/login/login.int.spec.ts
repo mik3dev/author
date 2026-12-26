@@ -383,6 +383,11 @@ describe('/login/password', () => {
       .get(`/login/password?request=${request}`)
       .expect(303)
       .expect('location', `/login?request=${request}`);
+    // A form for an app never redirects to where that may go on to the app.
+    const refused = await changePassword(browser, NEW_PASSWORD, { request }).expect(200);
+    expect(continuation(refused)).toBe(`/login?request=${request}`);
+    expect(refused.text).not.toContain('You are signed in');
+    await browser.get(continuation(refused)).expect(200, /<form/);
     const account = await addAccount(server);
     await login(browser, account).expect(303); // a full session is not enough either
     await changePassword(browser, NEW_PASSWORD).expect(303).expect('location', '/login');

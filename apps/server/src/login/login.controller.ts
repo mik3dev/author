@@ -90,7 +90,7 @@ export class LoginController {
     if (user.mustChangePassword) {
       return res.redirect(303, withRequest('/login/password', pending?.id));
     }
-    this.finish(res, user, pending);
+    this.finish(res, pending, user);
   }
 
   @Get('password')
@@ -114,7 +114,7 @@ export class LoginController {
   ): Promise<void> {
     const pending = await this.pendingOf(body);
     const found = await this.restricted(req);
-    if (found === undefined) return res.redirect(303, withRequest('/login', pending?.id));
+    if (found === undefined) return this.finish(res, pending);
     const { user, session } = found;
     const password = formField(body, 'password') ?? '';
     const error = await this.newPasswordProblem(user, password);
@@ -122,10 +122,8 @@ export class LoginController {
       const { email } = user;
       return this.formPage(res.status(400), 'change-password', pending, { email, error });
     }
-    if (!(await this.replacePassword(req, res, session, password))) {
-      return res.redirect(303, withRequest('/login', pending?.id));
-    }
-    this.finish(res, user, pending);
+    const replaced = await this.replacePassword(req, res, session, password);
+    this.finish(res, pending, replaced ? user : undefined);
   }
 
   /** The request that the page or form names. Throws the "Start again" page when it is not valid. */
@@ -258,18 +256,18 @@ export class LoginController {
   }
 
   /**
-   * Where a user who just signed in goes. For an app, first to a page of ours that goes on to it:
-   * browsers hold every redirect after a form to `form-action`, and the app may have its own. The
-   * request stays until then, so a form sent twice gets there too.
+   * Where a form leads: `user` just signed in, or without one the form was no use any more. With a
+   * request, never a redirect to /login: that may go on to the app, and browsers hold every redirect
+   * after a form to `form-action`. A page of ours goes there instead. The request stays until then,
+   * so a form sent twice gets there too.
    */
-  private finish(res: Response, user: User, pending: Pending | undefined): void {
-    if (pending === undefined) return res.redirect(303, user.isAdmin ? '/console' : '/login');
+  private finish(res: Response, pending: Pending | undefined, user?: User): void {
+    if (pending === undefined) return res.redirect(303, user?.isAdmin ? '/console' : '/login');
     const next = withRequest('/login', pending.id); // an id that `REQUEST_ID` accepted
-    res.status(200).render('message', {
-      title: 'You are signed in',
-      text: 'Taking you back to your app.',
-      link: { href: next, label: 'Continue' },
-      refresh: next,
-    });
+    const words = user
+      ? { title: 'You are signed in', text: 'Taking you back to your app.' }
+      : { title: 'Continue', text: 'Continue to sign in.' }; // the browser may have a session or not
+    const link = { href: next, label: 'Continue' };
+    res.status(200).render('message', { ...words, link, refresh: next });
   }
 }

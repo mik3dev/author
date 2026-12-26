@@ -1,3 +1,4 @@
+import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { Logger } from '@nestjs/common';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addApp, appInput, authorizeParams, authorizeUrl, CALLBACK } from '../../test/apps.js';
@@ -363,6 +364,52 @@ describe('a login for an app', () => {
       code,
       state: 'xyz',
       iss: server.url,
+    });
+  });
+
+  describe('with two tabs on "Choose a new password", each for an app', () => {
+    /** Both tabs are there, and the account that must choose. */
+    async function twoTabs() {
+      const eve = await addAccount(server, { mustChangePassword: true });
+      const browser = open();
+      const second = await addApp(server);
+      const [one, two] = [await begin(browser), await begin(browser, second)];
+      for (const tab of [one, two]) await login(browser, eve, tab).expect(303);
+      const submit = (tab: string) =>
+        changePassword(browser, NEW_PASSWORD, { request: requestOf(tab) }).expect(200);
+      return { browser, second, one, two, submit };
+    }
+
+    // A redirect would be followed inside the form's chain, where form-action stops the app's URL.
+    async function expectSecondTabAtItsApp(
+      { browser, second, two }: Awaited<ReturnType<typeof twoTabs>>,
+      page: Page,
+    ) {
+      expect(page.headers).not.toHaveProperty('location');
+      expect(continuation(page)).toBe(two);
+      expect(page.text).toContain('Continue to sign in.');
+      expect(await codesOf(second)).toEqual([]);
+      expect(received(await follow(browser, page))).toMatchObject({ code });
+      await browser.get(two).expect(400, START_AGAIN);
+      expect(await codesOf(second)).toHaveLength(1);
+    }
+
+    it('takes the second to its app when the first has finished', async () => {
+      const tabs = await twoTabs();
+      const { browser, one, two, submit } = tabs;
+      expect(received(await follow(browser, await submit(one)))).toMatchObject({ code });
+      await expectSecondTabAtItsApp(tabs, await submit(two));
+    });
+
+    it('takes the second to its app when the first finishes while it is being answered', async () => {
+      const tabs = await twoTabs();
+      const passwords = server.app.get(PasswordService);
+      const hash = passwords.hash.bind(passwords);
+      vi.spyOn(passwords, 'hash').mockImplementationOnce(async password => {
+        await tabs.submit(tabs.one);
+        return hash(password);
+      });
+      await expectSecondTabAtItsApp(tabs, await tabs.submit(tabs.two));
     });
   });
 
