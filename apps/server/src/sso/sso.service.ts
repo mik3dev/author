@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { inTransaction, PG_POOL } from '../db/pool.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
+import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 
 export interface SsoSession {
   sid: string;
@@ -36,34 +37,22 @@ const AMR = ['pwd'];
 const COLUMNS = `s.sid, s.user_id AS "userId", s.auth_time_ms AS "authTimeMs", s.amr, s.restricted`;
 
 /**
- * Used codes stay: they are how a replay is detected. Always sessions first, then codes, so that
- * two requests ending the same session cannot deadlock.
+ * Ends sessions with what was issued under them, all or nothing. Used codes stay: they are how a
+ * replay is detected. Always sessions first, then refresh tokens, then codes, so that two requests
+ * ending the same session cannot deadlock. An exchange that is storing its refresh token meanwhile
+ * looks for the session afterwards (`AuthorizationFlow.stillHolds`).
  */
-async function endWhere(client: PoolClient, column: 'sid' | 'user_id', id: string): Promise<void> {
+async function endWhere(
+  client: PoolClient,
+  column: 'sid' | 'user_id',
+  id: string,
+  revokeRefreshTokens: () => Promise<void>,
+): Promise<void> {
   await client.query(`DELETE FROM sso_sessions WHERE ${column} = $1`, [id]);
+  await revokeRefreshTokens();
   await client.query(`DELETE FROM authorization_codes WHERE ${column} = $1 AND used_at IS NULL`, [
     id,
   ]);
-}
-
-/**
- * Ends the session of the browser's previous cookie. Returns its sid when it was the same user's,
- * so that a later logout still reaches what was issued under it. An expired session counts too.
- */
-async function endPrevious(
-  client: PoolClient,
-  userId: string,
-  cookieValue: string,
-): Promise<string | undefined> {
-  const { rows } = await client.query<{ sid: string; userId: string }>(
-    'DELETE FROM sso_sessions WHERE cookie_hash = $1 RETURNING sid, user_id AS "userId"',
-    [sha256Hex(cookieValue)],
-  );
-  const [previous] = rows;
-  if (previous === undefined) return undefined;
-  if (previous.userId === userId) return previous.sid;
-  await endWhere(client, 'sid', previous.sid);
-  return undefined;
 }
 
 /** The browser sessions of this server: an opaque cookie, stored as its hash. */
@@ -72,6 +61,7 @@ export class SsoService {
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
     @Inject(SERVER_CONFIG) private readonly config: Pick<ServerConfig, 'ttl'>,
+    private readonly refreshTokens: PgRefreshTokenStore,
   ) {}
 
   /** The live session of an enabled user. Never a restricted one. */
@@ -106,7 +96,8 @@ export class SsoService {
         [userId, restricted, passwordHash],
       );
       if (rowCount === 0) return undefined;
-      const kept = previous === undefined ? undefined : await endPrevious(client, userId, previous);
+      const kept =
+        previous === undefined ? undefined : await this.endPrevious(client, userId, previous);
       const started: SsoSession = {
         sid: kept ?? randomUUID(),
         userId,
@@ -128,7 +119,10 @@ export class SsoService {
    * Whether the session is still good. Then neither it nor its user can change until the transaction
    * of `client` ends: who ends or disables them waits. The user first, like `start`.
    */
-  async hold(client: PoolClient, { sid, userId }: SsoSession): Promise<boolean> {
+  async hold(
+    client: PoolClient,
+    { sid, userId }: Pick<SsoSession, 'sid' | 'userId'>,
+  ): Promise<boolean> {
     const user = await client.query('SELECT FROM users WHERE id = $1 AND NOT disabled FOR SHARE', [
       userId,
     ]);
@@ -142,12 +136,40 @@ export class SsoService {
     return session.rowCount === 1;
   }
 
+  /** With every refresh token issued under it, in all apps. */
   end(sid: string): Promise<void> {
-    return inTransaction(this.pool, client => endWhere(client, 'sid', sid));
+    return inTransaction(this.pool, client => this.endOne(client, sid));
   }
 
+  /** With every refresh token of the user, also those that outlived their session. */
   endAllForUser(userId: string): Promise<void> {
-    return inTransaction(this.pool, client => endWhere(client, 'user_id', userId));
+    return inTransaction(this.pool, client =>
+      endWhere(client, 'user_id', userId, () => this.refreshTokens.revokeSubject(userId, client)),
+    );
+  }
+
+  private endOne(client: PoolClient, sid: string): Promise<void> {
+    return endWhere(client, 'sid', sid, () => this.refreshTokens.revokeBySid(sid, client));
+  }
+
+  /**
+   * Ends the session of the browser's previous cookie. Returns its sid when it was the same user's,
+   * so that a later logout still reaches what was issued under it. An expired session counts too.
+   */
+  private async endPrevious(
+    client: PoolClient,
+    userId: string,
+    cookieValue: string,
+  ): Promise<string | undefined> {
+    const { rows } = await client.query<{ sid: string; userId: string }>(
+      'DELETE FROM sso_sessions WHERE cookie_hash = $1 RETURNING sid, user_id AS "userId"',
+      [sha256Hex(cookieValue)],
+    );
+    const [previous] = rows;
+    if (previous === undefined) return undefined;
+    if (previous.userId === userId) return previous.sid;
+    await this.endOne(client, previous.sid);
+    return undefined;
   }
 
   private async insert(

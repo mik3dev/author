@@ -13,6 +13,7 @@ import type { AuthorizationRequest } from '../oauth/authorize-request.js';
 import { newOpaque } from '../opaque.js';
 import { type SsoSession, SsoService } from '../sso/sso.service.js';
 import { CodeStore } from '../tokens/code-store.js';
+import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { AuthorizationFlow } from './authorization-flow.js';
 
@@ -29,7 +30,7 @@ let flow: AuthorizationFlow;
 beforeAll(async () => {
   pool = await db.freshPool();
   users = new UsersRepository(pool);
-  sso = new SsoService(pool, config);
+  sso = new SsoService(pool, config, new PgRefreshTokenStore(pool));
   codes = new CodeStore(pool, config);
   const repository = new AppsRepository(pool);
   apps = new AppsService(pool, repository);

@@ -1,0 +1,154 @@
+import { Controller, HttpCode, Post, Req, UseFilters, UseGuards } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { Public } from '@mik3dev/nestjs-auth';
+import type { Request } from 'express';
+import type { AppRecord } from '../apps/apps.repository.js';
+import { AppsService } from '../apps/apps.service.js';
+import { logEvent } from '../events.js';
+import { AuthorizationFlow } from '../login/authorization-flow.js';
+import { parseClientAuth } from '../oauth/client-auth.js';
+import { OAuthError } from '../oauth/errors.js';
+import { verifyPkce } from '../oauth/pkce.js';
+import { type CodeGrant, CodeStore, type LinkedTokens } from '../tokens/code-store.js';
+import { type IssuedTokens, TokenIssuer, type UserGrant } from '../tokens/token-issuer.js';
+import { CrossSite } from './csrf.guard.js';
+import { OAuthErrorFilter } from './oauth-error.filter.js';
+import { paramsOf } from './params.js';
+
+/** The body of RFC 6749 5.1. */
+interface TokenResponse {
+  access_token: string;
+  token_type: 'Bearer';
+  expires_in: number;
+  scope: string;
+  refresh_token?: string;
+  id_token?: string;
+}
+
+// Per address.
+const TOKEN_LIMIT = { default: { limit: 120, ttl: 60_000 } };
+
+/** One answer for every code that is no good, so that it tells nothing about the code. */
+const invalidGrant = (): OAuthError =>
+  new OAuthError('invalid_grant', 'The code is not valid for this request.');
+
+/** The parameters of the form. An empty one counts as omitted (RFC 6749 3.2). */
+function formParams(req: Request): URLSearchParams {
+  if (!req.is('application/x-www-form-urlencoded')) {
+    throw new OAuthError('invalid_request', 'The body must be form-encoded.');
+  }
+  const sent = [...paramsOf(req)].filter(([, value]) => value !== '');
+  if (new Set(sent.map(([name]) => name)).size < sent.length) {
+    throw new OAuthError('invalid_request', 'A parameter is repeated.');
+  }
+  return new URLSearchParams(sent);
+}
+
+const userGrantOf = ({ userId, ...grant }: CodeGrant): UserGrant => ({ ...grant, subject: userId });
+
+const responseOf = (issued: IssuedTokens, idToken: string | undefined): TokenResponse => ({
+  access_token: issued.accessToken,
+  token_type: 'Bearer',
+  expires_in: issued.expiresIn,
+  scope: issued.scope.join(' '),
+  ...(issued.refreshToken !== undefined && { refresh_token: issued.refreshToken }),
+  ...(idToken !== undefined && { id_token: idToken }),
+});
+
+/** Where apps exchange what they hold for tokens. */
+@Public()
+@Controller('token')
+@UseFilters(OAuthErrorFilter)
+export class TokenController {
+  constructor(
+    private readonly apps: AppsService,
+    private readonly codes: CodeStore,
+    private readonly flow: AuthorizationFlow,
+    private readonly issuer: TokenIssuer,
+  ) {}
+
+  @Post()
+  @HttpCode(200)
+  @CrossSite()
+  @Throttle(TOKEN_LIMIT)
+  @UseGuards(ThrottlerGuard)
+  async token(@Req() req: Request): Promise<TokenResponse> {
+    const params = formParams(req);
+    const app = await this.apps.authenticate(parseClientAuth(req.headers.authorization, params));
+    switch (params.get('grant_type')) {
+      case 'authorization_code':
+        return this.exchangeCode(app, params);
+      case null:
+        throw new OAuthError('invalid_request', 'The grant_type is missing.');
+      default:
+        throw new OAuthError('unsupported_grant_type', 'This grant_type is not supported.');
+    }
+  }
+
+  private async exchangeCode(app: AppRecord, params: URLSearchParams): Promise<TokenResponse> {
+    if (app.type === 'service') {
+      throw new OAuthError('unauthorized_client', 'This application cannot sign users in.');
+    }
+    const code = params.get('code');
+    const verifier = params.get('code_verifier');
+    if (code === null || verifier === null) {
+      throw new OAuthError('invalid_request', 'The code or the code_verifier is missing.');
+    }
+    if ((params.get('resource') ?? app.audience) !== app.audience) {
+      throw new OAuthError(
+        'invalid_target',
+        'The resource is not the audience of this application.',
+      );
+    }
+    const grant = await this.codes.find(code);
+    const redirectUri = params.get('redirect_uri');
+    // Before the code is used, and before a replay revokes anything: whoever saw a code, but cannot
+    // redeem it, must not be able to use it up or to end a session with it.
+    if (
+      grant === undefined ||
+      grant.clientId !== app.clientId ||
+      (redirectUri !== null && redirectUri !== grant.redirectUri) ||
+      !verifyPkce(verifier, grant.codeChallenge)
+    ) {
+      throw invalidGrant();
+    }
+    const issued = await this.redeem(code, grant, app.refreshEnabled);
+    const idToken = grant.scope.includes('openid')
+      ? await this.issuer.idToken(userGrantOf(grant), grant.nonce)
+      : undefined;
+    return responseOf(issued, idToken);
+  }
+
+  /** Uses the code, which is good for this request, and issues what it stands for. */
+  private async redeem(
+    code: string,
+    grant: CodeGrant,
+    withRefresh: boolean,
+  ): Promise<IssuedTokens> {
+    const outcome = await this.codes.consume(code);
+    if (outcome === 'expired') throw invalidGrant();
+    if (outcome !== 'ok') throw await this.replayed(grant, outcome.replayed);
+    // Not one transaction with the code: the library's stores take connections of their own, and a
+    // burst of requests that hold one while they wait for another would lock the pool up. So what
+    // changed in the meantime is looked for at the end. If this fails halfway, the code stays used.
+    const issued = await this.issuer.issueForUser(userGrantOf(grant), withRefresh);
+    if ((await this.codes.linkTokens(code, issued)).replayed) {
+      throw await this.replayed(grant, issued);
+    }
+    if (!(await this.flow.stillHolds(grant, issued.refreshToken !== undefined))) {
+      await this.issuer.revoke(issued);
+      throw invalidGrant();
+    }
+    return issued;
+  }
+
+  /** Somebody else has the code too, so nobody keeps its tokens (RFC 6749 4.1.2). */
+  private async replayed(
+    { userId, clientId }: CodeGrant,
+    tokens: Partial<LinkedTokens>,
+  ): Promise<OAuthError> {
+    logEvent('code.replayed', { userId, clientId });
+    await this.issuer.revoke(tokens);
+    return invalidGrant();
+  }
+}

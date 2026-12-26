@@ -106,6 +106,21 @@ describe('createApp and the library modules', () => {
     expect(expiresIn).toBe(config.ttl.accessSec);
   });
 
+  it('stores the refresh tokens of the library, with the configured lifetimes', async () => {
+    const base = testConfig(await db.freshUrl());
+    const app = await boot({
+      ...base,
+      ttl: { ...base.ttl, refreshSec: 3333, refreshMaxSec: 44444 },
+    });
+    const before = Date.now();
+    await app.get(AuthenticationService).issueSession('user-1', { amr: ['pwd'] });
+    const { rows } = await app.get<Pool>(PG_POOL).query('SELECT * FROM refresh_tokens');
+    await app.close();
+    expect(rows).toHaveLength(1);
+    expect(Math.floor((rows[0].expires_at - before) / 60_000)).toBe(55); // 3333 s
+    expect(Math.floor((rows[0].family_expires_at - before) / 60_000)).toBe(740); // 44444 s
+  });
+
   it('keeps retired keys for the token lifetime of their line plus 5 minutes', async () => {
     const config = testConfig(await db.freshUrl());
     const open = vi.spyOn(DbKeyStore, 'open');

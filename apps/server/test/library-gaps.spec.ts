@@ -1,23 +1,118 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { StaticKeyStore } from '@mik3dev/auth-crypto';
-import { describe, expect, it } from 'vitest';
+import {
+  AuthenticationModule,
+  AuthenticationService,
+  type AuthModuleOptions,
+  MemoryRefreshTokenStore,
+} from '@mik3dev/nestjs-auth';
+import type { INestApplicationContext } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // Each test pins what the library does today. One that turns red after an upgrade means the
 // workaround marked GAP(Gn) can go (docs/library-gaps.md).
 
 const pem = (key: ReturnType<typeof generateKeyPairSync>['privateKey']): string =>
   key.export({ type: 'pkcs8', format: 'pem' }).toString();
+const ed25519Pem = (): string => pem(generateKeyPairSync('ed25519').privateKey);
+
+const claimsOf = (token: string): Record<string, unknown> =>
+  JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8'));
+
+const AUDIENCE = 'https://api.example';
 
 describe('library gaps', () => {
   it('G5: a key store refuses an Ed25519 and an RS256 active key together', async () => {
-    const ed25519Pem = pem(generateKeyPairSync('ed25519').privateKey);
     const rsaPem = pem(generateKeyPairSync('rsa', { modulusLength: 3072 }).privateKey);
     await expect(
-      StaticKeyStore.create([{ privateKey: ed25519Pem }, { privateKey: rsaPem }]),
+      StaticKeyStore.create([{ privateKey: ed25519Pem() }, { privateKey: rsaPem }]),
     ).rejects.toThrow('exactly one active key is required, found 2');
   });
 
   it('G9: the library exports no CSRF check for forms', async () => {
     expect(Object.keys(await import('@mik3dev/nestjs-auth'))).not.toContain('passesCsrf');
+  });
+});
+
+describe('library gaps in sessions', () => {
+  const store = new MemoryRefreshTokenStore();
+  const onAuthEvent = vi.fn();
+  let context: INestApplicationContext;
+  let auth: AuthenticationService;
+  beforeAll(async () => {
+    const options: AuthModuleOptions = {
+      keys: [{ privateKey: ed25519Pem() }],
+      issuer: 'https://issuer.example',
+      audience: AUDIENCE,
+      accessTokenExpiresIn: 300,
+      refreshTokenExpiresIn: 3600,
+      refreshTokenStore: store,
+      globalGuard: false,
+    };
+    // `onAuthEvent` is designed but not published: today it is ignored (G12).
+    const module = AuthenticationModule.register({ ...options, ...{ onAuthEvent } });
+    context = await NestFactory.createApplicationContext(module, { logger: false });
+    auth = context.get(AuthenticationService);
+  });
+  afterAll(() => context.close());
+
+  it('G2: issueSession cannot choose the audience', async () => {
+    const wanted = 'https://other.example';
+    const options = { amr: ['pwd'], audience: wanted, claims: { aud: wanted } };
+    const { accessToken } = await auth.issueSession('u', options);
+    expect(claimsOf(accessToken).aud).toBe(AUDIENCE);
+  });
+
+  it('G4: an at+jwt has no client_id unless it is passed as a claim', async () => {
+    const without = await auth.issueSession('u', { amr: ['pwd'] });
+    expect(claimsOf(without.accessToken)).not.toHaveProperty('client_id');
+    const passed = await auth.issueSession('u', { amr: ['pwd'], claims: { client_id: 'app' } });
+    expect(claimsOf(passed.accessToken).client_id).toBe('app');
+  });
+
+  it('G6: issueSession returns neither family id nor jti', async () => {
+    expect(Object.keys(await auth.issueSession('u', { amr: ['pwd'] })).sort()).toEqual([
+      'accessToken',
+      'expiresIn',
+      'refreshExpiresIn',
+      'refreshToken',
+      'tokenType',
+    ]);
+  });
+
+  it('G7: issueSession always stores a refresh token and refuses an empty amr', async () => {
+    const save = vi.spyOn(store, 'save');
+    const options = { amr: ['pwd'], refreshToken: false };
+    expect(await auth.issueSession('u', options)).toHaveProperty('refreshToken');
+    expect(save).toHaveBeenCalledOnce();
+    save.mockRestore();
+    await expect(auth.issueSession('u', { amr: [] })).rejects.toThrow('invalid amr');
+  });
+
+  it('G12: reuse gives the app the same 401 as an unknown token, with no other signal', async () => {
+    const failure = async (token: string) => {
+      const error: unknown = await auth.refreshSession(token).catch((reason: unknown) => reason);
+      const { name, message, cause } = error as Error;
+      return { name, message, cause, fields: { ...(error as object) } };
+    };
+    const { refreshToken } = await auth.issueSession('u', { amr: ['pwd'] });
+    await auth.refreshSession(refreshToken);
+    const reused = await failure(refreshToken);
+    expect(reused).toMatchObject({ name: 'UnauthorizedException', message: 'Unauthorized' });
+    expect(reused).toEqual(await failure('A'.repeat(43)));
+    expect(onAuthEvent).not.toHaveBeenCalled();
+  });
+
+  it('G16: revokeAllSessions takes no session or client to choose by, and no transaction', async () => {
+    const revokeSubject = vi.spyOn(store, 'revokeSubject');
+    const open = (sid: string) => auth.issueSession('u16', { amr: ['pwd'], claims: { sid } });
+    const [one, two] = [await open('one'), await open('two')];
+    const args = ['u16', { claims: { sid: 'one' }, transaction: {} }] as unknown as [string];
+    await auth.revokeAllSessions(...args);
+    expect(revokeSubject.mock.calls).toEqual([['u16']]);
+    for (const { refreshToken } of [one, two]) {
+      await expect(auth.refreshSession(refreshToken)).rejects.toThrow('Unauthorized');
+    }
   });
 });

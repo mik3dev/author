@@ -54,8 +54,11 @@ export function validateAuthorizeRequest(
   }
 }
 
-/** Whether a stored request would still be accepted, with the app as it is now. */
-export function isStillValid(request: AuthorizationRequest, client: OAuthClient): boolean {
+/** Whether a stored request, or its code, would still be accepted, with the app as it is now. */
+export function isStillValid(
+  request: Pick<AuthorizationRequest, 'redirectUri' | 'audience' | 'scope'>,
+  client: OAuthClient,
+): boolean {
   const allowed = allowedScopes(client);
   return (
     matchesRedirectUri(request.redirectUri, client) &&

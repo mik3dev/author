@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import { APP_GUARD, Reflector } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
-import { AuthenticationModule, MemoryTokenRevocationStore, Public } from '@mik3dev/nestjs-auth';
+import { AuthenticationModule, Public } from '@mik3dev/nestjs-auth';
 import { ENVELOPE, type Envelope, EnvelopeModule } from '@mik3dev/nestjs-auth/envelope';
 import { PasswordModule } from '@mik3dev/nestjs-auth/password';
 import type { Response } from 'express';
@@ -23,6 +23,8 @@ import { HomeController } from './console/home.controller.js';
 import { DbModule, PG_POOL } from './db/pool.js';
 import { AuthorizeController } from './http/authorize.controller.js';
 import { CsrfGuard } from './http/csrf.guard.js';
+import { DiscoveryController } from './http/discovery.controller.js';
+import { TokenController } from './http/token.controller.js';
 import { DbKeyStore } from './keys/db-key-store.js';
 import { openOrCreateSecret } from './keys/sealed-secrets.js';
 import { AuthorizationFlow } from './login/authorization-flow.js';
@@ -32,6 +34,14 @@ import { SetupService } from './setup/setup.service.js';
 import { AdminGuard } from './sso/admin.guard.js';
 import { SsoService } from './sso/sso.service.js';
 import { CodeStore } from './tokens/code-store.js';
+import { PgRefreshTokenStore } from './tokens/pg-refresh-token.store.js';
+import { PgTokenRevocationStore } from './tokens/pg-token-revocation.store.js';
+import {
+  ISSUER_OPTIONS,
+  type IssuerOptions,
+  issuerOptions,
+  TokenIssuer,
+} from './tokens/token-issuer.js';
 import { UsersRepository } from './users/users.repository.js';
 
 // `query_timeout` is read per query by pg, but @types/pg only declares it on the client.
@@ -130,21 +140,35 @@ const passwordModule = (config: ServerConfig): DynamicModule =>
     }),
   });
 
-const authenticationModule = ({ issuer, ttl }: ServerConfig): DynamicModule =>
+/** The token stores and the library's options, once for its module and for `TokenIssuer`. */
+@Global()
+@Module({})
+class TokensModule {
+  static forRoot(config: ServerConfig): DynamicModule {
+    return {
+      module: TokensModule,
+      providers: [
+        PgRefreshTokenStore,
+        PgTokenRevocationStore,
+        {
+          provide: ISSUER_OPTIONS,
+          inject: [DbKeyStore, PgRefreshTokenStore, PgTokenRevocationStore],
+          useFactory: (
+            keys: DbKeyStore,
+            refreshTokens: PgRefreshTokenStore,
+            revocations: PgTokenRevocationStore,
+          ) => issuerOptions(config, keys, refreshTokens, revocations),
+        },
+      ],
+      exports: [PgRefreshTokenStore, PgTokenRevocationStore, ISSUER_OPTIONS],
+    };
+  }
+}
+
+const authenticationModule = (): DynamicModule =>
   AuthenticationModule.registerAsync({
-    inject: [DbKeyStore],
-    useFactory: (store: DbKeyStore) => ({
-      keyStore: store.access,
-      issuer,
-      audience: issuer,
-      accessTokenExpiresIn: ttl.accessSec,
-      refreshTokenExpiresIn: ttl.refreshSec,
-      sessionMaxAge: ttl.refreshMaxSec,
-      globalGuard: false,
-      // ponytail: revoked tokens and refresh tokens (the library's default store) are lost on
-      // restart, until the Postgres stores replace them.
-      revocationStore: new MemoryTokenRevocationStore(),
-    }),
+    inject: [ISSUER_OPTIONS],
+    useFactory: (options: IssuerOptions) => options,
   });
 
 @Module({})
@@ -157,7 +181,8 @@ export class AppModule {
         envelopeModule(config),
         KeysModule.forRoot(config.ttl),
         passwordModule(config),
-        authenticationModule(config),
+        TokensModule.forRoot(config),
+        authenticationModule(),
         throttlerModule(),
       ],
       controllers: [
@@ -165,6 +190,8 @@ export class AppModule {
         SetupController,
         AuthorizeController,
         LoginController,
+        TokenController,
+        DiscoveryController,
         HomeController,
       ],
       providers: [
@@ -177,6 +204,7 @@ export class AppModule {
         AppsService,
         CodeStore,
         AuthorizationFlow,
+        TokenIssuer,
       ],
     };
   }

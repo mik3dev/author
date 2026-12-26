@@ -9,6 +9,8 @@ import { UsersRepository } from '../users/users.repository.js';
 // Written by hand on purpose. A new public route needs a line here, and a reason.
 const PUBLIC = [
   'GET /.well-known/jwks.json', // the keys are public
+  'GET /.well-known/oauth-authorization-server', // what apps configure themselves with
+  'GET /.well-known/openid-configuration', // the same document
   'GET /authorize', // apps send browsers here; the login comes after
   'GET /healthz',
   'GET /login',
@@ -18,6 +20,7 @@ const PUBLIC = [
   'POST /login',
   'POST /login/password',
   'POST /setup',
+  'POST /token', // authenticates the app itself
 ];
 
 // What else Express runs, in order. A mounted router or app would be one more, and its routes are

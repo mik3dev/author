@@ -33,10 +33,12 @@ export const startAgain = (): PageException =>
 export const withRequest = (path: string, id: string | undefined): string =>
   id === undefined ? path : `${path}?request=${id}`;
 
-const isValidFor = (request: AuthorizationRequest, app: AppRecord | undefined): app is AppRecord =>
-  app !== undefined && !app.disabled && isStillValid(request, app);
+const isValidFor = (
+  request: Parameters<typeof isStillValid>[0],
+  app: AppRecord | undefined,
+): app is AppRecord => app !== undefined && !app.disabled && isStillValid(request, app);
 
-/** Authorization requests, from `/authorize` until the browser goes back to the app. */
+/** Authorization requests, from `/authorize` until the app has exchanged their code. */
 @Injectable()
 export class AuthorizationFlow {
   constructor(
@@ -103,6 +105,20 @@ export class AuthorizationFlow {
       const request = await this.take(client, id);
       await this.holdApp(client, request);
       return this.answer(request, { error: code, error_description: 'The user must sign in.' });
+    });
+  }
+
+  /**
+   * Whether what a code stands for is still true: the user, their session, and an app that may have
+   * all of it. For after the tokens were stored. A logout, "disable user" or app edit that came
+   * before then found nothing to revoke, and shows here; one that comes later finds the tokens.
+   * Locked in the order of `complete`.
+   */
+  stillHolds(grant: CodeGrant, hasRefreshToken: boolean): Promise<boolean> {
+    return inTransaction(this.pool, async client => {
+      if (!(await this.sso.hold(client, grant))) return false;
+      const app = await this.apps.hold(client, grant.clientId);
+      return isValidFor(grant, app) && (app.refreshEnabled || !hasRefreshToken);
     });
   }
 
