@@ -3,11 +3,15 @@ import { type KeyStore, signJwt } from '@mik3dev/auth-crypto';
 import {
   AuthenticationService,
   type AuthModuleOptions,
+  type Session,
   type TokenRevocationStore,
 } from '@mik3dev/nestjs-auth';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import type { AppRecord } from '../apps/apps.repository.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { DbKeyStore } from '../keys/db-key-store.js';
+import { OAuthError } from '../oauth/errors.js';
+import { refuseWiderScope } from '../oauth/scope.js';
 import type { LinkedTokens } from './code-store.js';
 import type { PgRefreshTokenStore } from './pg-refresh-token.store.js';
 
@@ -63,11 +67,21 @@ export const issuerOptions = (
 
 const authTimeSec = ({ authTimeMs }: UserGrant): number => Math.floor(authTimeMs / 1000);
 
-/** Reads a token that this server just signed: there is nothing to verify. */
-function ownClaims(token: string): { jti: string; exp: number } {
-  const payload = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8');
-  return JSON.parse(payload) as { jti: string; exp: number };
+interface OwnClaims {
+  jti: string;
+  exp: number;
+  scope: string;
 }
+
+/** Reads a token that this server just signed: there is nothing to verify. */
+function ownClaims(token: string): OwnClaims {
+  const payload = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8');
+  return JSON.parse(payload) as OwnClaims;
+}
+
+/** One answer for every refresh token that is no good, so that it tells nothing about the token. */
+const invalidGrant = (): OAuthError =>
+  new OAuthError('invalid_grant', 'The refresh token is not valid for this request.');
 
 /** Signs what the token endpoint gives out, and takes it back. */
 @Injectable()
@@ -87,6 +101,34 @@ export class TokenIssuer {
     // GAP(G6): the library does not say which `jti` it gave to the token.
     const { jti, exp } = ownClaims(issued.accessToken);
     return { ...issued, scope: grant.scope, jti, accessExpiresAt: exp * 1000 };
+  }
+
+  /**
+   * Exchanges a refresh token of the app for new tokens with the same scope. Throws the `OAuthError`
+   * to answer with; any other error is a failure of ours, and the app should keep its token.
+   */
+  async refresh(
+    token: string,
+    app: AppRecord,
+    requestedScope: string | undefined,
+  ): Promise<IssuedTokens> {
+    // GAP(G3): the library consumes a token without knowing who presents it, so whatever can refuse
+    // the request comes before.
+    const stored = await this.options.refreshTokenStore.peek(token);
+    if (stored?.clientId !== app.clientId || !app.refreshEnabled) throw invalidGrant();
+    // A token that was used has no scope any more. The library has to see it: it is a replay.
+    if (stored.scope !== undefined) refuseWiderScope(requestedScope, stored.scope);
+    const { accessToken, refreshToken, expiresIn } = await this.rotate(token, app.audience);
+    const { jti, exp, scope } = ownClaims(accessToken);
+    return {
+      accessToken,
+      refreshToken,
+      expiresIn,
+      scope: scope.split(' '),
+      familyId: stored.familyId,
+      jti,
+      accessExpiresAt: exp * 1000,
+    };
   }
 
   /** Who signed in, for the app itself. Without profile data: that is what /userinfo is for. */
@@ -112,6 +154,16 @@ export class TokenIssuer {
     if (familyId !== undefined) await this.options.refreshTokenStore.revokeFamily(familyId);
     if (jti === undefined || accessExpiresAt === undefined) return;
     await this.serviceFor(null).revokeAccessToken({ jti, exp: accessExpiresAt / 1000 });
+  }
+
+  private async rotate(token: string, audience: string | null): Promise<Session> {
+    try {
+      return await this.serviceFor(audience).refreshSession(token);
+    } catch (error) {
+      // Nothing else: told that its token is no good, an app throws it away.
+      if (error instanceof UnauthorizedException) throw invalidGrant();
+      throw error;
+    }
   }
 
   private async startFamily(

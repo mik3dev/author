@@ -25,8 +25,8 @@ interface TokenResponse {
   id_token?: string;
 }
 
-// Per address.
-const TOKEN_LIMIT = { default: { limit: 120, ttl: 60_000 } };
+// Per address: the backend of an app sends the refreshes of all its users from one.
+const TOKEN_LIMIT = { default: { limit: 1200, ttl: 60_000 } };
 
 /** One answer for every code that is no good, so that it tells nothing about the code. */
 const invalidGrant = (): OAuthError =>
@@ -44,9 +44,23 @@ function formParams(req: Request): URLSearchParams {
   return new URLSearchParams(sent);
 }
 
+/** For the grants that stand for a user. */
+function refuseService({ type }: AppRecord): void {
+  if (type === 'service') {
+    throw new OAuthError('unauthorized_client', 'This application cannot sign users in.');
+  }
+}
+
+/** The `resource` of a request can only be the one that the app has. */
+function checkResource(params: URLSearchParams, { audience }: AppRecord): void {
+  if ((params.get('resource') ?? audience) !== audience) {
+    throw new OAuthError('invalid_target', 'The resource is not the audience of this application.');
+  }
+}
+
 const userGrantOf = ({ userId, ...grant }: CodeGrant): UserGrant => ({ ...grant, subject: userId });
 
-const responseOf = (issued: IssuedTokens, idToken: string | undefined): TokenResponse => ({
+const responseOf = (issued: IssuedTokens, idToken?: string): TokenResponse => ({
   access_token: issued.accessToken,
   token_type: 'Bearer',
   expires_in: issued.expiresIn,
@@ -78,6 +92,8 @@ export class TokenController {
     switch (params.get('grant_type')) {
       case 'authorization_code':
         return this.exchangeCode(app, params);
+      case 'refresh_token':
+        return this.refresh(app, params);
       case null:
         throw new OAuthError('invalid_request', 'The grant_type is missing.');
       default:
@@ -85,21 +101,23 @@ export class TokenController {
     }
   }
 
+  /** Nothing is consumed before every check has passed. */
+  private async refresh(app: AppRecord, params: URLSearchParams): Promise<TokenResponse> {
+    refuseService(app);
+    const token = params.get('refresh_token');
+    if (token === null) throw new OAuthError('invalid_request', 'The refresh_token is missing.');
+    checkResource(params, app);
+    return responseOf(await this.issuer.refresh(token, app, params.get('scope') ?? undefined));
+  }
+
   private async exchangeCode(app: AppRecord, params: URLSearchParams): Promise<TokenResponse> {
-    if (app.type === 'service') {
-      throw new OAuthError('unauthorized_client', 'This application cannot sign users in.');
-    }
+    refuseService(app);
     const code = params.get('code');
     const verifier = params.get('code_verifier');
     if (code === null || verifier === null) {
       throw new OAuthError('invalid_request', 'The code or the code_verifier is missing.');
     }
-    if ((params.get('resource') ?? app.audience) !== app.audience) {
-      throw new OAuthError(
-        'invalid_target',
-        'The resource is not the audience of this application.',
-      );
-    }
+    checkResource(params, app);
     const grant = await this.codes.find(code);
     const redirectUri = params.get('redirect_uri');
     // Before the code is used, and before a replay revokes anything: whoever saw a code, but cannot

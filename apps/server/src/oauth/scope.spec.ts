@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { client } from '../../test/oauth-client.js';
 import { OAuthError } from './errors.js';
-import { OIDC_SCOPES, resolveScope } from './scope.js';
+import { OIDC_SCOPES, refuseWiderScope, resolveScope } from './scope.js';
 
 const invalidScope = expect.objectContaining({ code: 'invalid_scope' });
 
@@ -51,4 +51,18 @@ describe('resolveScope', () => {
     const c = client({ type: 'service', extraScopes: ['a'] });
     expect(resolveScope(undefined, c)).not.toBe(c.extraScopes);
   });
+});
+
+describe('refuseWiderScope', () => {
+  const granted = ['openid', 'notes:read'];
+
+  it.each([undefined, '', 'openid', 'notes:read openid', ' openid  notes:read '])(
+    'accepts %j',
+    requested => expect(() => refuseWiderScope(requested, granted)).not.toThrow(),
+  );
+
+  it.each(['email', 'openid notes:write', 'openid nope', 'OPENID', 'openid,notes:read'])(
+    'refuses %j',
+    requested => expect(() => refuseWiderScope(requested, granted)).toThrow(invalidScope),
+  );
 });

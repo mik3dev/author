@@ -343,12 +343,15 @@ describe('/token with a request that is not good', () => {
     expect(res.body).toEqual({ error: 'invalid_client', error_description: expect.any(String) });
   });
 
-  it('answers one address 120 times per minute', async () => {
+  it('answers one address 1200 times per minute', async () => {
     const from = { 'x-forwarded-for': '10.3.0.2' };
-    const codes = await Promise.all(
-      Array.from({ length: 120 }, async () => (await postToken(server, {}, from)).status),
-    );
-    expect(new Set(codes)).toEqual(new Set([401]));
+    const codes = new Set<number>();
+    // In turns: a burst of them all would not fit in the queue of new connections.
+    for (let sent = 0; sent < 1200; sent += 100) {
+      const turn = Array.from({ length: 100 }, async () => postToken(server, {}, from));
+      for (const { status } of await Promise.all(turn)) codes.add(status);
+    }
+    expect(codes).toEqual(new Set([401]));
     await postToken(server, {}, from).expect(429);
     await postToken(server, {}).expect(401); // another address
   });

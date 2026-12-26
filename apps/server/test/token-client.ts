@@ -101,3 +101,39 @@ export const partsOf = (token: string): { header: unknown; claims: Record<string
     .map(part => JSON.parse(Buffer.from(part, 'base64url').toString('utf8')));
   return { header, claims };
 };
+
+/** What an app gets for a new code: the first tokens of a family. */
+export async function firstTokens(
+  server: Pick<TestServer, 'app' | 'address'>,
+  scene: Scene,
+): Promise<{ access_token: string; refresh_token: string }> {
+  return (await exchange(server, scene, await newCode(server, scene)).expect(200)).body;
+}
+
+/** A refresh by the app of the scene, with the secret in the body. */
+export const refresh = (
+  server: Pick<TestServer, 'address'>,
+  { app, secret }: Pick<Scene, 'app' | 'secret'>,
+  token: string,
+  changes: ParamChanges = {},
+) =>
+  postToken(server, {
+    grant_type: 'refresh_token',
+    refresh_token: token,
+    client_id: app.clientId,
+    client_secret: secret ?? null,
+    ...changes,
+  });
+
+/** How many refresh families the user has, and how many of them are revoked. */
+export async function refreshFamiliesOf(
+  { pool }: Pick<TestServer, 'pool'>,
+  { grant }: Scene,
+): Promise<{ all: number; revoked: number }> {
+  const { rows } = await pool.query(
+    `SELECT count(DISTINCT t.family_id)::int AS all, count(DISTINCT r.family_id)::int AS revoked
+       FROM refresh_tokens t LEFT JOIN revoked_families r USING (family_id) WHERE t.subject = $1`,
+    [grant.userId],
+  );
+  return rows[0];
+}

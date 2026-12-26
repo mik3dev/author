@@ -4,7 +4,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { ParamChanges } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
-import { exchange, newCode, newScene, partsOf, type Scene } from '../../test/token-client.js';
+import {
+  exchange,
+  newCode,
+  newScene,
+  partsOf,
+  refreshFamiliesOf,
+  type Scene,
+} from '../../test/token-client.js';
 import { AppsService } from '../apps/apps.service.js';
 import { SsoService } from '../sso/sso.service.js';
 import { CodeStore } from '../tokens/code-store.js';
@@ -25,15 +32,7 @@ afterEach(() => {
 const jtiOf = (accessToken: string) => String(partsOf(accessToken).claims.jti);
 const isRevoked = (jti: string) =>
   server.app.get(PgTokenRevocationStore).isRevoked(jti, Date.now());
-/** How many refresh families the user has, and how many of them are revoked. */
-async function familiesOf({ grant }: Scene): Promise<{ all: number; revoked: number }> {
-  const { rows } = await server.pool.query(
-    `SELECT count(DISTINCT t.family_id)::int AS all, count(DISTINCT r.family_id)::int AS revoked
-       FROM refresh_tokens t LEFT JOIN revoked_families r USING (family_id) WHERE t.subject = $1`,
-    [grant.userId],
-  );
-  return rows[0];
-}
+const familiesOf = (scene: Scene) => refreshFamiliesOf(server, scene);
 /** The replays that were logged, from now on. */
 function watchReplays(): () => unknown[] {
   const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});

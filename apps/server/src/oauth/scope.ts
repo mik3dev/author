@@ -21,3 +21,11 @@ export function resolveScope(requested: string | undefined, client: OAuthClient)
   }
   return granted;
 }
+
+/** A refresh may name fewer scopes than were granted, but none besides them (RFC 6749 6). */
+export function refuseWiderScope(requested: string | undefined, granted: readonly string[]): void {
+  const asked = requested?.split(' ').filter(Boolean) ?? [];
+  if (asked.some(scope => !granted.includes(scope))) {
+    throw new OAuthError('invalid_scope', 'The scope is wider than the one that was granted.');
+  }
+}
