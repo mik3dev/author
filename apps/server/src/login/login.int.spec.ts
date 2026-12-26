@@ -100,6 +100,7 @@ describe('POST /login', () => {
     const page = await browser.get('/login').expect(200);
     expect(page.text).toContain('You are signed in');
     expect(page.text).not.toContain('<form');
+    expect(page.text).toContain('<a href="/end-session">Sign out</a>');
   });
 
   it('accepts the email in any case, with spaces around it', async () => {

@@ -79,6 +79,7 @@ export class LoginController {
     res.render('message', {
       title: 'You are signed in',
       text: 'You can close this page, or go back to your app.',
+      link: { href: '/end-session', label: 'Sign out' },
     });
   }
 
