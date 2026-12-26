@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { get as httpGet, type IncomingMessage } from 'node:http';
 import { Logger } from '@nestjs/common';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -34,6 +36,16 @@ describe('pages', () => {
     if (res.headers['content-type']?.startsWith('text/html')) {
       expect(res.headers['cache-control']).toBe('no-store');
     }
+  });
+
+  it('sends the headers also when Express answers alone: a request target without a path', async () => {
+    const { port } = new URL(server.url);
+    const [res] = (await once(httpGet({ port, path: 'x://y' }), 'response')) as [IncomingMessage];
+    res.resume();
+    expect(res.statusCode).toBe(404);
+    expect(res.headers['content-security-policy']).toBe("default-src 'none'"); // Express's own
+    expect(res.headers['referrer-policy']).toBe('same-origin');
+    expect(res.headers['cache-control']).toBe('no-store');
   });
 
   it('serves the stylesheet from /assets/, cacheable, and pages with a layout', async () => {

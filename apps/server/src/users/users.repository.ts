@@ -86,9 +86,11 @@ export class UsersRepository {
     }
   }
 
-  async findByEmail(email: string): Promise<User | undefined> {
+  async findByEmail(value: string | undefined): Promise<User | undefined> {
+    const email = parseEmail(value);
+    if (email === undefined) return undefined; // Postgres would refuse some of these (NUL)
     const { rows } = await this.pool.query<User>(`SELECT ${COLUMNS} FROM users WHERE email = $1`, [
-      normalizeEmail(email),
+      email,
     ]);
     return rows[0];
   }

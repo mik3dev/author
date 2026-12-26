@@ -63,17 +63,20 @@ export async function startServer(
   const port = await freePort();
   const url = `http://localhost:${port}`;
   const kek = await writeKek();
-  const config = loadConfig({
-    PORT: String(port),
-    AUTHOR_ISSUER: url,
-    DATABASE_URL: await db.freshUrl(),
-    KEK_FILE: kek.file,
-    TRUST_PROXY_HOPS: '1',
-  });
-  const { app, setupCode } = await boot({ ...config, ttl: { ...config.ttl, ...overrides } });
-  const close = async (): Promise<void> => {
-    await app.close();
-    await rm(kek.dir, { recursive: true, force: true });
-  };
-  return { url, app, pool: app.get<Pool>(PG_POOL), setupCode, close };
+  const removeKek = (): Promise<void> => rm(kek.dir, { recursive: true, force: true });
+  try {
+    const config = loadConfig({
+      PORT: String(port),
+      AUTHOR_ISSUER: url,
+      DATABASE_URL: await db.freshUrl(),
+      KEK_FILE: kek.file,
+      TRUST_PROXY_HOPS: '1',
+    });
+    const { app, setupCode } = await boot({ ...config, ttl: { ...config.ttl, ...overrides } });
+    const close = (): Promise<void> => app.close().finally(removeKek);
+    return { url, app, pool: app.get<Pool>(PG_POOL), setupCode, close };
+  } catch (error) {
+    await removeKek();
+    throw error;
+  }
 }

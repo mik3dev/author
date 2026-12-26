@@ -1,4 +1,5 @@
-import type { NextFunction, Request, Response } from 'express';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Response } from 'express';
 
 const CSP = [
   "default-src 'none'",
@@ -15,13 +16,16 @@ const FORM_ACTION = "form-action 'self'";
 /** Where the static files live: the only responses that may be cached by default. */
 export const ASSETS_PREFIX = '/assets/';
 
-export function securityHeaders(req: Request, res: Response, next: NextFunction): void {
+/**
+ * A listener of the HTTP server, not a middleware: Express answers a request target without a path
+ * (`x://y`) before it runs any.
+ */
+export function securityHeaders(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader('Content-Security-Policy', CSP);
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   // A route that may be cached says so itself, and replaces this.
-  if (!req.path.startsWith(ASSETS_PREFIX)) res.setHeader('Cache-Control', 'no-store');
-  next();
+  if (!req.url?.startsWith(ASSETS_PREFIX)) res.setHeader('Cache-Control', 'no-store');
 }
 
 /**

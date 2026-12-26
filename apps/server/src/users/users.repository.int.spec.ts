@@ -65,8 +65,10 @@ describe('UsersRepository', () => {
     expect(await users.create(input(' ADA@example.com'))).toBe('duplicate');
   });
 
-  it('finds nothing for an unknown email or id, also a malformed id', async () => {
+  it('finds nothing for an unknown or malformed email or id', async () => {
     expect(await users.findByEmail('nobody@example.com')).toBeUndefined();
+    expect(await users.findByEmail('not-an-email')).toBeUndefined();
+    expect(await users.findByEmail('ada\u0000@example.com')).toBeUndefined(); // Postgres refuses NUL
     expect(await users.findById('00000000-0000-0000-0000-000000000000')).toBeUndefined();
     expect(await users.findById('nope')).toBeUndefined();
   });

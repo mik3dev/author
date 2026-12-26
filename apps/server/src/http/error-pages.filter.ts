@@ -9,30 +9,6 @@ import type { Request, Response } from 'express';
 
 const INVALID_REQUEST = { message: 'invalid request' } as const;
 
-// Adapted from the library example's `src/http-errors.ts`.
-// body-parser's error types (http-errors `type`): parse / size / verify failures, but also an
-// unsupported encoding or charset, an aborted or mis-sized request. Their messages echo request
-// headers ("unsupported content encoding \"br-x\""), so every one gets the constant body.
-const PARSER_ERROR_TYPES = new Set([
-  'charset.unsupported',
-  'encoding.unsupported',
-  'parameters.too.many',
-  'request.aborted',
-  'request.size.invalid',
-  'stream.encoding.set',
-  'stream.not.readable',
-]);
-
-type ParserError = { statusCode: number };
-const isParserError = (e: unknown): e is ParserError =>
-  typeof e === 'object' &&
-  e !== null &&
-  'type' in e &&
-  typeof e.type === 'string' &&
-  (e.type.startsWith('entity.') || PARSER_ERROR_TYPES.has(e.type)) &&
-  'statusCode' in e &&
-  typeof e.statusCode === 'number';
-
 const TEXTS = new Map<number, { title: string; text: string }>([
   [400, { title: 'Bad request', text: 'The server could not understand the request.' }],
   [403, { title: 'Request refused', text: 'Reload the page and try again.' }],
@@ -42,12 +18,6 @@ const TEXTS = new Map<number, { title: string; text: string }>([
   [429, { title: 'Too many requests', text: 'Wait a minute and try again.' }],
 ]);
 const UNEXPECTED = { title: 'Something went wrong', text: 'Try again in a moment.' };
-
-function statusOf(exception: unknown): number {
-  if (!(exception instanceof HttpException)) return 500;
-  // The Express adapter wraps body-parser's error as an HttpException with it as `cause`.
-  return isParserError(exception.cause) ? exception.cause.statusCode : exception.getStatus();
-}
 
 /**
  * Every error as a page for browsers, or as one constant body for everything else: neither
@@ -60,10 +30,11 @@ export class ErrorPagesFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost): void {
     const http = host.switchToHttp();
     const res = http.getResponse<Response>();
-    const status = statusOf(exception);
-    if (!(exception instanceof HttpException)) this.log(exception);
+    // Nest's Express adapter already turned the body parser's errors into HttpExceptions.
+    const status = exception instanceof HttpException ? exception.getStatus() : 500;
+    if (status >= 500) this.log(exception);
     if (res.headersSent) {
-      res.end();
+      res.destroy(); // half a response must not look like a whole one
       return;
     }
     if (!http.getRequest<Request>().headers.accept?.includes('text/html')) {
@@ -75,7 +46,9 @@ export class ErrorPagesFilter implements ExceptionFilter {
 
   private page(res: Response, status: number): void {
     res.setHeader('Cache-Control', 'no-store');
-    res.status(status).render('error', TEXTS.get(status) ?? UNEXPECTED, (error, html) => {
+    // A copy: Express and hbs write into the object they render.
+    const page = { ...(TEXTS.get(status) ?? UNEXPECTED) };
+    res.status(status).render('error', page, (error, html) => {
       if (!error) {
         res.send(html);
         return;

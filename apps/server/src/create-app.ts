@@ -14,7 +14,8 @@ const VIEWS = join(import.meta.dirname, '..', 'views');
 const PUBLIC = join(import.meta.dirname, '..', 'public');
 
 function configure(app: NestExpressApplication, config: ServerConfig): void {
-  app.use(securityHeaders); // first: static files and parser errors carry the headers too
+  // Ahead of Express: static files, parser errors and its own 404 carry the headers too.
+  app.getHttpServer().prependListener('request', securityHeaders);
   app.useStaticAssets(PUBLIC, { prefix: ASSETS_PREFIX, index: false, redirect: false });
   app.setBaseViewsDir(VIEWS);
   app.setViewEngine('hbs');

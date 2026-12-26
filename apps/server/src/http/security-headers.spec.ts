@@ -2,13 +2,13 @@ import type { Response } from 'express';
 import { describe, expect, it } from 'vitest';
 import { securityHeaders, setFormTargets } from './security-headers.js';
 
-function response(path = '/setup') {
+function response(url = '/setup') {
   const headers = new Map<string, unknown>();
   const res = {
     setHeader: (name: string, value: unknown) => headers.set(name.toLowerCase(), value),
     getHeader: (name: string) => headers.get(name.toLowerCase()),
   } as unknown as Response;
-  securityHeaders({ path } as never, res, () => {});
+  securityHeaders({ url } as never, res);
   return { res, header: (name: string) => headers.get(name) };
 }
 
