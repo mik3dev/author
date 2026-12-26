@@ -1,0 +1,215 @@
+import { describe, expect, it } from 'vitest';
+import { client } from '../../test/oauth-client.js';
+import {
+  authorizationResponseUrl,
+  nextStep,
+  validateAuthorizeRequest,
+  type AuthorizationRequest,
+  type AuthorizeOutcome,
+} from './authorize-request.js';
+import type { OAuthClient } from './client.js';
+
+const REDIRECT = 'https://app.example/cb';
+const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+const web = client({ redirectUris: [REDIRECT], audience: 'https://api.example' });
+
+type Change = Record<string, string | string[] | null>;
+
+const valid = (): Record<string, string> => ({
+  client_id: 'app',
+  redirect_uri: REDIRECT,
+  response_type: 'code',
+  scope: 'openid profile',
+  state: 'xyz',
+  code_challenge: CHALLENGE,
+  code_challenge_method: 'S256',
+});
+
+/** `null` removes a parameter, an array repeats it. */
+function params(change: Change): URLSearchParams {
+  const entries = Object.entries({ ...valid(), ...change }).flatMap(([name, value]) =>
+    value === null ? [] : [value].flat().map((item): [string, string] => [name, item]),
+  );
+  return new URLSearchParams(entries);
+}
+
+function run(change: Change = {}, registered: OAuthClient = web): AuthorizeOutcome {
+  return validateAuthorizeRequest(params(change), registered);
+}
+
+function accepted(change: Change = {}, registered = web): AuthorizationRequest {
+  const outcome = run(change, registered);
+  if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.error.code}`);
+  return outcome.request;
+}
+
+const redirected = (code: string, state: string | undefined = 'xyz') => ({
+  kind: 'redirect',
+  redirectUri: REDIRECT,
+  state,
+  error: expect.objectContaining({ code }),
+});
+
+describe('validateAuthorizeRequest', () => {
+  it('returns the request to store', () =>
+    expect(
+      accepted({ nonce: 'n', login_hint: 'a@b.example', resource: 'https://api.example' }),
+    ).toEqual({
+      clientId: 'app',
+      redirectUri: REDIRECT,
+      state: 'xyz',
+      nonce: 'n',
+      codeChallenge: CHALLENGE,
+      scope: ['openid', 'profile'],
+      audience: 'https://api.example',
+      loginHint: 'a@b.example',
+    }));
+
+  it.each([
+    ['no client', {}, undefined],
+    ['no client_id', { client_id: null }, web],
+    ['an empty client_id', { client_id: '' }, web],
+    ['unknown redirect', { redirect_uri: 'https://evil.example' }, web],
+    ['no redirect', { redirect_uri: null }, web],
+    ['an empty redirect', { redirect_uri: '' }, web],
+    ['repeated client_id', { client_id: ['a', 'a'] }, web],
+    ['repeated redirect_uri', { redirect_uri: [REDIRECT, REDIRECT] }, web],
+    ['a service client', {}, client({ type: 'service', redirectUris: [REDIRECT] })],
+  ])('shows a page for %s', (_, change: Change, registered: OAuthClient | undefined) =>
+    expect(validateAuthorizeRequest(params(change), registered).kind).toBe('page'),
+  );
+
+  it.each([
+    [{ response_type: 'token' }, 'unsupported_response_type'],
+    [{ response_type: null }, 'invalid_request'],
+    [{ code_challenge: null }, 'invalid_request'],
+    [{ code_challenge: 'short' }, 'invalid_request'],
+    [{ code_challenge_method: 'plain' }, 'invalid_request'],
+    [{ code_challenge_method: null }, 'invalid_request'],
+    [{ scope: 'nope' }, 'invalid_scope'],
+    [{ scope: null }, 'invalid_scope'],
+    [{ resource: 'https://other.example' }, 'invalid_target'],
+    [{ resource: ['https://api.example', 'https://other.example'] }, 'invalid_target'],
+    [{ prompt: 'none login' }, 'invalid_request'],
+    [{ prompt: 'none consent' }, 'invalid_request'],
+    [{ max_age: '-1' }, 'invalid_request'],
+    [{ max_age: '1.5' }, 'invalid_request'],
+    [{ max_age: '12345678901' }, 'invalid_request'],
+    [{ request: 'x' }, 'request_not_supported'],
+    [{ request_uri: 'x' }, 'request_uri_not_supported'],
+    [{ response_mode: 'fragment' }, 'invalid_request'],
+    [{ nonce: ['a', 'b'] }, 'invalid_request'],
+    [{ display: ['page', 'page'] }, 'invalid_request'],
+    [{ nonce: 'a\u0000' }, 'invalid_request'],
+    [{ login_hint: '\u0000' }, 'invalid_request'],
+  ])('redirects %o with %s and keeps state', (change, code) =>
+    expect(run(change)).toEqual(redirected(code)),
+  );
+
+  it.each([{ state: ['a', 'b'] }, { state: 'a\u0000' }])('redirects %o without state', change =>
+    expect(run(change)).toStrictEqual({
+      kind: 'redirect',
+      redirectUri: REDIRECT,
+      error: expect.objectContaining({ code: 'invalid_request' }),
+    }),
+  );
+
+  it('refuses a resource when the app has no audience', () =>
+    expect(run({ resource: 'https://api.example' }, client({ redirectUris: [REDIRECT] }))).toEqual(
+      redirected('invalid_target'),
+    ));
+
+  it('accepts a repeated resource equal to the audience', () =>
+    expect(run({ resource: ['https://api.example', 'https://api.example'] }).kind).toBe('ok'));
+
+  it('ignores display, ui_locales, claims_locales, acr_values, unknown and empty parameters', () => {
+    const request = accepted({
+      display: 'popup',
+      ui_locales: 'es',
+      claims_locales: 'es',
+      acr_values: '1',
+      other: 'x',
+      response_mode: 'query',
+      request: '',
+      nonce: '',
+      max_age: '',
+      prompt: '',
+      resource: '',
+      scope: ['', 'openid'],
+    });
+    expect(request).toStrictEqual({
+      clientId: 'app',
+      redirectUri: REDIRECT,
+      state: 'xyz',
+      codeChallenge: CHALLENGE,
+      scope: ['openid'],
+      audience: 'https://api.example',
+    });
+  });
+
+  it('treats max_age=0 and prompt=select_account as prompt=login', () => {
+    expect(accepted({ prompt: 'select_account' }).prompt).toBe('login');
+    expect(accepted({ prompt: 'consent login' }).prompt).toBe('login');
+    const zero = accepted({ max_age: '0' });
+    expect(zero.prompt).toBe('login');
+    expect(zero).not.toHaveProperty('maxAgeSec');
+    expect(accepted({ prompt: 'none', max_age: '0' })).toMatchObject({
+      prompt: 'none',
+      maxAgeSec: 0,
+    });
+  });
+
+  it('keeps max_age and ignores consent and unknown prompts', () => {
+    expect(accepted({ max_age: '300' }).maxAgeSec).toBe(300);
+    expect(accepted({ prompt: 'consent other' })).not.toHaveProperty('prompt');
+    expect(accepted({ prompt: 'none' }).prompt).toBe('none');
+  });
+});
+
+describe('authorizationResponseUrl', () => {
+  const issuer = 'https://auth.example';
+
+  it('keeps an existing query string', () => {
+    const url = new URL(
+      authorizationResponseUrl('https://app.example/cb?tenant=a', issuer, {
+        code: 'c',
+        state: 's&1',
+      }),
+    );
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      tenant: 'a',
+      code: 'c',
+      state: 's&1',
+      iss: issuer,
+    });
+  });
+
+  it.each([
+    ['com.example.app:/cb', 'com.example.app:/cb?code=c&iss=https%3A%2F%2Fauth.example'],
+    ['https://App.example', 'https://App.example?code=c&iss=https%3A%2F%2Fauth.example'],
+    ['https://a.example/?q=%20', 'https://a.example/?q=%20&code=c&iss=https%3A%2F%2Fauth.example'],
+    ['https://a.example/cb?', 'https://a.example/cb?code=c&iss=https%3A%2F%2Fauth.example'],
+  ])('appends to %s as registered, without undefined values', (uri, expected) =>
+    expect(authorizationResponseUrl(uri, issuer, { code: 'c', state: undefined })).toBe(expected),
+  );
+});
+
+describe('nextStep', () => {
+  const request = accepted();
+
+  // createdAt = 1000, now = 1000
+  it.each([
+    [{}, undefined, 'login'],
+    [{}, 500, 'issue'],
+    [{ prompt: 'none' }, undefined, 'login_required'],
+    [{ prompt: 'none' }, 500, 'issue'],
+    [{ prompt: 'login' }, 999, 'login'],
+    [{ prompt: 'login' }, 1000, 'issue'], // logged in after the request was made
+    [{ maxAgeSec: 1 }, -500, 'login'],
+    [{ maxAgeSec: 10 }, 500, 'issue'],
+    [{ prompt: 'none', maxAgeSec: 1 }, -500, 'login_required'],
+  ] as const)('%o with login at %s: %s', (change, authTimeMs, step) => {
+    const session = authTimeMs === undefined ? undefined : { authTimeMs };
+    expect(nextStep({ ...request, ...change }, 1000, session, 1000)).toBe(step);
+  });
+});
