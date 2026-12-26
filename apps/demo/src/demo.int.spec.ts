@@ -180,7 +180,77 @@ describe('the start page', () => {
 });
 
 describe('a login', () => {
-  it.todo('logs in through a real server and greets by name'); // needs /userinfo
+  it('logs in through a real server and greets by name', async () => {
+    const [browser, author] = [openBrowser(demo), openBrowser(server)];
+    await server.pool.query('UPDATE users SET name = $2 WHERE id = $1', [ada.id, 'Ada <b>L.</b>']);
+    const asked = vi.spyOn(globalThis, 'fetch');
+    await logIn(browser, author, await register());
+    const page = (await browser.get('/').expect(200)).text;
+    expect(page).toContain('<h1>Hello, Ada &lt;b&gt;L.&lt;/b&gt;</h1>');
+    // At the internal address, as every request of the demo.
+    expect(asked.mock.lastCall?.[0]).toBe(`${server.address}/userinfo`);
+  });
+
+  /** `/userinfo` answers this once, and everything else is the real author. */
+  const answerUserInfo = (answer: () => Response): void => {
+    const send = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
+      String(input).endsWith('/userinfo') ? answer() : send(input, init),
+    );
+  };
+
+  it('greets by email without a name, and by subject without either', async () => {
+    const { id: sub } = ada;
+    for (const [claims, greeting] of [
+      [{ email: 'ada@example.com' }, 'ada@example.com'],
+      [{ name: '', email: 'ada@example.com' }, 'ada@example.com'],
+      [{ name: { a: 1 }, email: ' ' }, sub],
+      [{}, sub],
+    ] as const) {
+      answerUserInfo(() => Response.json({ sub, ...claims }));
+      const [browser, author] = [openBrowser(demo), openBrowser(server)];
+      await logIn(browser, author, await register());
+      expect((await browser.get('/')).text).toContain(`<h1>Hello, ${greeting}</h1>`);
+      vi.restoreAllMocks();
+    }
+  });
+
+  const refusal = { 'www-authenticate': 'Bearer error="invalid_token"' };
+  it.each<[string, () => Response, string]>([
+    [
+      'refuses the token',
+      () => Response.json({}, { status: 401, headers: refusal }),
+      'OAUTH_WWW_AUTHENTICATE_CHALLENGE',
+    ],
+    ['fails', () => Response.json({}, { status: 500 }), 'OAUTH_RESPONSE_IS_NOT_CONFORM'],
+    [
+      'tells about somebody else',
+      () => Response.json({ sub: 'other', name: 'Eve' }),
+      'OAUTH_JSON_ATTRIBUTE_COMPARISON_FAILED',
+    ],
+    [
+      'does not answer',
+      () => {
+        throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+      },
+      'ECONNRESET',
+    ],
+  ])('is no login when /userinfo %s', async (_, answer, code) => {
+    const warn = vi.spyOn(Logger.prototype, 'warn');
+    answerUserInfo(answer);
+    const [browser, author] = [openBrowser(demo), openBrowser(server)];
+    const app = await register();
+    const { res } = await logIn(browser, author, app);
+    expect(res.status).toBe(502);
+    expect(res.text).toContain('did not tell the demo who you are');
+    expect(res.text).toContain('<a href="/">');
+    expect(warn).toHaveBeenCalledWith(`Login failed: /userinfo ${code}`);
+    // Back at the form, as after any other failure: nobody is signed in.
+    expect(cookieOf(res)).toBe('');
+    const home = (await browser.get('/')).text;
+    expect(home).not.toContain('Hello,');
+    expect(home).toContain(`value="${app.clientId}"`);
+  });
 
   it('logs in through a real server and shows the decoded tokens', async () => {
     const [browser, author] = [openBrowser(demo), openBrowser(server)];
@@ -196,7 +266,7 @@ describe('a login', () => {
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/');
     const page = unescape((await browser.get('/').expect(200)).text);
-    expect(page).toContain(`Hello, ${ada.id}`);
+    expect(page).toContain(`Hello, ${ada.name}`);
     expect(page).toContain('"alg": "RS256"');
     expect(page).toContain('"alg": "Ed25519"');
     expect(page).toContain(`"aud": "${app.clientId}"`);
@@ -210,7 +280,7 @@ describe('a login', () => {
   it('logs in a public app, with an empty secret', async () => {
     const [browser, author] = [openBrowser(demo), openBrowser(server)];
     await logIn(browser, author, await register('public'));
-    expect((await browser.get('/')).text).toContain(`Hello, ${ada.id}`);
+    expect((await browser.get('/')).text).toContain(`Hello, ${ada.name}`);
   });
 
   it('gives the session a new cookie, and takes none that it did not make', async () => {
@@ -304,7 +374,7 @@ describe('a login', () => {
     const callback = await atAuthor(author, second.headers.location as string);
     const done = await request(demo.address).get(pathOf(callback)).set('cookie', cookie);
     expect(done.status).toBe(303);
-    expect(await homeWith(pairOf(done))).toContain(`Hello, ${ada.id}`);
+    expect(await homeWith(pairOf(done))).toContain(`Hello, ${ada.name}`);
     await testAgain(pairOf(done)).expect(303);
   });
 
@@ -367,7 +437,7 @@ describe('a login', () => {
     const authorize = await author.get(pathOf(again)).expect(303);
     const back = await author.get(authorize.headers.location as string).expect(303);
     await browser.get(pathOf(back.headers.location as string)).expect(303);
-    expect((await browser.get('/')).text).toContain(`Hello, ${ada.id}`);
+    expect((await browser.get('/')).text).toContain(`Hello, ${ada.name}`);
 
     const reset = await browser.post('/start-over').expect(303);
     expect(reset.headers.location).toBe('/');

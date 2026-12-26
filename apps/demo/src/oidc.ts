@@ -2,6 +2,7 @@
 // write, which checks `state`, `nonce`, PKCE, `iss` and the ID token.
 import * as client from 'openid-client';
 import type { DemoConfig } from './config.js';
+import { UserInfoError } from './failures.js';
 
 export const SCOPE = 'openid profile email';
 const TIMEOUT_SEC = 10;
@@ -27,7 +28,8 @@ export interface DecodedToken {
 
 /** What a page shows of a login. No token is kept: only what was read from them. */
 export interface LoginResult {
-  subject: string;
+  /** What to call the user. */
+  name: string;
   scope: string;
   idToken: DecodedToken | undefined;
   accessToken: DecodedToken | undefined;
@@ -101,7 +103,23 @@ function decode(token: string | undefined): DecodedToken | undefined {
   }
 }
 
-/** Takes what author sent to the callback, and exchanges the code. */
+/** What to call the user, from `/userinfo`: their name, else their email, else their subject. */
+async function nameOf(
+  provider: client.Configuration,
+  accessToken: string,
+  subject: string,
+): Promise<string> {
+  try {
+    const { name, email } = await client.fetchUserInfo(provider, accessToken, subject);
+    // openid-client checks only `sub`: the rest is whatever was sent.
+    const texts = [name, email].filter(value => typeof value === 'string');
+    return texts.find(text => text.trim() !== '') ?? subject;
+  } catch (error) {
+    throw new UserInfoError('No answer from /userinfo to use', { cause: error });
+  }
+}
+
+/** Takes what author sent to the callback, exchanges the code, and asks who signed in. */
 export async function finishLogin(pending: PendingLogin, callback: URL): Promise<LoginResult> {
   const tokens = await client.authorizationCodeGrant(pending.provider, callback, {
     pkceCodeVerifier: pending.codeVerifier,
@@ -109,9 +127,10 @@ export async function finishLogin(pending: PendingLogin, callback: URL): Promise
     expectedNonce: pending.nonce,
     idTokenExpected: true,
   });
+  // `idTokenExpected` makes sure there are claims.
+  const { sub } = tokens.claims() as client.IDToken;
   return {
-    // `idTokenExpected` makes sure there are claims.
-    subject: (tokens.claims() as client.IDToken).sub,
+    name: await nameOf(pending.provider, tokens.access_token, sub),
     scope: tokens.scope ?? SCOPE, // left out when it is what was asked for
     idToken: decode(tokens.id_token),
     accessToken: decode(tokens.access_token),

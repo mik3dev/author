@@ -19,6 +19,9 @@ export const STALE_LOGIN: Failure = {
 const WRONG_CLIENT =
   'author did not accept the client credentials. Check the client secret (leave it empty only for a public app, of type SPA / native) and the client ID.';
 
+/** The exchange worked, and `/userinfo` did not. Its cause is what openid-client or `fetch` threw. */
+export class UserInfoError extends Error {}
+
 /** `fetch` rejects with a TypeError of this message when nothing answers. */
 const unreachable = (error: unknown): boolean =>
   (error instanceof TypeError && error.message === 'fetch failed') ||
@@ -37,6 +40,13 @@ export function failureOf(error: unknown): Failure {
       description: error.error_description,
     };
   }
+  if (error instanceof UserInfoError) {
+    return {
+      status: 502,
+      title: 'The login could not be completed',
+      text: 'author signed you in, but it did not tell the demo who you are: its /userinfo endpoint refused the request, or gave no answer that the demo can use. Try again, and check the logs of both.',
+    };
+  }
   if (unreachable(error)) {
     return {
       status: 502,
@@ -53,6 +63,7 @@ export function failureOf(error: unknown): Failure {
 
 /** For the log: the code of an error and nothing else, as its message may quote the request. */
 export function codeOf(error: unknown): string {
+  if (error instanceof UserInfoError) return `/userinfo ${codeOf(error.cause)}`;
   if (
     error instanceof client.AuthorizationResponseError ||
     error instanceof client.ResponseBodyError

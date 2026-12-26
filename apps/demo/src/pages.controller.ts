@@ -14,9 +14,9 @@ function field(req: Request, name: string): string | undefined {
 
 const json = (value: unknown): string => JSON.stringify(value, null, 2) ?? 'Not a JWT';
 
-const signedIn = ({ subject, scope, idToken, accessToken }: LoginResult) => ({
+const signedIn = ({ name, scope, idToken, accessToken }: LoginResult) => ({
   title: 'Signed in',
-  subject,
+  name,
   scope,
   tokens: [
     { name: 'ID token', header: json(idToken?.header), claims: json(idToken?.claims) },
