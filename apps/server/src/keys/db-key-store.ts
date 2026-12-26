@@ -247,15 +247,13 @@ export class DbKeyStore {
   /** Signs access tokens (Ed25519) and publishes both lines. */
   readonly access: KeyStore = {
     getActiveSigningKey: () => this.activeKey('access'),
-    getVerificationKeys: async () => this.current().map(({ key }) => key),
+    getVerificationKeys: async () => (await this.published()).map(({ key }) => key),
   };
   /** Signs ID tokens (RS256) and knows only its own line. */
   readonly id: KeyStore = {
     getActiveSigningKey: () => this.activeKey('id'),
     getVerificationKeys: async () =>
-      this.current()
-        .filter(({ line }) => line === 'id')
-        .map(({ key }) => key),
+      (await this.published()).filter(({ line }) => line === 'id').map(({ key }) => key),
   };
 
   /**
@@ -293,17 +291,18 @@ export class DbKeyStore {
    * RotationClockError when that rotation is dated after now. Logs `keys.rotated` for `adminId`.
    */
   async rotate(adminId: string): Promise<void> {
-    const now = this.now();
     let sent: Rotation | undefined;
-    const { last, keys } = await withKeyLock(this.pool, async client => {
+    const { last, now, keys } = await withKeyLock(this.pool, async client => {
       // A rotation in doubt is settled first: this one would hide it.
       if (this.doubt !== undefined) this.adopt(await loadKeys(client, this.envelope));
+      // Read under the lock: after waiting for it, a time from before could precede the last rotation.
+      const now = this.now();
       const last = await rotateRows(client, this.envelope, this.retireAfterMs, now);
       // Before the commit: if the new keys cannot be loaded, nothing changes.
       const keys = await loadKeys(client, this.envelope);
       // Nothing is left but COMMIT: only from here on can the outcome be unknown.
       if (last === undefined) sent = rotationIn(keys, adminId);
-      return { last, keys };
+      return { last, now, keys };
     }).catch(async (error: unknown) => {
       if (sent !== undefined) {
         this.doubt = sent;
@@ -373,6 +372,15 @@ export class DbKeyStore {
     if (doubt !== undefined && keys.some(({ key }) => key.kid === doubt.madeKid)) {
       logRotation(doubt, 'unconfirmed');
     }
+  }
+
+  /**
+   * The keys to publish and to verify with. Read again while a rotation is in doubt, so that a new
+   * `next` is known before it signs; the loaded ones while that fails, and `read` logs it.
+   */
+  private async published(): Promise<readonly LoadedKey[]> {
+    await this.reload().catch(() => undefined);
+    return this.current();
   }
 
   private async activeKey(line: KeyLine): Promise<ManagedKey> {

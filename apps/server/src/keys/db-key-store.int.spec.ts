@@ -12,6 +12,7 @@ import {
   setup,
   START,
 } from '../../test/keys.js';
+import { untilBlockedBy } from '../../test/locks.js';
 import { createPool } from '../db/pool.js';
 import {
   DbKeyStore,
@@ -249,6 +250,26 @@ describe.concurrent('DbKeyStore', () => {
       // Not ahead when the clock says the same moment.
       clock.now = START + 60 * MINUTE;
       await expect(store.rotate(ADMIN)).rejects.toBeInstanceOf(RotationTooSoonError);
+    });
+
+    it('reads the clock once it has the lock: a late one is not told that it was ahead', async () => {
+      const { clock, open, pool } = await setup();
+      const store = await open();
+      await store.rotate(ADMIN);
+      clock.now += 15 * MINUTE;
+      const holder = await pool.connect();
+      await holder.query('BEGIN');
+      await holder.query(`SELECT pg_advisory_xact_lock('signing_keys'::regclass::oid::bigint)`);
+      const late = expect(store.rotate(ADMIN)).rejects.toBeInstanceOf(RotationTooSoonError);
+      await untilBlockedBy(pool, holder);
+      // Another server rotated while this one waited.
+      clock.now += MINUTE;
+      await holder.query(`UPDATE signing_keys SET retired_at_ms = $1 WHERE status = 'retiring'`, [
+        clock.now,
+      ]);
+      await holder.query('COMMIT');
+      holder.release();
+      await late;
     });
 
     it('refuses a second rotation within 15 minutes, also after a restart', async () => {

@@ -135,6 +135,33 @@ describe('the log of a rotation in doubt', () => {
   });
 });
 
+describe('the published keys while a rotation is in doubt', () => {
+  const published = async (store: KeyStore) =>
+    (await store.getVerificationKeys()).map(key => key.kid);
+
+  it('are read again, so that the new next one is known before it signs', async () => {
+    const { store, pool, open } = await opened();
+    captureEvents('keys.rotated');
+    loseReplyAndReading(pool);
+    await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
+    const inDatabase = await published((await open()).access);
+    expect(await published(store.access)).toEqual(inDatabase);
+  });
+
+  it.each(['access', 'id'] as const)(
+    'are the loaded ones while the database cannot be read (%s store)',
+    async line => {
+      const { store, pool } = await opened();
+      const loaded = await published(store[line]);
+      loseReplyAndReading(pool);
+      await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
+      vi.mocked(pool.connect).mockImplementationOnce((() =>
+        Promise.reject(new Error('the database is down'))) as never);
+      expect(await published(store[line])).toEqual(loaded);
+    },
+  );
+});
+
 describe('a rotation that fails before COMMIT', () => {
   it('leaves nothing in doubt: signing goes on without reading the database', async () => {
     const { store, pool, rows } = await opened();
