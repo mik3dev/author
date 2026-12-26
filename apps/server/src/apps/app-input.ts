@@ -42,7 +42,7 @@ export function parseAppInput(
 ): { ok: true; value: AppInput } | { ok: false; errors: AppInputErrors } {
   const draft = readForm(form);
   const { name, type } = draft;
-  const errors = errorsOf(draft);
+  const errors = { ...lostFields(form, type), ...errorsOf(draft) };
   if (name === undefined || type === undefined || Object.keys(errors).length > 0) {
     return { ok: false, errors };
   }
@@ -63,6 +63,18 @@ function readForm(form: Record<string, unknown>): Draft {
     // A checkbox: absent when it is not checked.
     refreshEnabled: signsIn && formField(form, 'refreshEnabled') === 'on',
   };
+}
+
+/**
+ * An error for every field that did not arrive exactly once. An empty one is an answer; a lost one is
+ * not, and read as empty it would change the app: without an audience, its tokens are for the issuer.
+ */
+function lostFields(form: Record<string, unknown>, type: AppType | undefined): AppInputErrors {
+  const always = ['audience', 'extraScopes'] as const;
+  const uris = ['redirectUris', 'postLogoutRedirectUris'] as const;
+  const expected = type === 'service' ? always : [...always, ...uris];
+  const lost = expected.filter(name => formField(form, name) === undefined);
+  return Object.fromEntries(lost.map(name => [name, 'Send this field once, even if it is empty.']));
 }
 
 /** The different entries of a textarea. */

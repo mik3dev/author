@@ -12,7 +12,13 @@ const web: Form = {
   extraScopes: '',
   refreshEnabled: 'on',
 };
-const service: Form = { name: 'Worker', type: 'service', audience: 'https://api.example' };
+// Without the URI fields: the form of a service app has none.
+const service: Form = {
+  name: 'Worker',
+  type: 'service',
+  audience: 'https://api.example',
+  extraScopes: '',
+};
 
 const baseOf = ({ type }: Form): Form => (type === 'service' ? service : web);
 
@@ -67,6 +73,24 @@ describe('parseAppInput', () => {
   it('reads refreshEnabled as a checkbox', () => {
     expect(valueOf({ refreshEnabled: undefined }).refreshEnabled).toBe(false);
     expect(valueOf({ refreshEnabled: 'on' }).refreshEnabled).toBe(true);
+  });
+
+  // Read as empty, it would change the app without a word: no audience means the issuer's.
+  it.each(['redirectUris', 'postLogoutRedirectUris', 'audience', 'extraScopes'])(
+    'refuses a form where %s does not arrive exactly once',
+    field => {
+      expect(Object.keys(errorsOf({ [field]: undefined }))).toEqual([field]);
+      expect(Object.keys(errorsOf({ [field]: [web[field], web[field]] }))).toEqual([field]);
+      expect(Object.keys(errorsOf({ [field]: undefined, type: 'spa' })).sort()).toEqual(
+        [field, 'type'].sort(),
+      );
+    },
+  );
+
+  it('needs the fields of a service app once too, but not those of the URIs', () => {
+    expect(errorsOf(service)).toEqual({});
+    expect(Object.keys(errorsOf({ ...service, extraScopes: undefined }))).toEqual(['extraScopes']);
+    expect(Object.keys(errorsOf({ ...service, audience: undefined }))).toEqual(['audience']);
   });
 
   it('gives a service app no URIs and no refresh tokens, whatever the form says', () => {
