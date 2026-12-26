@@ -155,4 +155,16 @@ describe('library gaps in sessions', () => {
       await expect(auth.refreshSession(refreshToken)).rejects.toThrow('Unauthorized');
     }
   });
+
+  it('G17: a refresh that cannot store its new token has used the old one, and the retry is a replay', async () => {
+    const revokeFamily = vi.spyOn(store, 'revokeFamily');
+    const { refreshToken } = await auth.issueSession('u17', { amr: ['pwd'] });
+    const save = vi.spyOn(store, 'save').mockRejectedValueOnce(new Error('store gone'));
+    await expect(auth.refreshSession(refreshToken)).rejects.toThrow('store gone');
+    expect(revokeFamily).not.toHaveBeenCalled();
+    await expect(auth.refreshSession(refreshToken)).rejects.toThrow('Unauthorized');
+    expect(revokeFamily).toHaveBeenCalledOnce(); // what the library does with a replay
+    save.mockRestore();
+    revokeFamily.mockRestore();
+  });
 });
