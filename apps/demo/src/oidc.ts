@@ -27,8 +27,10 @@ export interface DecodedToken {
 }
 
 /**
- * A login that worked. The tokens are for "Call API", "Refresh token" and "Log out", and stay in
- * the memory of the demo: never in a page, a log or a cookie. A page shows what `decode` reads.
+ * A login that worked. The tokens are for "Call API", "Refresh token" and "Log out", and are never
+ * in a page, a log or a cookie: a page shows what `decode` reads. The access token and the refresh
+ * token go only from the memory of the demo to author and the API. The ID token also passes through
+ * the browser, in the address of `endSessionUrl`.
  */
 export interface LoginResult {
   /** The client that signed in, for the requests that follow. */
@@ -112,23 +114,7 @@ export function decode(token: string): DecodedToken | undefined {
   }
 }
 
-/** What to call the user, from `/userinfo`: their name, else their email, else their subject. */
-async function nameOf(
-  provider: client.Configuration,
-  accessToken: string,
-  subject: string,
-): Promise<string> {
-  try {
-    const { name, email } = await client.fetchUserInfo(provider, accessToken, subject);
-    // openid-client checks only `sub`: the rest is whatever was sent.
-    const texts = [name, email].filter(value => typeof value === 'string');
-    return texts.find(text => text.trim() !== '') ?? subject;
-  } catch (error) {
-    throw new UserInfoError('No answer from /userinfo to use', { cause: error });
-  }
-}
-
-/** Takes what author sent to the callback, exchanges the code, and asks who signed in. */
+/** Takes what author sent to the callback and exchanges the code. `withName` is the last step. */
 export async function finishLogin(pending: PendingLogin, callback: URL): Promise<LoginResult> {
   const tokens = await client.authorizationCodeGrant(pending.provider, callback, {
     pkceCodeVerifier: pending.codeVerifier,
@@ -140,12 +126,28 @@ export async function finishLogin(pending: PendingLogin, callback: URL): Promise
   const { sub } = tokens.claims() as client.IDToken;
   return {
     provider: pending.provider,
-    name: await nameOf(pending.provider, tokens.access_token, sub),
+    name: sub,
     scope: tokens.scope ?? SCOPE, // left out when it is what was asked for
     idToken: tokens.id_token as string,
     accessToken: tokens.access_token,
     refreshToken: tokens.refresh_token,
   };
+}
+
+/**
+ * Asks `/userinfo` what to call the user: their name, else their email, else still their subject.
+ * Not a part of `finishLogin`, because when this fails somebody has to give the tokens back.
+ */
+export async function withName(login: LoginResult): Promise<LoginResult> {
+  const { provider, accessToken, name: subject } = login;
+  try {
+    const { name, email } = await client.fetchUserInfo(provider, accessToken, subject);
+    // openid-client checks only `sub`: the rest is whatever was sent.
+    const texts = [name, email].filter(value => typeof value === 'string');
+    return { ...login, name: texts.find(text => text.trim() !== '') ?? subject };
+  } catch (error) {
+    throw new UserInfoError('No answer from /userinfo to use', { cause: error });
+  }
 }
 
 /** New tokens for the refresh token, which works once: never call this twice with the same one. */

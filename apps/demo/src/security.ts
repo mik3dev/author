@@ -29,7 +29,13 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 // GAP(G9): a copy of the copy in apps/server/src/http/csrf.guard.ts. Close both together.
 
-/** The rule of author's own CSRF guard: a post has to come from a page of the demo. */
+/**
+ * The rule of author's own CSRF guard: a post has to come from a page of the demo.
+ *
+ * It holds for the API too, which only reads today. A POST there would be refused to every caller
+ * that is not a page of the demo, even with a good token. A token in a header needs no such guard,
+ * because no browser sends it by itself: leave routes that take only that out of this one.
+ */
 export class CsrfGuard implements CanActivate {
   constructor(private readonly origin: string) {}
 

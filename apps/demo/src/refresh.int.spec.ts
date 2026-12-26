@@ -9,7 +9,9 @@ import {
   familiesOf,
   holdAnswer,
   loginOf,
+  pathOf,
   signedIn,
+  signInAt,
   startDemo,
 } from '../test/demo.js';
 import { Sessions } from './sessions.js';
@@ -164,6 +166,45 @@ describe('"Refresh token"', () => {
     const { text } = await request(demo.address).get('/').set('cookie', cookie);
     expect(text).not.toContain('Hello,');
     expect(text).not.toContain(app.clientId);
+    expect(await familiesOf(server, account)).toEqual({ all: 1, revoked: 1 });
+  });
+
+  it.each<[string, string, string]>([
+    ['"Refresh token", then "Test login again"', '/token', '/refresh'],
+    ['"Test login again", then "Refresh token"', '/.well-known/openid-configuration', '/login'],
+  ])('lets both go on when they overlap: %s', async (_, held, slow) => {
+    const { account, author, browser, cookie, held: login } = await signedIn(server, demo);
+    const before = login();
+    const answer = holdAnswer(held);
+    const first = press(slow, cookie);
+    await answer.served;
+    const second = await press(slow === '/login' ? '/refresh' : '/login', cookie);
+    answer.release();
+    const answers = [await first, second];
+    expect(answers.map(({ status }) => status)).toEqual([303, 303]);
+    // "Back" in the browser: signed in, with tokens that work.
+    expect((await browser.get('/')).text).toContain('Refreshed at');
+    expect(login().refreshToken).not.toBe(before.refreshToken);
+    expect(await familiesOf(server, account)).toEqual({ all: 1, revoked: 0 });
+    await browser.post('/refresh').expect(303).expect('location', '/');
+    // And the login that was started can still come to its end.
+    const authorizationUrl = answers.find(({ headers }) => headers.location !== '/')?.headers
+      .location as string;
+    const callback = await signInAt(author, account, authorizationUrl);
+    await browser.get(pathOf(callback)).expect(303).expect('location', '/');
+    expect((await browser.get('/')).text).toContain('Hello,');
+  });
+
+  it('does not bring back a login that a failed "Test login again" has ended', async () => {
+    const { account, browser, cookie } = await signedIn(server, demo);
+    const token = holdAnswer('/token');
+    const refresh = press('/refresh', cookie);
+    await token.served;
+    vi.mocked(globalThis.fetch).mockRejectedValueOnce(new TypeError('fetch failed'));
+    expect((await press('/login', cookie)).status).toBe(502);
+    token.release();
+    expect((await refresh).headers.location).toBe('/');
+    expect((await browser.get('/')).text).not.toContain('Hello,');
     expect(await familiesOf(server, account)).toEqual({ all: 1, revoked: 1 });
   });
 

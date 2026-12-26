@@ -6,6 +6,10 @@ import { BearerChallengeFilter } from './bearer-challenge.filter.js';
  * The demo as an API: a separate thing from its pages, that knows nothing of their sessions. It
  * takes access tokens of author for this audience, from any app. Nothing here says so: the global
  * guard of `AuthenticationClientModule` checks every route that is not marked `@Public()`.
+ *
+ * Before you copy this: the guard says that the token is good, not what it may do.
+ * - `sub` is not always a person. In a token that an app got for itself it is the app's client id.
+ * - Nobody checks the scope here. A route that needs one has to look at `token.scope`.
  */
 @Controller('api')
 @UseFilters(BearerChallengeFilter)

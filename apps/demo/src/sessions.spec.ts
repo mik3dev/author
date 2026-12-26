@@ -48,6 +48,28 @@ describe('the sessions', () => {
     expect(sessions.get(id)).toBeUndefined();
   });
 
+  it('keeps only the address of one that logged out, for as long as it would have lived', () => {
+    vi.useFakeTimers();
+    const sessions = new Sessions(1000);
+    const id = sessions.create(session('a'));
+    expect(sessions.exitOf(id)).toBeUndefined();
+    vi.advanceTimersByTime(999);
+    sessions.leave(id, 'https://author.example/end-session');
+    expect(sessions.exitOf(id)).toBe('https://author.example/end-session');
+    expect(sessions.get(id)).toBeUndefined();
+    sessions.replace(id, session('a')); // whoever comes late does not bring it back
+    expect(sessions.get(id)).toBeUndefined();
+    expect(sessions.exitOf(id)).toBe('https://author.example/end-session');
+    vi.advanceTimersByTime(1);
+    expect(sessions.exitOf(id)).toBeUndefined();
+    sessions.leave('other', 'https://author.example/end-session');
+    expect([sessions.size, sessions.exitOf('other'), sessions.exitOf(undefined)]).toEqual([
+      0,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('drops the oldest beyond the maximum', () => {
     const sessions = new Sessions(1000, 2);
     const ids = ['a', 'b', 'c'].map(name => sessions.create(session(name)));

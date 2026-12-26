@@ -2,12 +2,17 @@ import { randomBytes } from 'node:crypto';
 import type { Credentials, LoginResult, PendingLogin } from './oidc.js';
 
 /**
- * What the demo keeps about one browser: the pasted credentials, and a login on its way or its
- * outcome, tokens included. The browser gets only the id. Never changed, only replaced: so whoever
- * waited for author can tell whether the session is still the one they started from.
+ * What the demo keeps about one browser: the pasted credentials, a login on its way, and the last
+ * one that worked, tokens included. The browser gets only the id.
+ *
+ * Never changed, only replaced. Whoever waited for author has to look again, because other clicks
+ * may have come first: a login whether `attempt` is still its own, a refresh whether `result` is
+ * still the one that it is for. Each leaves the other's part as it finds it.
  */
 export interface DemoSession {
   credentials: Credentials;
+  /** Which login is the latest: each one that starts puts its own here. */
+  attempt?: symbol;
   pending?: PendingLogin;
   result?: LoginResult;
 }
@@ -16,7 +21,10 @@ const TTL_MS = 60 * 60 * 1000;
 const MAX_SESSIONS = 1000;
 
 interface Entry {
-  session: DemoSession;
+  /** None any more after "Log out". */
+  session?: DemoSession;
+  /** After "Log out": where its browser has to go. */
+  exit?: string;
   expiresAt: number;
 }
 
@@ -48,21 +56,36 @@ export class Sessions {
   }
 
   get(id: string | undefined): DemoSession | undefined {
-    const entry = id === undefined ? undefined : this.entries.get(id);
-    if (id === undefined || entry === undefined) return undefined;
-    if (entry.expiresAt > Date.now()) return entry.session;
-    this.entries.delete(id);
-    return undefined;
+    return this.live(id)?.session;
   }
 
   /** Changes what a live session holds; it expires when it would have. */
   replace(id: string, session: DemoSession): void {
-    const entry = this.entries.get(id);
-    if (entry) this.entries.set(id, { ...entry, session });
+    const entry = this.live(id);
+    if (entry?.session) this.entries.set(id, { ...entry, session });
+  }
+
+  /** Ends a session, and keeps for the rest of its time only where its browser has to go. */
+  leave(id: string, exit: string): void {
+    const entry = this.live(id);
+    if (entry) this.entries.set(id, { exit, expiresAt: entry.expiresAt });
+  }
+
+  /** Where the browser of a session that ended with `leave` has to go. */
+  exitOf(id: string | undefined): string | undefined {
+    return this.live(id)?.exit;
   }
 
   remove(id: string | undefined): void {
     if (id !== undefined) this.entries.delete(id);
+  }
+
+  private live(id: string | undefined): Entry | undefined {
+    const entry = id === undefined ? undefined : this.entries.get(id);
+    if (id === undefined || entry === undefined) return undefined;
+    if (entry.expiresAt > Date.now()) return entry;
+    this.entries.delete(id);
+    return undefined;
   }
 
   /** All live as long, and a replacement keeps its place: the entries are in the order they expire. */

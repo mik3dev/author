@@ -12,9 +12,11 @@ import {
   finishLogin,
   LOGGED_OUT,
   type LoginResult,
+  type PendingLogin,
   refreshLogin,
   revokeLogin,
   startLogin,
+  withName,
 } from './oidc.js';
 import { type DemoSession, Sessions } from './sessions.js';
 
@@ -42,10 +44,10 @@ const signedIn = (login: LoginResult, answer?: ApiAnswer) => ({
   tokens: [shown('Access token', login.accessToken), shown('ID token', login.idToken)],
 });
 
-type Refreshable = DemoSession & { result: LoginResult & { refreshToken: string } };
+type Refreshable = LoginResult & { refreshToken: string };
 
-const canRefresh = (session: DemoSession | undefined): session is Refreshable =>
-  session?.result?.refreshToken !== undefined;
+const canRefresh = (login: LoginResult | undefined): login is Refreshable =>
+  login?.refreshToken !== undefined;
 
 /** The pages have sessions of their own, and take no access tokens. */
 @Public()
@@ -94,27 +96,29 @@ export class PagesController {
         text: 'The demo needs the client ID of the app that you registered in author.',
       });
     }
-    const typed = field(req, 'client_id') !== undefined;
-    // What this attempt puts in the session, and how it knows later that it is still the latest.
-    const attempt: DemoSession = { credentials, result: typed ? undefined : session?.result };
-    const id = this.keep(res, current, typed, attempt);
+    const attempt = Symbol('login');
+    const id = this.keep(res, current, field(req, 'client_id') !== undefined, {
+      credentials,
+      attempt,
+      result: session?.result,
+    });
     try {
       // ponytail: one pending login per session, so with two tabs only the last one works. Keep the
       // pending logins keyed by `state` if that ever matters.
       const { url, pending } = await startLogin(this.config, credentials);
-      if (this.sessions.get(id) === attempt) this.sessions.replace(id, { ...attempt, pending });
+      const latest = this.latest(id, attempt);
+      if (latest) this.sessions.replace(id, { ...latest, pending });
       res.redirect(303, url.href);
     } catch (error) {
-      // Back to the form, unless a later attempt is on its way.
-      if (this.sessions.get(id) === attempt) this.sessions.replace(id, { credentials });
+      this.backToForm(id, attempt);
       this.failLogin(res, error);
     }
   }
 
   /**
    * Credentials typed in the form get a new session, and the old one ends: nothing of an earlier
-   * login stays. "Test login again" keeps its session, so that the second request of a double click,
-   * which comes with the same cookie, still finds the credentials.
+   * login stays, and its tokens go back. "Test login again" keeps its session, so that the second
+   * request of a double click, which comes with the same cookie, still finds the credentials.
    */
   private keep(
     res: Response,
@@ -127,7 +131,22 @@ export class PagesController {
       return current;
     }
     this.sessions.remove(current);
-    return this.newSession(res, session);
+    this.forget(session.result);
+    return this.newSession(res, { ...session, result: undefined });
+  }
+
+  /** The session, while this login is the latest one in it. */
+  private latest(id: string | undefined, attempt: symbol): DemoSession | undefined {
+    const session = this.sessions.get(id);
+    return session?.attempt === attempt ? session : undefined;
+  }
+
+  /** After a login that failed: nobody is signed in, unless a later one is on its way. */
+  private backToForm(id: string, attempt: symbol): void {
+    const latest = this.latest(id, attempt);
+    if (!latest) return;
+    this.sessions.replace(id, { credentials: latest.credentials });
+    this.forget(latest.result);
   }
 
   @Get('callback')
@@ -138,36 +157,51 @@ export class PagesController {
     const query = req.originalUrl.indexOf('?');
     const url = new URL(`${this.config.publicUrl}/callback`);
     url.search = query === -1 ? '' : req.originalUrl.slice(query);
-    const pending = session?.pending;
+    if (!id || !session?.attempt || !session.pending) return this.fail(res, STALE_LOGIN);
+    const { attempt, pending } = session;
     // What to check comes from the session, never from the request.
-    if (!session || !pending || url.searchParams.get('state') !== pending.state) {
-      return this.fail(res, STALE_LOGIN);
-    }
-    const { credentials } = session;
-    const waiting: DemoSession = { credentials };
-    this.sessions.replace(id as string, waiting); // used once, whatever happens next
+    if (url.searchParams.get('state') !== pending.state) return this.fail(res, STALE_LOGIN);
+    this.sessions.replace(id, { ...session, pending: undefined }); // once, whatever happens next
     try {
-      const result = await finishLogin(pending, url);
-      if (this.sessions.get(id) === waiting) {
+      const result = await this.exchange(pending, url);
+      const latest = this.latest(id, attempt);
+      if (latest) {
         this.sessions.remove(id); // the id from before the login is worth nothing after it
-        this.newSession(res, { credentials, result });
+        this.newSession(res, { credentials: latest.credentials, result });
+        this.forget(latest.result); // from the login before this one
       } else {
         // "Start over", "Log out" or another login came during the exchange, and wins.
         await this.giveBack(result);
       }
       res.redirect(303, '/');
     } catch (error) {
+      this.backToForm(id, attempt);
       this.failLogin(res, error);
+    }
+  }
+
+  private async exchange(pending: PendingLogin, url: URL): Promise<LoginResult> {
+    const login = await finishLogin(pending, url);
+    try {
+      return await withName(login);
+    } catch (error) {
+      this.forget(login);
+      throw error;
     }
   }
 
   @Post('start-over')
   startOver(@Req() req: Request, @Res() res: Response): void {
-    this.sessions.remove(readCookie(req, this.config));
+    const id = readCookie(req, this.config);
+    const login = this.sessions.get(id)?.result;
+    this.sessions.remove(id);
+    this.forget(login);
     clearCookie(res, this.config);
     res.redirect(303, '/');
   }
 
+  // A GET only because this call reads: another site can send a browser here with its cookie. A call
+  // that changes something needs a POST, which `CsrfGuard` protects.
   @Get('call-api')
   async callApi(@Req() req: Request, @Res() res: Response): Promise<void> {
     const login = this.sessions.get(readCookie(req, this.config))?.result;
@@ -184,9 +218,9 @@ export class PagesController {
   @Post('refresh')
   async refresh(@Req() req: Request, @Res() res: Response): Promise<void> {
     const id = readCookie(req, this.config);
-    const session = this.sessions.get(id);
-    if (id === undefined || !canRefresh(session)) return res.redirect(303, '/'); // from an old page
-    const running = this.refreshes.get(id) ?? this.refreshNow(id, session);
+    const login = this.sessions.get(id)?.result;
+    if (id === undefined || !canRefresh(login)) return res.redirect(303, '/'); // from an old page
+    const running = this.refreshes.get(id) ?? this.refreshNow(id, login);
     this.refreshes.set(id, running);
     const failure = await running;
     if (failure) return this.fail(res, failure);
@@ -194,16 +228,23 @@ export class PagesController {
   }
 
   /** Never rejects: a failure is the page for everybody who waits. */
-  private async refreshNow(id: string, session: Refreshable): Promise<Failure | undefined> {
-    const isCurrent = (): boolean => this.sessions.get(id) === session;
+  private async refreshNow(id: string, login: Refreshable): Promise<Failure | undefined> {
+    // The login and not the whole session: a "Test login again" may have started meanwhile, and
+    // until it ends the user is signed in with this one.
+    const current = (): DemoSession | undefined => {
+      const session = this.sessions.get(id);
+      return session?.result === login ? session : undefined;
+    };
     try {
-      const result = await refreshLogin(session.result);
-      if (isCurrent()) this.sessions.replace(id, { ...session, result });
+      const result = await refreshLogin(login);
+      const session = current();
+      if (session) this.sessions.replace(id, { ...session, result });
       else await this.giveBack(result); // "Log out" or "Start over" came meanwhile, and wins
       return undefined;
     } catch (error) {
       this.logger.warn(`Refresh failed: ${codeOf(error)}`);
-      if (!isCurrent()) return undefined;
+      const session = current();
+      if (!session) return undefined;
       if (isSessionEnd(error)) this.sessions.replace(id, { ...session, result: undefined });
       return failureOf(error, 'refresh');
     } finally {
@@ -211,21 +252,40 @@ export class PagesController {
     }
   }
 
-  /** Here, and then in author. Its session would otherwise sign the next visitor in at once. */
+  /**
+   * Here, and then in author. Its session would otherwise sign the next visitor in at once.
+   *
+   * A browser follows only the answer to the last click. So what stays of the session is the way to
+   * author, for every click that is still to come, and the cookie that leads to it. For all other
+   * pages the login is over before the first wait.
+   *
+   * What this cannot end is an access token that is already out: the API checks it without asking
+   * author, and takes it until it expires. That is why they live for minutes.
+   */
   @Post('logout')
   async logout(@Req() req: Request, @Res() res: Response): Promise<void> {
     const id = readCookie(req, this.config);
-    const session = this.sessions.get(id);
-    const login = session?.result;
-    if (id !== undefined && login) {
-      // The same content in a new object: a refresh or a callback that is on its way sees that its
-      // session is gone, and the second request of a double click still finds where to go.
-      this.sessions.replace(id, { ...session });
-      await this.giveBack(login);
+    const login = this.sessions.get(id)?.result;
+    if (id === undefined || !login) return this.leave(res, id);
+    const exit = endSessionUrl(this.config, login).href;
+    this.sessions.leave(id, exit);
+    await this.giveBack(login);
+    res.redirect(303, exit);
+  }
+
+  /** A "Log out" without a login: the second click of two, or from an old page. */
+  private leave(res: Response, id: string | undefined): void {
+    const exit = this.sessions.exitOf(id);
+    if (exit === undefined) {
+      this.sessions.remove(id);
+      clearCookie(res, this.config);
     }
-    this.sessions.remove(id);
-    clearCookie(res, this.config);
-    res.redirect(303, login ? endSessionUrl(this.config, login).href : '/');
+    res.redirect(303, exit ?? '/');
+  }
+
+  /** Gives the tokens of a login back that is over, without making anybody wait for author. */
+  private forget(login: LoginResult | undefined): void {
+    if (login) void this.giveBack(login);
   }
 
   /** Revokes tokens that nobody will use. When it fails, what the user asked for happens anyway. */
