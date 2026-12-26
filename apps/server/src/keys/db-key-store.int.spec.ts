@@ -1,12 +1,16 @@
 import { randomBytes } from 'node:crypto';
 import { importKey, type KeyStore } from '@mik3dev/auth-crypto';
-import { createEnvelope, type Envelope, generateKek } from '@mik3dev/auth-envelope';
-import { Logger } from '@nestjs/common';
-import type { Pool } from 'pg';
-import { describe, expect, it, vi } from 'vitest';
-import { loseNextCommitReply } from '../../test/lost-commit.js';
-import { captureEvents } from '../../test/logs.js';
-import { usePgTestDb } from '../../test/test-db.js';
+import { generateKek } from '@mik3dev/auth-envelope';
+import { describe, expect, it } from 'vitest';
+import {
+  db,
+  envelope,
+  envelopeWith,
+  MINUTE,
+  RETIRE_AFTER_MS,
+  setup,
+  START,
+} from '../../test/keys.js';
 import { createPool } from '../db/pool.js';
 import {
   DbKeyStore,
@@ -16,35 +20,8 @@ import {
 } from './db-key-store.js';
 import { openOrCreateSecret } from './sealed-secrets.js';
 
-const db = usePgTestDb();
-
 const WRONG_KEK = 'the KEK does not open the keys stored in the database';
-const MINUTE = 60_000;
-const RETIRE_AFTER_MS = { access: 10 * MINUTE, id: 725 * MINUTE };
-const START = 1_800_000_000_000;
-
-const envelopeWith = (key: string): Envelope =>
-  createEnvelope({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }] });
-const envelope = envelopeWith(generateKek('aes-kw').key);
 const otherEnvelope = envelopeWith(generateKek('aes-kw').key);
-
-/** A database, a clock and stores of its own for each test: they run concurrently. */
-async function setup() {
-  const url = await db.freshUrl();
-  const pool = await db.freshPool(url);
-  const clock = { now: START };
-  return {
-    url,
-    pool,
-    clock,
-    open: (over: { pool?: Pool; envelope?: Envelope } = {}) =>
-      DbKeyStore.open(over.pool ?? pool, over.envelope ?? envelope, {
-        retireAfterMs: RETIRE_AFTER_MS,
-        now: () => clock.now,
-      }),
-    rows: async () => (await pool.query('SELECT * FROM signing_keys ORDER BY kid')).rows,
-  };
-}
 
 // Concurrent: most of the time goes into generating RSA keys.
 describe.concurrent('DbKeyStore', () => {
@@ -412,50 +389,6 @@ describe.concurrent('DbKeyStore', () => {
       drop = false;
       await store.rotate();
       await ownPool.end();
-    });
-  });
-
-  describe('a lost reply to COMMIT', () => {
-    it('loads the keys that the database has, before reporting the error', async () => {
-      const { open, pool } = await setup();
-      const store = await open();
-      const [, next] = await kids(store, 'access');
-      const [, idNext] = await kids(store, 'id');
-      loseNextCommitReply(pool);
-      await expect(store.rotate()).rejects.toThrow('reply to COMMIT lost');
-      vi.spyOn(pool, 'connect').mockImplementation(() => {
-        throw new Error('nothing is read any more');
-      });
-      expect(await activeKid(store.access)).toBe(next);
-      expect(await activeKid(store.id)).toBe(idNext);
-    });
-
-    it('signs nothing with the retired key while the database cannot be read', async () => {
-      const { open, pool } = await setup();
-      const store = await open();
-      const [, next] = await kids(store, 'access');
-      const [, idNext] = await kids(store, 'id');
-      const events = captureEvents('keys.rotated');
-      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
-      const down = () => Promise.reject(new Error('the database is down'));
-      loseNextCommitReply(pool);
-      // The reload after the rotation, and the one before each of the two signatures.
-      vi.mocked(pool.connect)
-        .mockImplementationOnce(down as never)
-        .mockImplementationOnce(down as never)
-        .mockImplementationOnce(down as never);
-
-      await expect(store.rotate()).rejects.toThrow('reply to COMMIT lost');
-      await expect(activeKid(store.access)).rejects.toThrow('the database is down');
-      await expect(activeKid(store.id)).rejects.toThrow('the database is down');
-      expect(await activeKid(store.access)).toBe(next);
-      expect(await activeKid(store.id)).toBe(idNext);
-      expect(warn).toHaveBeenCalledExactlyOnceWith('the signing keys could not be read again');
-      // The rotation that nobody could report as done is still in the logs.
-      // Only this store's: the tests beside this one log too.
-      expect(events().filter(({ accessKid }) => accessKid === next)).toEqual([
-        { event: 'keys.rotated', accessKid: next, idKid: idNext, unconfirmed: true },
-      ]);
     });
   });
 });
