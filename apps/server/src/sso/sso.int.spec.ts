@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { setTimeout } from 'node:timers/promises';
 import type { Pool } from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
@@ -225,6 +224,21 @@ describe('SsoService.start', () => {
     }
   });
 
+  it('binds a session that goes on to the new temporary password', async () => {
+    const userId = await addUser(true);
+    const first = await start(userId, { restricted: true });
+    await users.setPassword(userId, 'second temporary', true);
+    const second = await start(userId, {
+      restricted: true,
+      passwordHash: 'second temporary',
+      previous: first.cookieValue,
+    });
+    expect(second.session.sid).toBe(first.session.sid);
+    expect(await sso.findRestricted(second.cookieValue)).toMatchObject({
+      credentialHash: sha256Hex('second temporary'),
+    });
+  });
+
   it('refuses a session that does not match whether the password must change', async () => {
     await expect(start(await addUser(true))).rejects.toThrow(SessionRefused);
     await expect(start(await addUser(false), { restricted: true })).rejects.toThrow(SessionRefused);
@@ -240,7 +254,7 @@ describe('SsoService.start', () => {
         () => 'started',
         (error: unknown) => error,
       );
-      expect(await Promise.race([outcome, setTimeout(200, 'waiting')])).toBe('waiting');
+      await untilBlockedBy(pool, client);
       await client.query('COMMIT');
       expect(await outcome).toBeInstanceOf(SessionRefused);
     } finally {

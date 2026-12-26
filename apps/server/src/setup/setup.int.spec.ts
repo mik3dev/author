@@ -15,11 +15,11 @@ afterEach(async () => {
   await server.close();
 });
 
-const get = (path: string) => request(server.url).get(path).set('accept', 'text/html');
+const get = (path: string) => request(server.address).get(path).set('accept', 'text/html');
 let client = 0;
 // A new address per post: the rate limit is per IP.
 const post = (path: string, body: object, ip = `10.0.0.${++client}`) =>
-  request(server.url)
+  request(server.address)
     .post(path)
     .set('accept', 'text/html')
     .set('origin', server.url)

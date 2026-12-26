@@ -59,13 +59,12 @@ let addresses = 0;
 
 /** `POST /token` as an app does. From its own address each time: the limit is per address. */
 export function postToken(
-  { url }: Pick<TestServer, 'url'>,
+  { address }: Pick<TestServer, 'address'>,
   params: ParamChanges,
   headers: Record<string, string> = {},
 ) {
   const n = ++addresses;
-  // Not by name: among many parallel lookups of `localhost`, macOS now and then takes 5 seconds.
-  return request(url.replace('//localhost:', '//127.0.0.1:'))
+  return request(address)
     .post('/token')
     .set({ 'x-forwarded-for': `10.2.${n >> 8}.${n & 255}`, ...headers })
     .type('form')
@@ -88,7 +87,7 @@ export const exchangeParams = (
 });
 
 export const exchange = (
-  server: Pick<TestServer, 'url'>,
+  server: Pick<TestServer, 'address'>,
   scene: Scene,
   code: string,
   changes?: ParamChanges,

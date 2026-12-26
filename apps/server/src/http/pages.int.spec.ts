@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 const get = (path: string, accept = 'text/html') =>
-  request(server.url).get(path).set('accept', accept);
+  request(server.address).get(path).set('accept', accept);
 
 describe('pages', () => {
   it.each([
@@ -73,7 +73,7 @@ describe('pages', () => {
   });
 
   it('renders a page for a body it cannot parse', async () => {
-    const res = await request(server.url)
+    const res = await request(server.address)
       .post('/setup')
       .set('accept', 'text/html')
       .type('form')

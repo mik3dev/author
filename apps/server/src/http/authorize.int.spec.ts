@@ -180,7 +180,7 @@ describe('/authorize', () => {
   });
 
   it('accepts POST /authorize from another site', async () => {
-    const res = await fetch(`${server.url}/authorize`, {
+    const res = await fetch(`${server.address}/authorize`, {
       method: 'POST',
       redirect: 'manual',
       headers: { origin: 'https://app.example', 'sec-fetch-site': 'cross-site' },

@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { setTimeout } from 'node:timers/promises';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { appInput, CALLBACK, CHALLENGE } from '../../test/apps.js';
-import { loginUntilWaitedFor } from '../../test/locks.js';
+import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import type { AppInput } from '../apps/app-input.js';
@@ -227,23 +226,19 @@ describe('a completion that races a change', () => {
       edit,
     ]),
   ];
-  const isWaiting = async (promise: Promise<unknown>) =>
-    (await Promise.race([promise, setTimeout(150, 'waiting')])) === 'waiting';
-
   // The completion holds its locks: the change has to wait, sees the code, and removes it.
   it.each(RACES)('%s waits for the code, and removes it', async (_, change) => {
     const current = await scene();
     const create = codes.create.bind(codes);
     let changed: Promise<unknown> | undefined;
-    let waited = false;
     vi.spyOn(codes, 'create').mockImplementationOnce(async (grant, client) => {
       changed = change(current);
-      waited = await isWaiting(changed);
+      await untilBlockedBy(pool, client as PoolClient); // throws unless the change waits
       return create(grant, client);
     });
     expect(await flow.complete(current.id, current.session)).toContain('code=');
     await changed;
-    expect(waited).toBe(true);
+    expect(changed).toBeDefined();
     expect(await codesOf(current)).toEqual([]);
   });
 
@@ -274,7 +269,7 @@ describe('a completion that races a change', () => {
       await client.query('BEGIN');
       await client.query(sql, [key(current)]);
       const outcome = outcomeOf(flow.complete(current.id, current.session));
-      expect(await isWaiting(outcome)).toBe(true);
+      await untilBlockedBy(pool, client);
       await client.query('COMMIT');
       expect(await outcome).toBe(expected(current));
     } finally {

@@ -45,7 +45,7 @@ const expectUsable = (scene: Scene, code: string) => exchange(server, scene, cod
 
 describe('discovery', () => {
   it.each(DISCOVERY)('%s is the public metadata, as JSON', async path => {
-    const res = await request(server.url).get(path).set('accept', 'text/html').expect(200);
+    const res = await request(server.address).get(path).set('accept', 'text/html').expect(200);
     expect(res.headers['content-type']).toMatch(/^application\/json/);
     expect(res.body).toEqual(providerMetadata(server.url));
   });
@@ -64,6 +64,9 @@ describe('a login with openid-client', () => {
       algorithm: options.oauth2 ? 'oauth2' : 'oidc',
       // Plain http on loopback, and check the signature of the ID token against the JWKS.
       execute: [oidc.allowInsecureRequests, oidc.enableNonRepudiationChecks],
+      // Connects by address and keeps the issuer, like `server.address` for the other clients.
+      [oidc.customFetch]: (url, init) =>
+        fetch(url.replace(server.url, server.address), init as RequestInit),
     });
     const pkceCodeVerifier = oidc.randomPKCECodeVerifier();
     const [state, nonce] = [oidc.randomState(), oidc.randomNonce()];
@@ -321,7 +324,7 @@ describe('/token with a request that is not good', () => {
     const params = exchangeParams(scene, code);
     const query = new URLSearchParams(params as Record<string, string>).toString();
     const post = (path: string) =>
-      request(server.url).post(path).set('x-forwarded-for', '10.3.0.1');
+      request(server.address).post(path).set('x-forwarded-for', '10.3.0.1');
     for (const res of [
       await post('/token').send(params), // JSON
       await post('/token').type('text').send(query),

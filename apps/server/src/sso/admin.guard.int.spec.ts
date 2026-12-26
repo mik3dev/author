@@ -62,7 +62,7 @@ describe('AdminGuard', () => {
     expect(routes).toEqual(expect.arrayContaining([...PUBLIC, 'GET /console']));
     for (const route of routes.filter(name => !PUBLIC.includes(name))) {
       const [method, path] = route.split(' ') as [string, string];
-      const res = await fetch(server.url + path, {
+      const res = await fetch(server.address + path, {
         method,
         redirect: 'manual',
         headers: { origin: server.url },
@@ -86,7 +86,7 @@ describe('AdminGuard', () => {
   });
 
   it('treats HEAD like GET', async () => {
-    await request(server.url).head('/console').expect(303).expect('location', '/login');
+    await request(server.address).head('/console').expect(303).expect('location', '/login');
   });
 
   it('checks the user on every request: a demotion or a block takes effect at once', async () => {

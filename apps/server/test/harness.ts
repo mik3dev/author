@@ -18,7 +18,13 @@ const db = usePgTestDb();
 const SETUP_CODE = /^Setup code: (.+)$/;
 
 export interface TestServer {
+  /** The issuer: what appears in tokens, redirects and `Origin`. */
   url: string;
+  /**
+   * Where to connect to. Not by name: among many parallel lookups of `localhost`, macOS now and then
+   * takes 5 seconds.
+   */
+  address: string;
   app: NestExpressApplication;
   pool: Pool;
   /** The code of the log line; undefined when the server printed none. */
@@ -74,7 +80,8 @@ export async function startServer(
     });
     const { app, setupCode } = await boot({ ...config, ttl: { ...config.ttl, ...overrides } });
     const close = (): Promise<void> => app.close().finally(removeKek);
-    return { url, app, pool: app.get<Pool>(PG_POOL), setupCode, close };
+    const address = `http://127.0.0.1:${port}`;
+    return { url, address, app, pool: app.get<Pool>(PG_POOL), setupCode, close };
   } catch (error) {
     await removeKek();
     throw error;

@@ -10,10 +10,10 @@ export type Account = User & { password: string };
 let addresses = 0;
 
 /** Keeps cookies and sends what a browser sends. Each one has its own IP: the limits are per IP. */
-export function openBrowser({ url }: Pick<TestServer, 'url'>): Browser {
+export function openBrowser({ url, address }: Pick<TestServer, 'url' | 'address'>): Browser {
   const n = ++addresses;
   return request
-    .agent(url)
+    .agent(address)
     .set('accept', 'text/html')
     .set('origin', url)
     .set('x-forwarded-for', `10.1.${n >> 8}.${n & 255}`);
