@@ -56,10 +56,32 @@ export const changePassword = (
     .type('form')
     .send({ password, ...hidden });
 
-/** Where the page after a login for an app goes on: its refresh and its link say the same. */
+/** Where a page that goes on by itself leads: its refresh and its link say the same. */
 export function continuation({ text }: { text: string }): string {
   const refresh = /<meta http-equiv="refresh" content="0;url=([^"]*)">/.exec(text)?.[1];
   const link = /<a href="([^"]*)">Continue<\/a>/.exec(text)?.[1];
   if (refresh === undefined || refresh !== link) throw new Error('not a page that continues');
-  return refresh.replaceAll('&#x3D;', '=');
+  return unescapeHtml(refresh);
 }
+
+const ENTITIES = new Map([
+  ['&#x3D;', '='],
+  ['&#x27;', "'"],
+  ['&#x60;', '`'],
+  ['&quot;', '"'],
+  ['&lt;', '<'],
+  ['&gt;', '>'],
+  ['&amp;', '&'],
+]);
+
+/** What the templates escape, as the browser reads it. */
+const unescapeHtml = (text: string): string =>
+  text.replace(/&(?:#x(?:3D|27|60)|quot|lt|gt|amp);/g, entity => ENTITIES.get(entity)!);
+
+/** What the form of a page sends without anybody typing. */
+export const hiddenFields = ({ text }: { text: string }): Record<string, string> =>
+  Object.fromEntries(
+    [...text.matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)">/g)].map(
+      ([, name, value]) => [name!, unescapeHtml(value!)],
+    ),
+  );

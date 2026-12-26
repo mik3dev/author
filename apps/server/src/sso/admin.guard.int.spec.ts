@@ -13,14 +13,18 @@ const PUBLIC = [
   'GET /.well-known/oauth-authorization-server', // what apps configure themselves with
   'GET /.well-known/openid-configuration', // the same document
   'GET /authorize', // apps send browsers here; the login comes after
+  'GET /end-session', // ends only the session of its own cookie, with a hint for it, or asks
   'GET /healthz',
   'GET /login',
   'GET /login/password', // checks the restricted session itself
+  'GET /logout', // only sends to /end-session
   'GET /setup', // needs the setup code
   'GET /userinfo', // checks an access token itself
   'POST /authorize', // the same, from a form of the app
+  'POST /end-session', // only sends to the same with GET
   'POST /login',
   'POST /login/password',
+  'POST /logout', // ends only the session of its own cookie
   'POST /revoke', // authenticates the app itself
   'POST /setup',
   'POST /token', // authenticates the app itself

@@ -1,0 +1,159 @@
+import { Controller, Get, Inject, Post, Redirect, Req, Res } from '@nestjs/common';
+import { Public } from '@mik3dev/nestjs-auth';
+import type { Request, Response } from 'express';
+import { type AppRecord, AppsRepository } from '../apps/apps.repository.js';
+import { SERVER_CONFIG, type ServerConfig } from '../config.js';
+import { logEvent } from '../events.js';
+import { DbKeyStore } from '../keys/db-key-store.js';
+import { OAuthError } from '../oauth/errors.js';
+import { sentOnce } from '../oauth/params.js';
+import { withParams } from '../oauth/redirect-uri.js';
+import { clearSsoCookie, readSsoCookie } from '../sso/cookie.js';
+import { type EndedSession, SsoService } from '../sso/sso.service.js';
+import { verifyForKnownAudience } from '../tokens/known-audience.js';
+import { UsersRepository } from '../users/users.repository.js';
+import { CrossSite } from './csrf.guard.js';
+import { PageException } from './error-pages.filter.js';
+import { paramsOf } from './params.js';
+
+/** What a valid `id_token_hint` says. */
+interface Hint {
+  app: AppRecord;
+  sid: string;
+}
+
+/** A request to sign out, checked. */
+interface LogoutRequest {
+  app: AppRecord | undefined;
+  /** Registered for `app`. */
+  redirectUri: string | undefined;
+  state: string | undefined;
+}
+
+const PATH = '/end-session';
+// The ones that mean something here. A form of another site may send more, and they go no further.
+const PARAMETERS = ['id_token_hint', 'client_id', 'post_logout_redirect_uri', 'state'];
+
+const refused = (text: string): PageException =>
+  new PageException(400, { title: 'This app cannot sign you out', text });
+
+/** Throws the page for a repeated parameter. */
+function readParams(req: Request): URLSearchParams {
+  try {
+    return sentOnce(paramsOf(req));
+  } catch (error) {
+    throw error instanceof OAuthError ? refused(error.description) : error;
+  }
+}
+
+const returnUrl = ({ redirectUri, state }: LogoutRequest): string | undefined =>
+  redirectUri === undefined ? undefined : withParams(redirectUri, { state });
+
+/** Where apps send browsers to sign out (OpenID Connect RP-Initiated Logout 1.0). */
+@Public()
+@Controller()
+export class EndSessionController {
+  constructor(
+    private readonly apps: AppsRepository,
+    private readonly users: UsersRepository,
+    private readonly sso: SsoService,
+    private readonly keys: DbKeyStore,
+    @Inject(SERVER_CONFIG) private readonly config: Pick<ServerConfig, 'issuer' | 'secureCookies'>,
+  ) {}
+
+  /** Signs out at once only with a hint for the session of this browser. Otherwise it asks. */
+  @Get('end-session')
+  async endSession(@Req() req: Request, @Res() res: Response): Promise<void> {
+    const params = readParams(req);
+    const hint = await this.readHint(params.get('id_token_hint'));
+    const request = await this.check(params, hint?.app);
+    const cookie = readSsoCookie(req, this.config);
+    const ended = hint && (await this.sso.endHinted(cookie, hint.sid));
+    if (ended === undefined) {
+      const session = await this.sso.find(cookie);
+      const user = session && (await this.users.findById(session.userId));
+      if (user !== undefined) return this.ask(res, request, user.email);
+    }
+    this.signedOut(res, request, ended);
+    const url = returnUrl(request);
+    if (url === undefined) return this.donePage(res);
+    res.redirect(303, url);
+  }
+
+  /** The same with GET: a post from another site does not carry the cookie, and what follows does. */
+  @Post('end-session')
+  @CrossSite()
+  repeat(@Req() req: Request, @Res() res: Response): void {
+    const sent = [...readParams(req)].filter(([name]) => PARAMETERS.includes(name));
+    res.redirect(303, withParams(PATH, Object.fromEntries(sent)));
+  }
+
+  /**
+   * The answer to the question, and the button of the console. Never a redirect to the app: browsers
+   * hold every redirect after a form to `form-action`. A page of ours goes there instead.
+   */
+  @Post('logout')
+  async logout(@Req() req: Request, @Res() res: Response): Promise<void> {
+    const request = await this.check(readParams(req)); // a hidden field is input too
+    this.signedOut(res, request, await this.sso.end(readSsoCookie(req, this.config)));
+    this.donePage(res, returnUrl(request));
+  }
+
+  /** The address of the form post, asked for again. */
+  @Get('logout')
+  @Redirect(PATH, 303)
+  leave(): void {}
+
+  /** Undefined for anything but a live ID token of ours, for an app that may send browsers here. */
+  private async readHint(token: string | null): Promise<Hint | undefined> {
+    if (token === null) return undefined;
+    const claims = await verifyForKnownAudience(token, this.keys.id, {
+      issuer: this.config.issuer,
+      typ: 'JWT',
+      isKnown: async aud => (await this.apps.findForSignIn(aud)) !== undefined,
+    });
+    if (typeof claims?.aud !== 'string' || typeof claims.sid !== 'string') return undefined;
+    const app = await this.apps.findForSignIn(claims.aud);
+    return app && { app, sid: claims.sid };
+  }
+
+  /** Throws the page of a request that nothing is done for. `hinted` is the app of a valid hint. */
+  private async check(params: URLSearchParams, hinted?: AppRecord): Promise<LogoutRequest> {
+    const clientId = params.get('client_id');
+    if (hinted !== undefined && clientId !== null && clientId !== hinted.clientId) {
+      throw refused('The id_token_hint was issued to another application than the client_id.');
+    }
+    const app = hinted ?? (clientId === null ? undefined : await this.apps.findForSignIn(clientId));
+    if (clientId !== null && app === undefined) throw refused('The application is unknown.');
+    const redirectUri = params.get('post_logout_redirect_uri') ?? undefined;
+    if (redirectUri !== undefined && app === undefined) {
+      throw refused(
+        'A post_logout_redirect_uri needs a client_id, or an id_token_hint that has not expired.',
+      );
+    }
+    if (redirectUri !== undefined && !app?.postLogoutRedirectUris.includes(redirectUri)) {
+      throw refused('The post_logout_redirect_uri is not registered for this application.');
+    }
+    return { app, redirectUri, state: params.get('state') ?? undefined };
+  }
+
+  private ask(res: Response, { app, redirectUri, state }: LogoutRequest, email: string): void {
+    const fields = { clientId: app?.clientId, redirectUri, state };
+    res.render('logout', { title: 'Sign out?', email, appName: app?.name, ...fields });
+  }
+
+  /** `ended` is undefined when nobody was signed in. */
+  private signedOut(res: Response, { app }: LogoutRequest, ended: EndedSession | undefined): void {
+    clearSsoCookie(res, this.config);
+    if (ended === undefined) return;
+    logEvent('logout', { ...ended, ...(app !== undefined && { clientId: app.clientId }) });
+  }
+
+  /** With `next`, a page that goes on to it by itself. */
+  private donePage(res: Response, next?: string): void {
+    const words = next
+      ? { text: 'Taking you back to your app.', link: { href: next, label: 'Continue' } }
+      : { text: 'You can close this page.', link: { href: '/login', label: 'Sign in' } };
+    res.status(200).render('message', { title: 'You are signed out', ...words, refresh: next });
+  }
+}

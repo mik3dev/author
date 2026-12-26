@@ -36,6 +36,15 @@ export class AppsRepository {
     return this.select(this.pool, id, '');
   }
 
+  /**
+   * An app that may send browsers here. A disabled or service app counts as unknown, so that a page
+   * does not tell them apart.
+   */
+  async findForSignIn(id: string): Promise<AppRecord | undefined> {
+    const app = await this.findByClientId(id);
+    return app?.disabled || app?.type === 'service' ? undefined : app;
+  }
+
   /** The app as it is now. It cannot change until the transaction of `client` ends. */
   hold(client: PoolClient, id: string): Promise<AppRecord | undefined> {
     return this.select(client, id, 'FOR SHARE');

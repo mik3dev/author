@@ -2,7 +2,7 @@ import type { OAuthClient } from './client.js';
 import { OAuthError, type OAuthErrorCode } from './errors.js';
 import { checkResource, sentOnce } from './params.js';
 import { isS256Challenge } from './pkce.js';
-import { matchesRedirectUri } from './redirect-uri.js';
+import { matchesRedirectUri, withParams } from './redirect-uri.js';
 import { allowedScopes, resolveScope } from './scope.js';
 
 export interface AuthorizationRequest {
@@ -68,18 +68,11 @@ export function isStillValid(
   );
 }
 
-/** Appended as text: parsing and re-serializing would change what the app registered. */
-export function authorizationResponseUrl(
+export const authorizationResponseUrl = (
   redirectUri: string,
   issuer: string,
   params: Record<string, string | undefined>,
-): string {
-  const defined = Object.entries({ ...params, iss: issuer }).filter(
-    (entry): entry is [string, string] => entry[1] !== undefined,
-  );
-  const separator = !redirectUri.includes('?') ? '?' : /[?&]$/.test(redirectUri) ? '' : '&';
-  return `${redirectUri}${separator}${new URLSearchParams(defined).toString()}`;
-}
+): string => withParams(redirectUri, { ...params, iss: issuer });
 
 /**
  * A login made after the request was created was made for it, so it satisfies `prompt=login` and any

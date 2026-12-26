@@ -66,11 +66,9 @@ export class AuthorizeController {
     }
   }
 
-  /** A disabled or service app counts as unknown, so the page does not tell them apart. */
   private async clientOf(params: URLSearchParams): Promise<OAuthClient | undefined> {
     // An empty value counts as omitted, as in the validator.
     const id = params.getAll('client_id').find(value => value !== '');
-    const app = id === undefined ? undefined : await this.apps.findByClientId(id);
-    return app?.disabled || app?.type === 'service' ? undefined : app;
+    return id === undefined ? undefined : this.apps.findForSignIn(id);
   }
 }

@@ -174,7 +174,7 @@ Two fields were not in the sketch the owner approved [call]. Without "API audien
 | `GET, POST /end-session` | OIDC RP-initiated logout |
 | `GET /.well-known/openid-configuration` | The same document is served at `/.well-known/oauth-authorization-server` |
 | `GET /.well-known/jwks.json` | Served by the library's controller |
-| `/login`, `/setup`, `/console/*` | HTML |
+| `/login`, `/logout`, `/setup`, `/console/*` | HTML |
 
 CORS is enabled on `/token`, `/userinfo`, `/revoke`, discovery and JWKS, without credentials, for the origins of the redirect URIs registered by SPA/native apps.
 

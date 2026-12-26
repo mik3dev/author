@@ -37,6 +37,16 @@ export function matchesRedirectUri(requested: string, client: OAuthClient): bool
   return client.redirectUris.some(registered => withoutLoopbackPort(registered) === portless);
 }
 
+/** Appended as text: parsing and re-serializing would change what the app registered. */
+export function withParams(uri: string, params: Record<string, string | undefined>): string {
+  const defined = Object.entries(params).filter(
+    (entry): entry is [string, string] => entry[1] !== undefined,
+  );
+  if (defined.length === 0) return uri;
+  const separator = !uri.includes('?') ? '?' : /[?&]$/.test(uri) ? '' : '&';
+  return `${uri}${separator}${new URLSearchParams(defined).toString()}`;
+}
+
 function withoutLoopbackPort(uri: string): string {
   return uri.replace(PORT_OF_LOOPBACK_IP, '$1');
 }

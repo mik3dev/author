@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { client } from '../../test/oauth-client.js';
-import { isRegistrableRedirectUri, matchesRedirectUri } from './redirect-uri.js';
+import { isRegistrableRedirectUri, matchesRedirectUri, withParams } from './redirect-uri.js';
 
 const long = (length: number) => 'https://app.example/'.padEnd(length, 'a');
 
@@ -107,5 +107,18 @@ describe('matchesRedirectUri', () => {
     const redirectUris = ['https://a.example/cb', 'https://b.example/cb'];
     expect(matchesRedirectUri('https://b.example/cb', client({ redirectUris }))).toBe(true);
     expect(matchesRedirectUri('https://b.example/cb', client())).toBe(false);
+  });
+});
+
+describe('withParams', () => {
+  it.each([
+    ['https://a.example/out', 'https://a.example/out?state=a+%26b'],
+    ['https://A.example?q=%20', 'https://A.example?q=%20&state=a+%26b'],
+    ['https://a.example/out?', 'https://a.example/out?state=a+%26b'],
+    ['com.example.app:/out', 'com.example.app:/out?state=a+%26b'],
+  ])('adds to %s what is defined, and nothing when nothing is', (uri, expected) => {
+    expect(withParams(uri, { state: 'a &b', other: undefined })).toBe(expected);
+    expect(withParams(uri, { state: undefined })).toBe(uri);
+    expect(withParams(uri, {})).toBe(uri);
   });
 });
