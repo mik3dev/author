@@ -1,7 +1,14 @@
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { Logger } from '@nestjs/common';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { addApp, appInput, authorizeParams, authorizeUrl, CALLBACK } from '../../test/apps.js';
+import {
+  addApp,
+  appInput,
+  authorizeParams,
+  authorizeUrl,
+  CALLBACK,
+  editApp,
+} from '../../test/apps.js';
 import {
   type Account,
   addAccount,
@@ -274,7 +281,7 @@ describe('a login for an app', () => {
   it('issues nothing when the app lost that redirect URI, or was deleted, while the user was logging in', async () => {
     const service = server.app.get(AppsService);
     const edits: ((id: string) => Promise<unknown>)[] = [
-      id => service.update(id, appInput({ redirectUris: ['https://app.example/other'] })),
+      id => editApp(service, id, appInput({ redirectUris: ['https://app.example/other'] })),
       id => service.delete(id),
     ];
     for (const edit of edits) {

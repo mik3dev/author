@@ -41,6 +41,11 @@ export class AppsRepository {
     return this.select(client, id, 'FOR SHARE');
   }
 
+  /** The app, for the transaction of `client` to change. */
+  lock(client: PoolClient, id: string): Promise<AppRecord | undefined> {
+    return this.select(client, id, 'FOR NO KEY UPDATE');
+  }
+
   async list(): Promise<AppRecord[]> {
     const { rows } = await this.pool.query<AppRecord>(
       `SELECT ${APP_COLUMNS} FROM apps ORDER BY created_at, client_id`,
@@ -61,7 +66,7 @@ export class AppsRepository {
   private async select(
     db: Pool | PoolClient,
     id: string,
-    lock: '' | 'FOR SHARE',
+    lock: '' | 'FOR SHARE' | 'FOR NO KEY UPDATE',
   ): Promise<AppRecord | undefined> {
     if (!isClientId(id)) return undefined;
     const { rows } = await db.query<AppRecord>(

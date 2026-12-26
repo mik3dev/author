@@ -1,11 +1,18 @@
 import type { AppInput, AppInputErrors } from '../apps/app-input.js';
 import type { AppRecord } from '../apps/apps.repository.js';
+import { settingsDigest } from '../apps/apps.service.js';
 import { formField } from '../http/params.js';
 import type { AppType } from '../oauth/client.js';
 
 /** What the inputs of the app form hold. */
 export type FormValues = Record<Exclude<keyof AppInput, 'refreshEnabled'>, string> & {
   refreshEnabled: boolean;
+  /**
+   * The digest of the stored settings that an edit was made from. It goes with the values: a form
+   * that is shown again still needs the one of when it was opened, or it would undo what was changed
+   * since then.
+   */
+  settings: string;
 };
 
 const TYPES: Record<AppType, { label: string; hint: string }> = {
@@ -32,6 +39,7 @@ export const EMPTY_FORM: FormValues = {
   audience: '',
   extraScopes: '',
   refreshEnabled: true,
+  settings: '',
 };
 
 export const formOf = (app: AppRecord): FormValues => ({
@@ -42,11 +50,12 @@ export const formOf = (app: AppRecord): FormValues => ({
   audience: app.audience ?? '',
   extraScopes: app.extraScopes.join('\n'),
   refreshEnabled: app.refreshEnabled,
+  settings: settingsDigest(app),
 });
 
 /** What was typed, to put it back in a form that was refused. */
 export function typedValues(body: object): FormValues {
-  const typed = (name: keyof AppInput): string => formField(body, name) ?? '';
+  const typed = (name: keyof FormValues): string => formField(body, name) ?? '';
   return {
     name: typed('name'),
     type: typed('type'),
@@ -55,6 +64,7 @@ export function typedValues(body: object): FormValues {
     audience: typed('audience'),
     extraScopes: typed('extraScopes'),
     refreshEnabled: typed('refreshEnabled') === 'on',
+    settings: typed('settings'),
   };
 }
 

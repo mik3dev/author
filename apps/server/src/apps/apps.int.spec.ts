@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { appInput } from '../../test/apps.js';
+import { appInput, editApp } from '../../test/apps.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { PageException } from '../http/error-pages.filter.js';
 import type { ClientAuth } from '../oauth/client-auth.js';
 import { OAuthError } from '../oauth/errors.js';
 import { sha256Hex } from '../opaque.js';
+import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import type { AppInput } from './app-input.js';
 import { AppsRepository } from './apps.repository.js';
-import { AppsService } from './apps.service.js';
+import { AppChanged, AppsService, settingsDigest } from './apps.service.js';
 
 const db = usePgTestDb();
 
@@ -19,7 +20,7 @@ let service: AppsService;
 beforeAll(async () => {
   pool = await db.freshPool();
   apps = new AppsRepository(pool);
-  service = new AppsService(pool, apps);
+  service = new AppsService(pool, apps, new PgRefreshTokenStore(pool));
 });
 
 const create = (changes: Partial<AppInput> = {}) => service.create(appInput(changes));
@@ -161,7 +162,7 @@ describe('AppsService.update', () => {
       extraScopes: ['a'],
       refreshEnabled: false,
     });
-    const updated = await service.update(app.clientId, input);
+    const updated = await editApp(service, app.clientId, input);
     expect(updated).toEqual({ ...app, ...input });
     expect(await apps.findByClientId(app.clientId)).toEqual(updated);
     expect(await apps.isPublicOrigin('https://new.example')).toBe(true);
@@ -170,9 +171,61 @@ describe('AppsService.update', () => {
 
   it('refuses another type', async () => {
     const { app } = await create();
-    const change = service.update(app.clientId, appInput({ name: 'Other', type: 'public' }));
+    const change = editApp(service, app.clientId, appInput({ name: 'Other', type: 'public' }));
     expect(await statusOf(change)).toBe(400);
     expect(await apps.findByClientId(app.clientId)).toEqual(app);
+  });
+
+  it('refuses an edit made from other settings than the stored ones, and does nothing', async () => {
+    const { app } = await create();
+    const opened = settingsDigest(app);
+    const saved = await service.update(app.clientId, appInput({ name: 'First' }), opened);
+    const code = await addCode(app.clientId);
+    const input = appInput({ name: 'Second' });
+    for (const digest of [opened, '', settingsDigest(app).toUpperCase()]) {
+      await expect(service.update(app.clientId, input, digest)).rejects.toThrow(AppChanged);
+    }
+    expect(await apps.findByClientId(app.clientId)).toEqual(saved);
+    expect(await codesOf(app.clientId)).toEqual([code]);
+    await service.update(app.clientId, input, settingsDigest(saved));
+  });
+
+  it('saves one of two edits made from the same settings at once', async () => {
+    const { app } = await create();
+    const names = ['One', 'Two', 'Three', 'Four'];
+    const all = await Promise.allSettled(
+      names.map(name => service.update(app.clientId, appInput({ name }), settingsDigest(app))),
+    );
+    const [saved, ...others] = all.flatMap(result =>
+      result.status === 'fulfilled' ? [result.value] : [],
+    );
+    expect(others).toEqual([]);
+    expect(await apps.findByClientId(app.clientId)).toEqual(saved);
+    for (const result of all) {
+      if (result.status === 'rejected') expect(result.reason).toBeInstanceOf(AppChanged);
+    }
+  });
+});
+
+describe('settingsDigest', () => {
+  it('changes with everything that the edit form changes, and with nothing else', async () => {
+    const { app } = await create({ extraScopes: ['a', 'b'] });
+    const digest = settingsDigest(app);
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    const changes: Partial<AppInput>[] = [
+      { name: 'Other' },
+      { redirectUris: [] },
+      { postLogoutRedirectUris: app.redirectUris as string[], redirectUris: [] },
+      { audience: '' },
+      { extraScopes: ['b', 'a'] },
+      { extraScopes: ['a b'] },
+      { refreshEnabled: false },
+    ];
+    const digests = changes.map(change => settingsDigest({ ...app, ...change }));
+    expect(new Set([digest, ...digests]).size).toBe(changes.length + 1);
+    await service.setDisabled(app.clientId, true);
+    await service.regenerateSecret(app.clientId);
+    expect(settingsDigest(await service.existing(app.clientId))).toBe(digest);
   });
 });
 
@@ -184,7 +237,7 @@ describe('AppsService', () => {
     const used = await addCode(app.clientId, 1);
     const id = app.clientId;
     for (const edit of [
-      () => service.update(id, appInput()),
+      () => editApp(service, id, appInput()),
       () => service.setDisabled(id, true),
     ]) {
       await addCode(id);
@@ -212,7 +265,7 @@ describe('AppsService', () => {
 
   it('answers 404 for an unknown id', async () => {
     for (const id of [randomUUID(), 'nope', '\u0000']) {
-      expect(await statusOf(service.update(id, appInput()))).toBe(404);
+      expect(await statusOf(service.update(id, appInput(), 'x'))).toBe(404);
       expect(await statusOf(service.regenerateSecret(id))).toBe(404);
       expect(await statusOf(service.setDisabled(id, true))).toBe(404);
       expect(await statusOf(service.delete(id))).toBe(404);

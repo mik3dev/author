@@ -2,7 +2,7 @@ import { Body, Controller, Get, Inject, Param, Post, Query, Req, Res } from '@ne
 import type { Response } from 'express';
 import { type AppInputErrors, parseAppInput } from '../apps/app-input.js';
 import { type AppRecord, AppsRepository } from '../apps/apps.repository.js';
-import { AppsService } from '../apps/apps.service.js';
+import { AppChanged, AppsService } from '../apps/apps.service.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { logEvent } from '../events.js';
 import { formField } from '../http/params.js';
@@ -35,6 +35,16 @@ const withNotice = (app: Pick<AppRecord, 'clientId'>, word: string): string =>
 /** Never names, URIs or secrets. */
 const audit = ({ admin }: AdminRequest, action: string, clientId: string): void =>
   logEvent('admin.action', { action, clientId, adminId: admin.id });
+
+interface DetailPage {
+  title?: string;
+  notice?: string;
+  secret?: string;
+  values?: FormValues;
+  errors?: AppInputErrors;
+  /** Since the edit form was opened. */
+  changed?: boolean;
+}
 
 function newPage(res: Response, values: FormValues, errors: AppInputErrors = {}): void {
   const page = { title: 'New app', values, errors, problems: problemsOf(errors) };
@@ -101,12 +111,16 @@ export class AppsController {
   ): Promise<void> {
     const app = await this.service.existing(id);
     const parsed = parseAppInput(body);
-    if (!parsed.ok) {
-      const values = { ...typedValues(body), type: app.type };
-      const refused = pushUrl(res.status(400), pathOf(app));
-      return this.detailPage(refused, app, { values, errors: parsed.errors });
+    const values = { ...typedValues(body), type: app.type };
+    const refuse = (status: number, current: AppRecord, why: DetailPage): void =>
+      this.detailPage(pushUrl(res.status(status), pathOf(app)), current, { values, ...why });
+    if (!parsed.ok) return refuse(400, app, { errors: parsed.errors });
+    try {
+      await this.service.update(app.clientId, parsed.value, values.settings);
+    } catch (error) {
+      if (!(error instanceof AppChanged)) throw error;
+      return refuse(409, await this.service.existing(app.clientId), { changed: true });
     }
-    await this.service.update(app.clientId, parsed.value);
     audit(req, 'app.update', app.clientId);
     res.redirect(303, withNotice(app, 'saved'));
   }
@@ -170,17 +184,7 @@ export class AppsController {
   }
 
   /** With `secret`, the one page that ever shows it. */
-  private detailPage(
-    res: Response,
-    app: AppRecord,
-    page: {
-      title?: string;
-      notice?: string;
-      secret?: string;
-      values?: FormValues;
-      errors?: AppInputErrors;
-    } = {},
-  ): void {
+  private detailPage(res: Response, app: AppRecord, page: DetailPage = {}): void {
     const { values = formOf(app), errors = {} } = page;
     const view = appView(app);
     render(res, 'app-detail', {

@@ -1,11 +1,16 @@
 <p class="back"><a href="/console/apps">← Apps</a></p>
 <div class="page-head">
-  <h1 tabindex="-1"{{#if boosted}}{{#unless problems}} autofocus{{/unless}}{{/if}}>{{app.name}}</h1>
+  <h1 tabindex="-1"{{#if boosted}}{{#unless problems}}{{#unless changed}} autofocus{{/unless}}{{/unless}}{{/if}}>{{app.name}}</h1>
   {{#if app.disabled}}<span class="badge">Disabled</span>{{/if}}
 </div>
 {{#if notice}}<p class="notice" role="status">{{notice}}</p>{{/if}}
 {{#if problems}}
 {{> error-summary lead="Nothing was saved."}}
+{{/if}}
+{{#if changed}}
+<div class="summary" role="alert" tabindex="-1" autofocus>
+  <p><strong>Nothing was saved.</strong> This app was changed after you opened the form below, which still has what you typed. To make your change, start from the <a href="/console/apps/{{app.clientId}}">current settings</a>.</p>
+</div>
 {{/if}}
 {{#if secret}}
 <section class="panel secret" aria-labelledby="secret-title">
@@ -35,7 +40,9 @@
 {{else}}
 <section class="panel" aria-labelledby="settings-title">
   <h2 id="settings-title">Settings</h2>
-  <form method="post" action="/console/apps/{{app.clientId}}">
+  {{!-- A second click would be refused: the first one has changed the settings. --}}
+  <form method="post" action="/console/apps/{{app.clientId}}" hx-sync="this:drop">
+    <input type="hidden" name="settings" value="{{values.settings}}">
 {{> app-fields}}
     <div class="actions">
       <button type="submit">Save changes</button>

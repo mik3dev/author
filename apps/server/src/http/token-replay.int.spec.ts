@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { ParamChanges } from '../../test/apps.js';
+import { editApp, type ParamChanges } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
 import {
@@ -168,7 +168,7 @@ describe('a change that lands while the code is being exchanged', () => {
   const edit =
     (changes: Partial<Scene['input']>): Change =>
     ({ app, input }) =>
-      apps().update(app.clientId, { ...input, ...changes });
+      editApp(apps(), app.clientId, { ...input, ...changes });
   const CHANGES: [string, Change][] = [
     ['a logout', ({ grant }) => server.app.get(SsoService).end(grant.sid)],
     ['a disabled user', ({ grant }) => users().setDisabled(grant.userId, true, endAll(grant))],

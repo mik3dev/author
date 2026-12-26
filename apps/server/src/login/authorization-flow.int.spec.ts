@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { appInput, CALLBACK, CHALLENGE } from '../../test/apps.js';
+import { appInput, CALLBACK, CHALLENGE, editApp } from '../../test/apps.js';
 import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
@@ -30,10 +30,11 @@ let flow: AuthorizationFlow;
 beforeAll(async () => {
   pool = await db.freshPool();
   users = new UsersRepository(pool);
-  sso = new SsoService(pool, config, new PgRefreshTokenStore(pool));
+  const refreshTokens = new PgRefreshTokenStore(pool);
+  sso = new SsoService(pool, config, refreshTokens);
   codes = new CodeStore(pool, config);
   const repository = new AppsRepository(pool);
-  apps = new AppsService(pool, repository);
+  apps = new AppsService(pool, repository, refreshTokens);
   flow = new AuthorizationFlow(pool, repository, sso, codes, config);
 });
 afterEach(() => {
@@ -94,13 +95,13 @@ const EDITS: [string, (s: Scene) => Promise<unknown>][] = [
   [
     'lost the redirect URI',
     ({ app, input }) =>
-      apps.update(app.clientId, { ...input, redirectUris: ['https://app.example/other'] }),
+      editApp(apps, app.clientId, { ...input, redirectUris: ['https://app.example/other'] }),
   ],
   [
     'has another audience',
-    ({ app, input }) => apps.update(app.clientId, { ...input, audience: null }),
+    ({ app, input }) => editApp(apps, app.clientId, { ...input, audience: null }),
   ],
-  ['lost a scope', ({ app, input }) => apps.update(app.clientId, { ...input, extraScopes: [] })],
+  ['lost a scope', ({ app, input }) => editApp(apps, app.clientId, { ...input, extraScopes: [] })],
 ];
 
 describe('AuthorizationFlow.save and load', () => {

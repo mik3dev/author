@@ -61,6 +61,14 @@ const create = async (form: object = demoForm) => {
   const { text } = await post('/console/apps', form).expect(201);
   return { id: clientIdIn(text), text };
 };
+/** The stored settings that the edit form in the page was made from. */
+const settingsIn = (html: string): string | undefined =>
+  /<input type="hidden" name="settings" value="([^"]*)">/.exec(html)?.[1];
+/** Opens the edit form of an app and sends it with these values. */
+const edit = async (id: string, form: object) => {
+  const { text } = await admin.get(`/console/apps/${id}`).expect(200);
+  return post(`/console/apps/${id}`, { ...form, settings: settingsIn(text) });
+};
 /** As htmx asks. */
 const htmx = <T extends request.Test>(test: T): T =>
   test.set('hx-request', 'true').set('accept', '*/*') as T;
@@ -211,17 +219,20 @@ describe('changing an app', () => {
     const page = (await admin.get(`/console/apps/${id}`)).text;
     expect(page).toContain('<input type="hidden" name="type" value="service">');
     expect(page).not.toContain('type="radio"');
+    expect(page).toContain(`action="/console/apps/${id}" hx-sync="this:drop"`);
     expect(textarea(page, 'extraScopes')).toBe('jobs:run');
     const log = captureLogs();
-    await post(`/console/apps/${id}`, { ...serviceForm, extraScopes: 'jobs:run\njobs:read' })
-      .expect(303)
-      .expect('location', `/console/apps/${id}?notice=saved`);
+    const res = await edit(id, { ...serviceForm, extraScopes: 'jobs:run\njobs:read' });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(`/console/apps/${id}?notice=saved`);
     expect(log.events()).toEqual([
       { event: 'admin.action', action: 'app.update', clientId: id, adminId: ada.id },
     ]);
     const saved = (await admin.get(`/console/apps/${id}`)).text;
     expect(textarea(saved, 'extraScopes')).toBe('jobs:run\njobs:read');
-    await post(`/console/apps/${id}`, demoForm).expect(400, /type cannot change/);
+    const other = await edit(id, demoForm);
+    expect(other.status).toBe(400);
+    expect(other.text).toContain('type cannot change');
   });
 
   it('keeps what was typed when the edit is wrong', async () => {
@@ -358,6 +369,87 @@ describe('changing an app', () => {
   });
 });
 
+describe('an app that was changed since its form was opened', () => {
+  const mine = { ...demoForm, name: 'Mine <x>', redirectUris: 'https://mine.example/cb' };
+  /** The form as one admin opened it, and what another one saved after that. */
+  async function changedMeanwhile() {
+    const { id } = await create();
+    const opened = settingsIn((await admin.get(`/console/apps/${id}`)).text)!;
+    expect(opened).toMatch(/^[0-9a-f]{64}$/);
+    const theirs = await edit(id, {
+      ...demoForm,
+      name: 'Theirs',
+      redirectUris: 'https://b.example/',
+    });
+    expect(theirs.status).toBe(303);
+    return { id, opened, stored: await apps.findByClientId(id) };
+  }
+
+  it('is not overwritten: 409, with what was typed and a link to the current settings', async () => {
+    const { id, opened, stored } = await changedMeanwhile();
+    const log = captureLogs();
+    const res = await post(`/console/apps/${id}`, { ...mine, settings: opened }).expect(409);
+    expect(await apps.findByClientId(id)).toEqual(stored);
+    expect(log.events()).toEqual([]);
+    expect(res.text).toMatch(/role="alert"[^>]*autofocus/);
+    expect(res.text).toMatch(/Nothing was saved\.[\s\S]*was changed/);
+    expect(res.text).not.toContain('Check these fields');
+    expect(res.text).toMatch(
+      new RegExp(`class="summary"[\\s\\S]*href="/console/apps/${id}"[\\s\\S]*</div>`),
+    );
+    expect(res.text).toContain('value="Mine &lt;x&gt;"');
+    expect(textarea(res.text, 'redirectUris')).toBe(mine.redirectUris);
+    expect(res.text).toMatch(/<h1[^>]*>Theirs</);
+    expect(res.headers['hx-push-url']).toBe(`/console/apps/${id}`);
+    expect(res.headers['cache-control']).toBe('no-store');
+    const swapped = await htmx(post(`/console/apps/${id}`, { ...mine, settings: opened }));
+    expect(swapped.text.match(/autofocus/g)).toHaveLength(1);
+  });
+
+  it('stays refused until the current settings are opened', async () => {
+    const { id, opened, stored } = await changedMeanwhile();
+    let settings: string | undefined = opened;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await post(`/console/apps/${id}`, { ...mine, settings }).expect(409);
+      settings = settingsIn(res.text);
+      expect(settings).toBe(opened);
+    }
+    expect(await apps.findByClientId(id)).toEqual(stored);
+    expect((await edit(id, mine)).status).toBe(303);
+    expect((await apps.findByClientId(id))?.name).toBe('Mine <x>');
+  });
+
+  it('stays refused after an answer about wrong fields', async () => {
+    const { id, opened, stored } = await changedMeanwhile();
+    const wrong = { ...mine, audience: 'no uri', settings: opened };
+    const res = await post(`/console/apps/${id}`, wrong).expect(400);
+    expect(settingsIn(res.text)).toBe(opened);
+    await post(`/console/apps/${id}`, { ...mine, settings: settingsIn(res.text) }).expect(409);
+    expect(await apps.findByClientId(id)).toEqual(stored);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+    ['made up', '"><script>'],
+  ])('refuses a digest that is %s', async (_, settings) => {
+    const { id } = await create();
+    const stored = await apps.findByClientId(id);
+    const res = await post(`/console/apps/${id}`, { ...mine, settings }).expect(409);
+    expect(settingsIn(res.text)).toBe(settings === '"><script>' ? '&quot;&gt;&lt;script&gt;' : '');
+    expect(await apps.findByClientId(id)).toEqual(stored);
+  });
+
+  it('is saved when only its secret or its state changed', async () => {
+    const { id } = await create();
+    const opened = settingsIn((await admin.get(`/console/apps/${id}`)).text);
+    await post(`/console/apps/${id}/secret`, { confirm: 'yes' }).expect(200);
+    await post(`/console/apps/${id}/disable`).expect(303);
+    await post(`/console/apps/${id}`, { ...mine, settings: opened }).expect(303);
+    expect(await apps.findByClientId(id)).toMatchObject({ name: 'Mine <x>', disabled: true });
+  });
+});
+
 describe('with htmx', () => {
   it('serves htmx and configures it so that no page is kept in the browser', async () => {
     const script = await request(server.address).get('/assets/htmx.min.js').expect(200);
@@ -416,6 +508,7 @@ describe('the pages', () => {
       (await admin.get('/console/apps/new')).text,
       (await admin.get(`/console/apps/${id}`)).text,
       (await post('/console/apps', {})).text,
+      (await post(`/console/apps/${id}`, demoForm).expect(409)).text,
       (await post(`/console/apps/${id}/delete`)).text,
     ];
     for (const page of pages) {

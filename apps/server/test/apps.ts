@@ -1,7 +1,7 @@
 import type { INestApplicationContext } from '@nestjs/common';
 import type { AppInput } from '../src/apps/app-input.js';
 import type { AppRecord } from '../src/apps/apps.repository.js';
-import { AppsService } from '../src/apps/apps.service.js';
+import { AppsService, settingsDigest } from '../src/apps/apps.service.js';
 
 export const CALLBACK = 'https://app.example/cb';
 // The example of RFC 7636, appendix B.
@@ -25,6 +25,13 @@ export async function addApp(
 ): Promise<AppRecord> {
   return (await app.get(AppsService).create(appInput(changes))).app;
 }
+
+/** Saves the edit form of an app, opened right before. */
+export const editApp = async (
+  service: AppsService,
+  id: string,
+  input: AppInput,
+): Promise<AppRecord> => service.update(id, input, settingsDigest(await service.existing(id)));
 
 /** `null` removes a parameter, an array repeats it. */
 export type ParamChanges = Record<string, string | string[] | null>;
