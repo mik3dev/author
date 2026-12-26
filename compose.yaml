@@ -4,6 +4,8 @@
 #   2. The KEK: mount your own file in `author` instead of the `server-secret` volume and point
 #      KEK_FILE at it (43 base64url characters, readable by uid 1000). Keep a backup: without it
 #      the keys stored in the database cannot be opened.
+#      `secrets` still generates a KEK in `server-secret` that nothing uses: do not back up that
+#      one in place of yours.
 #   3. TLS: put a reverse proxy in front of port 3000 and set TRUST_PROXY_HOPS to the number of
 #      proxies.
 name: author
