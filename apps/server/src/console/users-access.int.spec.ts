@@ -289,6 +289,27 @@ describe('resetting a password', () => {
     await users.setAdmin(account.id, false);
   });
 
+  it('does nothing when the asking session is no longer the one it was', async () => {
+    const { account, browser } = await signedIn({ isAdmin: true });
+    const before = await users.findById(account.id);
+    const find = users.findById.bind(users);
+    let reads = 0;
+    vi.spyOn(users, 'findById').mockImplementation(async id => {
+      // The second read is the handler's, after the guard: as after an overlapping reset.
+      if (++reads === 2) {
+        const sql = 'UPDATE sso_sessions SET sid = $2 WHERE user_id = $1';
+        await server.pool.query(sql, [account.id, randomUUID()]);
+      }
+      return find(id);
+    });
+    const res = await act(account, 'reset-password', { confirm: 'yes' }, browser).expect(409);
+    vi.restoreAllMocks();
+    expect(res.text).not.toMatch(TEMPORARY);
+    expect(await users.findById(account.id)).toEqual(before);
+    await browser.get(pathOf(account)).expect(200);
+    await users.setAdmin(account.id, false);
+  });
+
   it("keeps Done on the page of another user's reset", async () => {
     const account = await addAccount(server);
     const { text } = await act(account, 'reset-password', { confirm: 'yes' }).expect(200);

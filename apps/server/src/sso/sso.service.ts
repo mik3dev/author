@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { inTransaction, PG_POOL } from '../db/pool.js';
@@ -30,6 +30,9 @@ interface StartOptions {
 
 /** The user was disabled, or their password replaced, since the login read them. */
 export class SessionRefused extends UnauthorizedException {}
+
+/** The session to keep was ended or renewed by another request. */
+export class SessionChanged extends ConflictException {}
 
 // Enough to choose a password; a temporary one is known to somebody else.
 const RESTRICTED_MS = 15 * 60_000;
@@ -62,14 +65,15 @@ async function endWhere(
 /**
  * A new sid for a session that goes on, with its cookie. So whatever is being issued under the old
  * one finds no session and is refused, like after a logout. Not DELETE and INSERT: see `insert`.
+ * Throws when there is no such session any more: going on would end every session of the user.
  */
 async function renewSid(client: PoolClient, userId: string, sid: string): Promise<string> {
   const renewed = randomUUID();
-  await client.query('UPDATE sso_sessions SET sid = $3 WHERE sid = $1 AND user_id = $2', [
-    sid,
-    userId,
-    renewed,
-  ]);
+  const { rowCount } = await client.query(
+    'UPDATE sso_sessions SET sid = $3 WHERE sid = $1 AND user_id = $2',
+    [sid, userId, renewed],
+  );
+  if (rowCount !== 1) throw new SessionChanged();
   return renewed;
 }
 

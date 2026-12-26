@@ -26,6 +26,7 @@ const TEXTS = new Map<number, PageText>([
     },
   ],
   [404, { title: 'Page not found', text: 'There is nothing at this address.' }],
+  [409, { title: 'Nothing was done', text: 'Something changed meanwhile. Go back and try again.' }],
   [413, { title: 'Request too large', text: 'The data sent is too large.' }],
   [415, { title: 'Unsupported format', text: 'The server cannot read this kind of data.' }],
   [429, { title: 'Too many requests', text: 'Try again later.' }],
