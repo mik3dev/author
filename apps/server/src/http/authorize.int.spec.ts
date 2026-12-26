@@ -1,0 +1,407 @@
+import { Logger } from '@nestjs/common';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { addApp, appInput, authorizeParams, authorizeUrl, CALLBACK } from '../../test/apps.js';
+import {
+  type Account,
+  addAccount,
+  type Browser,
+  changePassword,
+  login as postLogin,
+  openBrowser,
+} from '../../test/browser.js';
+import { startServer, type TestServer } from '../../test/harness.js';
+import type { AppRecord } from '../apps/apps.repository.js';
+import { AppsService } from '../apps/apps.service.js';
+import { newOpaque } from '../opaque.js';
+import { SsoService } from '../sso/sso.service.js';
+
+const START_AGAIN = /Start again from your app/;
+const LOGIN = /^\/login\?request=([A-Za-z0-9_-]{43})$/;
+const NEW_PASSWORD = 'a brand new passphrase';
+
+let server: TestServer;
+let ada: Account;
+let app: AppRecord;
+beforeAll(async () => {
+  server = await startServer();
+  app = await addApp(server);
+});
+beforeEach(async () => {
+  ada = await addAccount(server); // the login limits are per account
+});
+afterAll(() => server.close());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+type Page = Awaited<ReturnType<Browser['get']>>;
+
+const open = () => openBrowser(server);
+const locationOf = (res: Page): string => String(res.headers.location);
+const requestOf = (location: string): string => LOGIN.exec(location)![1]!;
+/** Sends the login form of the page at `location`. */
+const login = (browser: Browser, account: Account, location: string) =>
+  postLogin(browser, account, { request: requestOf(location) });
+const formAction = (res: Page) =>
+  /form-action ([^;]*)/.exec(String(res.headers['content-security-policy']))?.[1];
+
+/** From the app to the login page's address. */
+async function begin(
+  browser: Browser,
+  target: AppRecord = app,
+  changes?: Parameters<typeof authorizeUrl>[1],
+): Promise<string> {
+  const res = await browser.get(authorizeUrl(target, changes)).expect(303);
+  expect(locationOf(res)).toMatch(LOGIN);
+  return locationOf(res);
+}
+
+async function signedIn(account = ada): Promise<Browser> {
+  const browser = open();
+  await postLogin(browser, account).expect(303);
+  return browser;
+}
+
+/** The parameters that the app receives. */
+function received(res: Page, redirectUri = CALLBACK): Record<string, string> {
+  expect(res.status).toBe(303);
+  const url = new URL(locationOf(res));
+  expect(url.origin + url.pathname).toBe(redirectUri);
+  return Object.fromEntries(url.searchParams);
+}
+
+const codesOf = async ({ clientId }: AppRecord) =>
+  (await server.pool.query('SELECT * FROM authorization_codes WHERE client_id = $1', [clientId]))
+    .rows;
+const requestCount = async () =>
+  (await server.pool.query('SELECT count(*)::int AS n FROM authorization_requests')).rows[0].n;
+
+const code = expect.stringMatching(/^[A-Za-z0-9_-]{43}$/);
+
+describe('/authorize', () => {
+  it('goes to login and comes back with a code', async () => {
+    const browser = open();
+    const location = await begin(browser);
+    const page = await browser.get(location).expect(200);
+    expect(page.text).toContain(`name="request" value="${requestOf(location)}"`);
+    const res = await login(browser, ada, location);
+    const back = new URL(locationOf(res));
+    expect(back.origin + back.pathname).toBe('https://app.example/cb');
+    expect([...back.searchParams.keys()].sort()).toEqual(['code', 'iss', 'state']);
+    expect(received(res)).toEqual({ code, state: 'xyz', iss: server.url });
+  });
+
+  it('skips the form for a second app (SSO)', async () => {
+    const redirectUri = 'https://second.example/cb?tenant=a';
+    const second = await addApp(server, { redirectUris: [redirectUri] });
+    const browser = await signedIn();
+    const location = await begin(browser, second, { redirect_uri: redirectUri, state: null });
+    const res = await browser.get(location);
+    expect(received(res, 'https://second.example/cb')).toEqual({
+      tenant: 'a',
+      code,
+      iss: server.url,
+    });
+  });
+
+  it('asks again with prompt=login, once', async () => {
+    const browser = await signedIn();
+    const location = await begin(browser, app, { prompt: 'login' });
+    expect((await browser.get(location).expect(200)).text).toContain('<form');
+    expect(received(await login(browser, ada, location))).toMatchObject({ code });
+    // Signed in for that request only: the next one asks again.
+    await browser.get(await begin(browser, app, { prompt: 'login' })).expect(200, /<form/);
+  });
+
+  it('asks again when the login is older than max_age, and does not loop with a small one', async () => {
+    const browser = await signedIn();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 10_000 });
+    const location = await begin(browser, app, { max_age: '1' });
+    await browser.get(location).expect(200, /<form/);
+    expect(received(await browser.get(await begin(browser, app, { max_age: '60' })))).toMatchObject(
+      { code },
+    );
+    // By the time the code is made, this login is older than max_age as well.
+    const start = SsoService.prototype.start;
+    vi.spyOn(server.app.get(SsoService), 'start').mockImplementationOnce(async function (
+      this: SsoService,
+      ...args
+    ) {
+      const started = await start.apply(this, args);
+      vi.setSystemTime(Date.now() + 5000);
+      return started;
+    });
+    expect(received(await login(browser, ada, location))).toMatchObject({ code });
+  });
+
+  it('returns login_required for prompt=none without a session', async () => {
+    const browser = open();
+    const location = await begin(browser, app, { prompt: 'none' });
+    const refused = { error: 'login_required', state: 'xyz', iss: server.url };
+    expect(received(await browser.get(location))).toMatchObject(refused);
+    await browser.get(location).expect(400, START_AGAIN); // answered already
+    const res = await (await signedIn()).get(await begin(open(), app, { prompt: 'none' }));
+    expect(received(res)).toEqual({ code, state: 'xyz', iss: server.url });
+  });
+
+  it('prefills the email from login_hint, escaped', async () => {
+    const browser = open();
+    const page = await browser.get(await begin(browser, app, { login_hint: '"><b>@x' }));
+    expect(page.text).toContain('value="&quot;&gt;&lt;b&gt;@x"');
+    expect(page.text).not.toContain('<b>');
+    const failed = await login(browser, { ...ada, password: 'x' }, await begin(browser)).expect(
+      401,
+    );
+    expect(failed.text).toContain(`value="${ada.email}"`); // what was typed, from then on
+  });
+
+  it('shows the same page for a disabled app as for an unknown one', async () => {
+    const disabled = await addApp(server);
+    await server.app.get(AppsService).setDisabled(disabled.clientId, true);
+    const service = await addApp(server, {
+      type: 'service',
+      redirectUris: [],
+      audience: 'https://api.example',
+    });
+    const answer = async (clientId: string) => {
+      const res = await open().get(authorizeUrl({ clientId })).expect(400);
+      expect(res.headers).not.toHaveProperty('location');
+      return res.text;
+    };
+    const unknown = await answer('unknown');
+    expect(unknown).toContain('<h1>');
+    expect(await answer(disabled.clientId)).toBe(unknown);
+    expect(await answer(service.clientId)).toBe(unknown);
+    expect(await answer('\u0000')).toBe(unknown);
+    expect(await answer('')).toBe(unknown);
+  });
+
+  it('accepts POST /authorize from another site', async () => {
+    const res = await fetch(`${server.url}/authorize`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { origin: 'https://app.example', 'sec-fetch-site': 'cross-site' },
+      body: authorizeParams(app),
+    });
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toMatch(LOGIN);
+    expect(res.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('reads a POST from its form only', async () => {
+    const post = (url: string) => open().post(url).set('accept', 'text/html');
+    await post(authorizeUrl(app)).expect(400);
+    await post('/authorize')
+      .type('form')
+      .send(authorizeParams(app, { client_id: null }).toString())
+      .expect(400);
+    await post('/authorize')
+      .send(Object.fromEntries(authorizeParams(app)))
+      .expect(400); // JSON
+    const repeated = authorizeParams(app, { nonce: ['a', 'b'] }).toString();
+    const res = await post(authorizeUrl(app)).type('form').send(repeated);
+    expect(received(res)).toMatchObject({ error: 'invalid_request', state: 'xyz' });
+  });
+
+  it('never redirects to an unregistered URI', async () => {
+    for (const redirect_uri of [
+      'https://evil.example',
+      `${CALLBACK}/`,
+      null,
+      [CALLBACK, CALLBACK],
+    ]) {
+      const res = await open().get(authorizeUrl(app, { redirect_uri, response_type: 'token' }));
+      expect(res.status).toBe(400);
+      expect(res.headers).not.toHaveProperty('location');
+      expect(res.text).not.toContain('evil.example');
+    }
+  });
+
+  it('sends any other error back to the app, and stores nothing', async () => {
+    const before = await requestCount();
+    const res = await open().get(authorizeUrl(app, { code_challenge_method: 'plain' }));
+    expect(received(res)).toEqual({
+      error: 'invalid_request',
+      error_description: 'The code_challenge_method must be S256.',
+      state: 'xyz',
+      iss: server.url,
+    });
+    const long = await open().get(authorizeUrl(app, { state: 'a'.repeat(4097) }));
+    expect(received(long)).not.toHaveProperty('state');
+    expect(await requestCount()).toBe(before);
+  });
+
+  it('never looks at the session', async () => {
+    const find = vi.spyOn(server.app.get(SsoService), 'find');
+    const browser = await signedIn();
+    const res = await browser.get(authorizeUrl(app)).expect(303);
+    expect(locationOf(res)).toMatch(LOGIN);
+    expect(res.headers).not.toHaveProperty('set-cookie');
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  it('answers one address 60 times per minute, GET and POST together', async () => {
+    const browser = open();
+    const post = () =>
+      browser.post('/authorize').type('form').send(authorizeParams(app).toString());
+    for (let i = 0; i < 30; i++) {
+      await browser.get(authorizeUrl(app)).expect(303);
+      await post().expect(303);
+    }
+    const before = await requestCount();
+    await browser.get(authorizeUrl(app)).expect(429, /Too many requests/);
+    await post().expect(429);
+    expect(await requestCount()).toBe(before);
+    await open().get(authorizeUrl(app)).expect(303); // another address
+  });
+});
+
+describe('a login for an app', () => {
+  it('issues nothing when the app lost that redirect URI, or was deleted, while the user was logging in', async () => {
+    const service = server.app.get(AppsService);
+    const edits: ((id: string) => Promise<unknown>)[] = [
+      id => service.update(id, appInput({ redirectUris: ['https://app.example/other'] })),
+      id => service.delete(id),
+    ];
+    for (const edit of edits) {
+      const edited = await addApp(server);
+      const browser = open();
+      const location = await begin(browser, edited);
+      await browser.get(location).expect(200);
+      await edit(edited.clientId);
+      const res = await login(browser, ada, location).expect(400, START_AGAIN);
+      expect(res.headers).not.toHaveProperty('location');
+      await browser.get(location).expect(400, START_AGAIN);
+      expect(await codesOf(edited)).toEqual([]);
+    }
+  });
+
+  it('issues nothing when the app changes after the password was checked', async () => {
+    const edited = await addApp(server);
+    const browser = open();
+    const location = await begin(browser, edited);
+    const start = SsoService.prototype.start;
+    vi.spyOn(server.app.get(SsoService), 'start').mockImplementationOnce(async function (
+      this: SsoService,
+      ...args
+    ) {
+      await server.app.get(AppsService).setDisabled(edited.clientId, true);
+      return start.apply(this, args);
+    });
+    await login(browser, ada, location).expect(400, START_AGAIN);
+    expect(await codesOf(edited)).toEqual([]);
+    await browser.get('/login').expect(200, /You are signed in/);
+  });
+
+  it('answers "Start again from your app" when the login form of a finished request is sent again', async () => {
+    const own = await addApp(server);
+    const browser = open();
+    const location = await begin(browser, own);
+    expect(received(await login(browser, ada, location))).toMatchObject({ code });
+    await login(browser, ada, location).expect(400, START_AGAIN);
+    await browser.get(location).expect(400, START_AGAIN);
+    expect(await codesOf(own)).toHaveLength(1);
+  });
+
+  it('checks the request before the password', async () => {
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    const browser = open();
+    const res = await postLogin(browser, ada, { request: newOpaque() }).expect(400, START_AGAIN);
+    expect(res.headers).not.toHaveProperty('set-cookie');
+    expect(log).not.toHaveBeenCalled(); // neither login.succeeded nor login.failed
+  });
+
+  it('forgets a request after 10 minutes', async () => {
+    const browser = open();
+    const location = await begin(browser);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 600_000 });
+    await browser.get(location).expect(400, START_AGAIN);
+    await login(browser, ada, location).expect(400, START_AGAIN);
+  });
+
+  it('comes back to the app after a temporary password was replaced', async () => {
+    const eve = await addAccount(server, { mustChangePassword: true });
+    const browser = open();
+    const location = await begin(browser, app, { max_age: '0' });
+    const request = requestOf(location);
+    const next = `/login/password?request=${request}`;
+    await login(browser, eve, location).expect(303).expect('location', next);
+    await browser.get(next).expect(200);
+    await changePassword(browser, 'short', { request }).expect(400);
+    expect(received(await changePassword(browser, NEW_PASSWORD, { request }))).toEqual({
+      code,
+      state: 'xyz',
+      iss: server.url,
+    });
+  });
+
+  it('goes back to the login page when the session ends before the code is made', async () => {
+    const browser = await signedIn();
+    const location = await begin(browser);
+    const sso = server.app.get(SsoService);
+    const find = sso.find.bind(sso);
+    vi.spyOn(sso, 'find').mockImplementationOnce(async cookie => {
+      const session = await find(cookie);
+      await sso.end(session!.sid);
+      return session;
+    });
+    await browser.get(location).expect(303).expect('location', location);
+    await browser.get(location).expect(200, /<form/);
+    expect(received(await login(browser, ada, location))).toMatchObject({ code });
+  });
+});
+
+describe('form-action', () => {
+  it('allows the app origin in form-action on the login page only', async () => {
+    const native = await addApp(server, { type: 'public', redirectUris: ['http://[::1]/cb'] });
+    const eve = await addAccount(server, { mustChangePassword: true });
+    const browser = open();
+    const allowed = "'self' https://app.example";
+    const start = await browser.get(authorizeUrl(app));
+    expect(formAction(start)).toBe("'self'");
+    const location = locationOf(start);
+    const request = requestOf(location);
+
+    expect(formAction(await browser.get(location))).toBe(allowed);
+    expect(formAction(await login(browser, { ...eve, password: 'x' }, location))).toBe(allowed);
+    await login(browser, eve, location).expect(303);
+    expect(formAction(await browser.get(`/login/password?request=${request}`))).toBe(allowed);
+    expect(formAction(await changePassword(browser, 'short', { request }))).toBe(allowed);
+
+    expect(formAction(await browser.get('/login/password'))).toBe("'self'");
+    expect(formAction(await changePassword(browser, 'short'))).toBe("'self'");
+    expect(formAction(await open().get('/login'))).toBe("'self'");
+    expect(formAction(await postLogin(open(), { ...ada, password: 'x' }))).toBe("'self'");
+    expect(formAction(await open().get(`/login?request=${newOpaque()}`))).toBe("'self'");
+    expect(formAction(await open().get('/authorize'))).toBe("'self'");
+
+    const loopback = await begin(browser, native, { redirect_uri: 'http://[::1]:51004/cb' });
+    expect(formAction(await open().get(loopback))).toBe("'self' http:");
+  });
+});
+
+describe('the logs', () => {
+  it('hold no code, request id, state or cookie', async () => {
+    const methods = ['log', 'warn', 'error', 'debug', 'verbose'] as const;
+    const spies = methods.map(name =>
+      vi.spyOn(Logger.prototype, name).mockImplementation(() => {}),
+    );
+    const browser = open();
+    const state = 'state-not-to-log';
+    const location = await begin(browser, app, { state });
+    await login(browser, { ...ada, password: 'x' }, location).expect(401);
+    const res = await login(browser, ada, location);
+    const secrets = [
+      state,
+      received(res).code!,
+      requestOf(location),
+      /author=([^;]+)/.exec(String(res.headers['set-cookie']))![1]!,
+    ];
+    await login(browser, ada, location).expect(400);
+    await browser.get(await begin(browser, app, { state, prompt: 'none' })).expect(303);
+    const logged = JSON.stringify(spies.flatMap(spy => spy.mock.calls));
+    expect(logged).toContain('login.succeeded');
+    for (const secret of secrets) expect(logged).not.toContain(secret);
+  });
+});

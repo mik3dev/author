@@ -9,10 +9,12 @@ import { UsersRepository } from '../users/users.repository.js';
 // Written by hand on purpose. A new public route needs a line here, and a reason.
 const PUBLIC = [
   'GET /.well-known/jwks.json', // the keys are public
+  'GET /authorize', // apps send browsers here; the login comes after
   'GET /healthz',
   'GET /login',
   'GET /login/password', // checks the restricted session itself
   'GET /setup', // needs the setup code
+  'POST /authorize', // the same, from a form of the app
   'POST /login',
   'POST /login/password',
   'POST /setup',

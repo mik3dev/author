@@ -124,6 +124,24 @@ export class SsoService {
     return { cookieValue, session };
   }
 
+  /**
+   * Whether the session is still good. Then neither it nor its user can change until the transaction
+   * of `client` ends: who ends or disables them waits. The user first, like `start`.
+   */
+  async hold(client: PoolClient, { sid, userId }: SsoSession): Promise<boolean> {
+    const user = await client.query('SELECT FROM users WHERE id = $1 AND NOT disabled FOR SHARE', [
+      userId,
+    ]);
+    if (user.rowCount === 0) return false;
+    const session = await client.query(
+      `SELECT FROM sso_sessions
+        WHERE sid = $1 AND user_id = $2 AND NOT restricted AND expires_at > $3
+          FOR SHARE`,
+      [sid, userId, Date.now()],
+    );
+    return session.rowCount === 1;
+  }
+
   end(sid: string): Promise<void> {
     return inTransaction(this.pool, client => endWhere(client, 'sid', sid));
   }

@@ -1,0 +1,287 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool } from 'pg';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { appInput } from '../../test/apps.js';
+import { usePgTestDb } from '../../test/test-db.js';
+import { PageException } from '../http/error-pages.filter.js';
+import type { ClientAuth } from '../oauth/client-auth.js';
+import { OAuthError } from '../oauth/errors.js';
+import { sha256Hex } from '../opaque.js';
+import type { AppInput } from './app-input.js';
+import { AppsRepository } from './apps.repository.js';
+import { AppsService } from './apps.service.js';
+
+const db = usePgTestDb();
+
+let pool: Pool;
+let apps: AppsRepository;
+let service: AppsService;
+beforeAll(async () => {
+  pool = await db.freshPool();
+  apps = new AppsRepository(pool);
+  service = new AppsService(pool, apps);
+});
+
+const create = (changes: Partial<AppInput> = {}) => service.create(appInput(changes));
+const createService = () =>
+  create({ type: 'service', redirectUris: [], audience: 'https://api.example' });
+const statusOf = (promise: Promise<unknown>) =>
+  promise.then(
+    () => 'done',
+    (error: unknown) => (error instanceof PageException ? error.getStatus() : error),
+  );
+
+async function addCode(clientId: string, usedAt: number | null = null): Promise<string> {
+  const [userId, hash] = [randomUUID(), randomUUID()];
+  await pool.query(
+    `INSERT INTO users (id, email, name, password_hash) VALUES ($1, $2, 'Ada', 'h')`,
+    [userId, `${userId}@example.com`],
+  );
+  await pool.query(
+    `INSERT INTO authorization_codes (code_hash, client_id, redirect_uri, code_challenge, scope,
+       user_id, sid, auth_time_ms, amr, expires_at, used_at)
+     VALUES ($1, $2, 'https://app.example/cb', 'x', '{openid}', $3, $4, 1, '{pwd}', 2, $5)`,
+    [hash, clientId, userId, randomUUID(), usedAt],
+  );
+  return hash;
+}
+const codesOf = async (clientId: string): Promise<string[]> => {
+  const sql = 'SELECT code_hash FROM authorization_codes WHERE client_id = $1';
+  return (await pool.query(sql, [clientId])).rows.map(row => row.code_hash);
+};
+
+describe('AppsService.create', () => {
+  it('stores the secret as a hash and gives none to public apps', async () => {
+    for (const { app, secret } of [await create(), await createService()]) {
+      expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(app.secretHash).toBe(sha256Hex(secret!));
+      const { rows } = await pool.query('SELECT * FROM apps WHERE client_id = $1', [app.clientId]);
+      expect(JSON.stringify(rows)).not.toContain(secret);
+    }
+    const created = await create({ type: 'public' });
+    expect(created).not.toHaveProperty('secret');
+    expect(created.app.secretHash).toBeNull();
+  });
+
+  it('returns the app as it is stored', async () => {
+    const input = appInput({
+      type: 'public',
+      redirectUris: ['https://app.example/cb', 'com.example.app:/cb'],
+      postLogoutRedirectUris: ['https://app.example/bye'],
+      audience: 'https://api.example',
+      extraScopes: ['notes:read'],
+      refreshEnabled: false,
+    });
+    const { app } = await service.create(input);
+    expect(app).toEqual({
+      ...input,
+      clientId: expect.any(String),
+      secretHash: null,
+      disabled: false,
+      createdAt: expect.any(Date),
+    });
+    expect(await apps.findByClientId(app.clientId)).toEqual(app);
+    expect(await apps.list()).toContainEqual(app);
+  });
+});
+
+describe('AppsRepository', () => {
+  it.each(['', 'app', '\u0000', `${randomUUID()}\u0000`, randomUUID().toUpperCase(), randomUUID()])(
+    'finds nothing for %j',
+    async id => {
+      expect(await apps.findByClientId(id)).toBeUndefined();
+    },
+  );
+
+  it('lists the oldest first', async () => {
+    const [one, two] = [(await create()).app.clientId, (await create()).app.clientId];
+    const ids = (await apps.list()).map(app => app.clientId);
+    expect(ids.indexOf(one)).toBeGreaterThanOrEqual(0);
+    expect(ids.indexOf(one)).toBeLessThan(ids.indexOf(two));
+  });
+
+  it('knows the audiences of enabled apps, byte for byte', async () => {
+    const audience = `https://${randomUUID()}.example/api`;
+    const { app } = await create({ audience });
+    expect(await apps.isKnownAudience(audience)).toBe(true);
+    expect(await apps.isKnownAudience(`${audience}/`)).toBe(false);
+    expect(await apps.isKnownAudience(audience.toUpperCase())).toBe(false);
+    // It comes from a token that nobody has verified yet.
+    for (const other of ['', '\u0000', `${audience}\u0000`]) {
+      expect(await apps.isKnownAudience(other)).toBe(false);
+    }
+    await service.setDisabled(app.clientId, true);
+    expect(await apps.isKnownAudience(audience)).toBe(false);
+  });
+
+  it('allows the web origins of enabled public apps only', async () => {
+    const name = randomUUID();
+    const { app } = await create({
+      type: 'public',
+      redirectUris: [
+        `https://${name.toUpperCase()}.example:443/a`,
+        `https://${name}.example/b`,
+        `http://localhost:4100/cb`,
+        `com.example.app:/cb`,
+      ],
+    });
+    const { rows } = await pool.query('SELECT cors_origins FROM apps WHERE client_id = $1', [
+      app.clientId,
+    ]);
+    expect(rows[0].cors_origins).toEqual([`https://${name}.example`, 'http://localhost:4100']);
+    expect(await apps.isPublicOrigin(`https://${name}.example`)).toBe(true);
+    expect(await apps.isPublicOrigin('http://localhost:4100')).toBe(true);
+    for (const other of [
+      'null',
+      '',
+      '\u0000',
+      `https://${name}.example/\u0000`,
+      'com.example.app:',
+      `http://${name}.example`,
+    ]) {
+      expect(await apps.isPublicOrigin(other), other).toBe(false);
+    }
+    await service.setDisabled(app.clientId, true);
+    expect(await apps.isPublicOrigin(`https://${name}.example`)).toBe(false);
+
+    await create({ redirectUris: [`https://web-${name}.example/cb`] });
+    expect(await apps.isPublicOrigin(`https://web-${name}.example`)).toBe(false);
+  });
+});
+
+describe('AppsService.update', () => {
+  it('changes everything but the type, the secret and the id', async () => {
+    const { app } = await create({ type: 'public', redirectUris: ['https://old.example/cb'] });
+    const input = appInput({
+      name: 'Renamed',
+      type: 'public',
+      redirectUris: ['https://new.example/cb'],
+      postLogoutRedirectUris: ['https://new.example/bye'],
+      audience: 'https://api.example',
+      extraScopes: ['a'],
+      refreshEnabled: false,
+    });
+    const updated = await service.update(app.clientId, input);
+    expect(updated).toEqual({ ...app, ...input });
+    expect(await apps.findByClientId(app.clientId)).toEqual(updated);
+    expect(await apps.isPublicOrigin('https://new.example')).toBe(true);
+    expect(await apps.isPublicOrigin('https://old.example')).toBe(false);
+  });
+
+  it('refuses another type', async () => {
+    const { app } = await create();
+    const change = service.update(app.clientId, appInput({ name: 'Other', type: 'public' }));
+    expect(await statusOf(change)).toBe(400);
+    expect(await apps.findByClientId(app.clientId)).toEqual(app);
+  });
+});
+
+describe('AppsService', () => {
+  it('takes back the codes that nobody redeemed yet, when an app is edited or disabled', async () => {
+    const { app } = await create();
+    const other = (await create()).app;
+    const kept = await addCode(other.clientId);
+    const used = await addCode(app.clientId, 1);
+    const id = app.clientId;
+    for (const edit of [
+      () => service.update(id, appInput()),
+      () => service.setDisabled(id, true),
+    ]) {
+      await addCode(id);
+      await edit();
+      expect(await codesOf(id)).toEqual([used]); // a used one is how a replay is detected
+    }
+    expect(await codesOf(other.clientId)).toEqual([kept]);
+  });
+
+  it('enables a disabled app again', async () => {
+    const { app } = await create();
+    await service.setDisabled(app.clientId, true);
+    expect(await apps.findByClientId(app.clientId)).toMatchObject({ disabled: true });
+    await service.setDisabled(app.clientId, false);
+    expect(await apps.findByClientId(app.clientId)).toEqual(app);
+  });
+
+  it('deletes an app with its codes', async () => {
+    const { app } = await create();
+    await addCode(app.clientId, 1);
+    await service.delete(app.clientId);
+    expect(await apps.findByClientId(app.clientId)).toBeUndefined();
+    expect(await codesOf(app.clientId)).toEqual([]);
+  });
+
+  it('answers 404 for an unknown id', async () => {
+    for (const id of [randomUUID(), 'nope', '\u0000']) {
+      expect(await statusOf(service.update(id, appInput()))).toBe(404);
+      expect(await statusOf(service.regenerateSecret(id))).toBe(404);
+      expect(await statusOf(service.setDisabled(id, true))).toBe(404);
+      expect(await statusOf(service.delete(id))).toBe(404);
+    }
+  });
+
+  it('gives a public app no secret, also later', async () => {
+    const { app } = await create({ type: 'public' });
+    expect(await statusOf(service.regenerateSecret(app.clientId))).toBe(400);
+    expect(await apps.findByClientId(app.clientId)).toEqual(app);
+  });
+});
+
+describe('AppsService.authenticate', () => {
+  const FAILED = expect.objectContaining({ code: 'invalid_client' });
+  const failure = async (auth: ClientAuth): Promise<OAuthError> => {
+    const error: unknown = await service.authenticate(auth).then(
+      () => expect.unreachable(),
+      (reason: unknown) => reason,
+    );
+    expect(error).toBeInstanceOf(OAuthError);
+    return error as OAuthError;
+  };
+
+  it('accepts the secret of a web or service app, by either method', async () => {
+    for (const { app, secret } of [await create(), await createService()]) {
+      const auth = { clientId: app.clientId, secret: secret! };
+      expect(await service.authenticate({ ...auth, method: 'basic' })).toEqual(app);
+      expect(await service.authenticate({ ...auth, method: 'post' })).toEqual(app);
+    }
+  });
+
+  it('replaces the secret at once', async () => {
+    const { app, secret } = await create();
+    const next = await service.regenerateSecret(app.clientId);
+    expect(next).not.toBe(secret);
+    const auth = { clientId: app.clientId, method: 'basic' as const };
+    expect(await failure({ ...auth, secret: secret! })).toEqual(FAILED);
+    expect(await service.authenticate({ ...auth, secret: next })).toMatchObject({
+      secretHash: sha256Hex(next),
+    });
+  });
+
+  it('refuses a web app without its secret', async () => {
+    const { app, secret } = await create();
+    const { clientId } = app;
+    expect(await failure({ clientId, method: 'none' })).toEqual(FAILED);
+    expect(await failure({ clientId, method: 'none', secret: secret! })).toEqual(FAILED);
+    expect(await failure({ clientId, method: 'basic' })).toEqual(FAILED);
+    expect(await failure({ clientId, method: 'basic', secret: '' })).toEqual(FAILED);
+    expect(await failure({ clientId, method: 'basic', secret: app.secretHash! })).toEqual(FAILED);
+  });
+
+  it('accepts a public app only without a secret, also an empty one', async () => {
+    const { app } = await create({ type: 'public' });
+    const { clientId } = app;
+    expect(await service.authenticate({ clientId, method: 'none' })).toEqual(app);
+    expect(await failure({ clientId, method: 'basic', secret: '' })).toEqual(FAILED);
+    expect(await failure({ clientId, method: 'post', secret: 'x' })).toEqual(FAILED);
+  });
+
+  it('says the same for unknown, disabled and wrong secret', async () => {
+    const { app, secret } = await create();
+    const { clientId } = app;
+    const wrong = await failure({ clientId, method: 'basic', secret: 'wrong' });
+    const unknown = await failure({ clientId: randomUUID(), method: 'basic', secret: 'wrong' });
+    const malformed = await failure({ clientId: '\u0000', method: 'none' });
+    await service.setDisabled(clientId, true);
+    const disabled = await failure({ clientId, method: 'basic', secret: secret! });
+    for (const error of [unknown, malformed, disabled]) expect(error).toEqual(wrong);
+  });
+});

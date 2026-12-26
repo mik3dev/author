@@ -16,17 +16,22 @@ import { ENVELOPE, type Envelope, EnvelopeModule } from '@mik3dev/nestjs-auth/en
 import { PasswordModule } from '@mik3dev/nestjs-auth/password';
 import type { Response } from 'express';
 import type { Pool, QueryConfig } from 'pg';
+import { AppsRepository } from './apps/apps.repository.js';
+import { AppsService } from './apps/apps.service.js';
 import { SERVER_CONFIG, type ServerConfig } from './config.js';
 import { HomeController } from './console/home.controller.js';
 import { DbModule, PG_POOL } from './db/pool.js';
+import { AuthorizeController } from './http/authorize.controller.js';
 import { CsrfGuard } from './http/csrf.guard.js';
 import { DbKeyStore } from './keys/db-key-store.js';
 import { openOrCreateSecret } from './keys/sealed-secrets.js';
+import { AuthorizationFlow } from './login/authorization-flow.js';
 import { LoginController } from './login/login.controller.js';
 import { SetupController } from './setup/setup.controller.js';
 import { SetupService } from './setup/setup.service.js';
 import { AdminGuard } from './sso/admin.guard.js';
 import { SsoService } from './sso/sso.service.js';
+import { CodeStore } from './tokens/code-store.js';
 import { UsersRepository } from './users/users.repository.js';
 
 // `query_timeout` is read per query by pg, but @types/pg only declares it on the client.
@@ -155,13 +160,23 @@ export class AppModule {
         authenticationModule(config),
         throttlerModule(),
       ],
-      controllers: [HealthController, SetupController, LoginController, HomeController],
+      controllers: [
+        HealthController,
+        SetupController,
+        AuthorizeController,
+        LoginController,
+        HomeController,
+      ],
       providers: [
         { provide: SERVER_CONFIG, useValue: config },
         ...guards(config),
         UsersRepository,
         SetupService,
         SsoService,
+        AppsRepository,
+        AppsService,
+        CodeStore,
+        AuthorizationFlow,
       ],
     };
   }

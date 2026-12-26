@@ -1,6 +1,7 @@
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { Logger } from '@nestjs/common';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { addApp, authorizeUrl } from '../../test/apps.js';
 import {
   type Account,
   addAccount,
@@ -35,6 +36,14 @@ const sessionsOf = async ({ id }: Account) =>
   (await server.pool.query('SELECT * FROM sso_sessions WHERE user_id = $1', [id])).rows;
 const cookiesOf = (res: { headers: Record<string, unknown> }) =>
   (res.headers['set-cookie'] ?? []) as string[];
+
+/** The id of a request that an app just made. */
+async function newRequest(): Promise<string> {
+  const { headers } = await open()
+    .get(authorizeUrl(await addApp(server)))
+    .expect(303);
+  return String(headers.location).replace('/login?request=', '');
+}
 
 async function withTemporaryPassword(): Promise<{ account: Account; browser: Browser }> {
   const account = await addAccount(server, { mustChangePassword: true });
@@ -166,15 +175,15 @@ describe('POST /login', () => {
     expect(await sessionsOf(eve)).toHaveLength(1);
   });
 
-  it('carries a well-formed request id through a failed login, and refuses any other', async () => {
+  it('carries the request id through a failed login, and refuses any other', async () => {
     const account = await addAccount(server);
-    const request = newOpaque();
+    const request = await newRequest();
     const failed = await login(open(), { ...account, password: 'wrong' }, { request }).expect(401);
     expect(failed.text).toContain(`<input type="hidden" name="request" value="${request}">`);
-    await login(open(), account, { request: 'gone' }).expect(400, START_AGAIN);
+    for (const other of ['gone', '', newOpaque()]) {
+      await login(open(), account, { request: other }).expect(400, START_AGAIN);
+    }
     expect(await sessionsOf(account)).toEqual([]);
-    // Signed in, but no request is known yet: nothing to go back to.
-    await login(open(), account, { request }).expect(400, START_AGAIN);
   });
 
   it('logs login.succeeded and login.failed without the email or password', async () => {
@@ -344,7 +353,7 @@ describe('/login/password', () => {
   });
 
   it('keeps the request id until the password is changed', async () => {
-    const request = newOpaque();
+    const request = await newRequest();
     const account = await addAccount(server, { mustChangePassword: true });
     const browser = open();
     const next = `/login/password?request=${request}`;
@@ -352,14 +361,17 @@ describe('/login/password', () => {
     const field = `<input type="hidden" name="request" value="${request}">`;
     expect((await browser.get(next).expect(200)).text).toContain(field);
     expect((await changePassword(browser, 'short', { request }).expect(400)).text).toContain(field);
-    await browser.get('/login/password?request=gone').expect(400, START_AGAIN);
-    await changePassword(browser, NEW_PASSWORD, { request: 'gone' }).expect(400, START_AGAIN);
-    await changePassword(browser, NEW_PASSWORD, { request }).expect(400, START_AGAIN);
-    await browser.get('/login').expect(200, /You are signed in/);
+    for (const other of ['gone', newOpaque()]) {
+      await browser.get(`/login/password?request=${other}`).expect(400, START_AGAIN);
+      await changePassword(browser, NEW_PASSWORD, { request: other }).expect(400, START_AGAIN);
+    }
+    expect(await users.findById(account.id)).toMatchObject({ mustChangePassword: true });
+    const changed = await changePassword(browser, NEW_PASSWORD, { request }).expect(303);
+    expect(changed.headers.location).toMatch(/^https:\/\/app\.example\/cb\?code=/);
   });
 
   it('goes to the login page without a restricted session, with the request', async () => {
-    const request = newOpaque();
+    const request = await newRequest();
     const browser = open();
     await browser.get('/login/password').expect(303).expect('location', '/login');
     await browser
