@@ -24,9 +24,7 @@ const UNIQUE_VIOLATION = '23505';
 // The id column is a uuid: anything else would be a query error instead of "no such user".
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^@\s\p{Cc}]+@[^@\s\p{Cc}]+$/u;
-const CONTROL = /\p{Cc}/u;
 const EMAIL_MAX = 254;
-const NAME_MAX = 100;
 
 export const normalizeEmail = (email: string): string =>
   email.trim().toLowerCase().normalize('NFC');
@@ -35,12 +33,6 @@ export const normalizeEmail = (email: string): string =>
 export function parseEmail(value: string | undefined): string | undefined {
   const email = normalizeEmail(value ?? '');
   return email.length <= EMAIL_MAX && EMAIL.test(email) ? email : undefined;
-}
-
-export function parseName(value: string | undefined): string | undefined {
-  const name = (value ?? '').trim();
-  const length = [...name].length;
-  return length >= 1 && length <= NAME_MAX && !CONTROL.test(name) ? name : undefined;
 }
 
 async function insert(db: Pool | PoolClient, user: NewUser): Promise<User> {

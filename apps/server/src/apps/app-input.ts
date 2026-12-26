@@ -2,7 +2,7 @@ import { formField } from '../http/params.js';
 import type { AppType } from '../oauth/client.js';
 import { isRegistrableRedirectUri } from '../oauth/redirect-uri.js';
 import { OIDC_SCOPES } from '../oauth/scope.js';
-import { parseName } from '../users/users.repository.js';
+import { parseName } from '../users/parse-name.js';
 
 export interface AppInput {
   name: string;

@@ -2,7 +2,7 @@ import type { Pool } from 'pg';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { usePgTestDb } from '../../test/test-db.js';
 import { sha256Hex } from '../opaque.js';
-import { parseEmail, parseName, type User, UsersRepository } from './users.repository.js';
+import { parseEmail, type User, UsersRepository } from './users.repository.js';
 
 const db = usePgTestDb();
 
@@ -163,16 +163,5 @@ describe('user fields', () => {
     [undefined, undefined],
   ])('email %j: %j', (value, expected) => {
     expect(parseEmail(value)).toBe(expected);
-  });
-
-  it.each([
-    ['  Ada Lovelace ', 'Ada Lovelace'],
-    ['a'.repeat(100), 'a'.repeat(100)],
-    ['a'.repeat(101), undefined],
-    ['   ', undefined],
-    ['Ada\nLovelace', undefined],
-    [undefined, undefined],
-  ])('name %j: %j', (value, expected) => {
-    expect(parseName(value)).toBe(expected);
   });
 });

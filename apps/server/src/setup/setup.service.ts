@@ -4,7 +4,8 @@ import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { logEvent } from '../events.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
 import { passwordProblem } from '../users/passwords.js';
-import { parseEmail, parseName, UsersRepository } from '../users/users.repository.js';
+import { parseName } from '../users/parse-name.js';
+import { parseEmail, UsersRepository } from '../users/users.repository.js';
 
 export interface SetupForm {
   code: string | undefined;
