@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
-import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
+import { Inject, Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
+import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { logEvent } from '../events.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
 import { passwordProblem } from '../users/passwords.js';
@@ -34,11 +35,13 @@ export class SetupService implements OnApplicationBootstrap {
   constructor(
     private readonly users: UsersRepository,
     private readonly passwords: PasswordService,
+    @Inject(SERVER_CONFIG) private readonly config: Pick<ServerConfig, 'issuer'>,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
     if (await this.users.hasAdmin()) return;
     this.code = newOpaque();
+    this.logger.log(`No administrator yet. Open ${this.config.issuer}/setup and enter this code.`);
     // The one secret that is logged: it is how the operator receives it (spec §9).
     this.logger.log(`Setup code: ${this.code}`);
   }

@@ -36,7 +36,7 @@ export class SetupController {
     };
     const outcome = await this.setup.submit(form);
     if (outcome.status === 'closed') throw new NotFoundException();
-    if (outcome.status === 'created') return res.redirect(303, '/login');
+    if (outcome.status === 'created') return res.redirect(303, '/login?notice=admin-created');
     // Never the password or the code.
     render(res.status(400), { name: form.name, email: form.email, errors: outcome.errors });
   }

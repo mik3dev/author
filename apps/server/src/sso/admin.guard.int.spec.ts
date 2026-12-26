@@ -8,6 +8,7 @@ import { UsersRepository } from '../users/users.repository.js';
 
 // Written by hand on purpose. A new public route needs a line here, and a reason.
 const PUBLIC = [
+  'GET /', // only sends to /login
   'GET /.well-known/jwks.json', // the keys are public
   'GET /.well-known/oauth-authorization-server', // what apps configure themselves with
   'GET /.well-known/openid-configuration', // the same document

@@ -2,6 +2,8 @@ import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { Logger } from '@nestjs/common';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { addApp, authorizeUrl } from '../../test/apps.js';
+import { addAccount, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { SetupService } from './setup.service.js';
@@ -40,7 +42,7 @@ describe('/setup', () => {
     await post('/setup', { ...form, code: 'wrong' }).expect(400);
     await post('/setup', { ...form, code })
       .expect(303)
-      .expect('location', '/login');
+      .expect('location', '/login?notice=admin-created');
     await get('/setup').expect(404);
     await post('/setup', { ...form, code }).expect(404);
 
@@ -51,6 +53,16 @@ describe('/setup', () => {
     const [{ id }] = await userRows();
     expect(events).toContain(JSON.stringify({ userId: id, event: 'setup.completed' }));
     expect(events.join()).not.toMatch(/ada@example\.com|correct horse/);
+  });
+
+  it('prints where to take the code, right before it', async () => {
+    await open();
+    const log = vi.spyOn(Logger.prototype, 'log');
+    await server.app.get(SetupService).onApplicationBootstrap();
+    expect(log.mock.calls.map(([message]) => String(message))).toEqual([
+      `No administrator yet. Open ${server.url}/setup and enter this code.`,
+      expect.stringMatching(/^Setup code: [A-Za-z0-9_-]{43}$/),
+    ]);
   });
 
   it('prints no code once an admin exists', async () => {
@@ -156,5 +168,49 @@ describe('/setup', () => {
     expect(res.headers['retry-after']).toBeUndefined();
     expect(res.headers['x-ratelimit-remaining']).toBeUndefined();
     await post('/setup', { code: 'wrong' }).expect(400); // another address
+  });
+});
+
+describe('/login on a new server', () => {
+  const NOTICE = 'role="status">Administrator created. Sign in to continue.<';
+  const createAdmin = () => post('/setup', { ...form, code: server.setupCode }).expect(303);
+
+  it('sends a visitor to /setup while there is no admin', async () => {
+    await open();
+    await get('/login').expect(303).expect('location', '/setup');
+    await get('/login?notice=admin-created').expect(303).expect('location', '/setup');
+  });
+
+  it('stays for who comes from an app, or is signed in already', async () => {
+    await open();
+    const browser = openBrowser(server);
+    const { headers } = await browser.get(authorizeUrl(await addApp(server))).expect(303);
+    await browser.get(String(headers.location)).expect(200, /<form method="post"/);
+    await login(browser, await addAccount(server)).expect(303);
+    await browser.get('/login').expect(200, /You are signed in/);
+  });
+
+  it('says that the administrator was created', async () => {
+    await open();
+    const { headers } = await createAdmin();
+    const page = await get(String(headers.location)).expect(200);
+    expect(page.text).toContain(NOTICE);
+    expect(page.text).toContain('<form method="post" action="/login">');
+    // A failed sign-in does not say it again: the form posts to the address without it.
+    const failed = await post('/login', { email: form.email, password: 'wrong' }).expect(401);
+    expect(failed.text).not.toContain('role="status"');
+  });
+
+  it.each([
+    '',
+    '?notice=zzz-marker',
+    '?notice=constructor',
+    '?notice=admin-created&notice=admin-created',
+  ])('shows no notice for "%s"', async query => {
+    await open();
+    await createAdmin();
+    const page = await get(`/login${query}`).expect(200);
+    expect(page.text).toContain('<form');
+    expect(page.text).not.toMatch(/role="status"|zzz-marker|native code/);
   });
 });

@@ -8,6 +8,7 @@ import { logEvent } from '../events.js';
 import { formField } from '../http/params.js';
 import { nextStep } from '../oauth/authorize-request.js';
 import { sha256Hex } from '../opaque.js';
+import { SetupService } from '../setup/setup.service.js';
 import { readSsoCookie, setSsoCookie } from '../sso/cookie.js';
 import {
   type RestrictedSession,
@@ -30,6 +31,8 @@ import {
 } from './login-throttler.guard.js';
 
 const TITLES = { login: 'Sign in', 'change-password': 'Choose a new password' } as const;
+// What a redirect to the sign-in form may ask it to say: a word from this list, never its own text.
+const NOTICES = new Map([['admin-created', 'Administrator created. Sign in to continue.']]);
 // 32 random bytes in base64url, like every opaque value of this server.
 const REQUEST_ID = /^[A-Za-z0-9_-]{43}$/;
 
@@ -56,6 +59,7 @@ export class LoginController {
     private readonly passwords: PasswordService,
     private readonly sso: SsoService,
     private readonly flow: AuthorizationFlow,
+    private readonly setup: SetupService,
     @Inject(SERVER_CONFIG) private readonly config: ServerConfig,
   ) {}
 
@@ -64,8 +68,13 @@ export class LoginController {
     const pending = await this.pendingOf(query);
     const session = await this.sso.find(readSsoCookie(req, this.config));
     if (pending !== undefined) return this.resume(res, pending, session);
+    // Nobody could pass the form of a server that has no account yet.
+    if (session === undefined && (await this.setup.isOpen())) return res.redirect(303, '/setup');
     const user = session && (await this.users.findById(session.userId));
-    if (user === undefined) return this.formPage(res, 'login', undefined, {});
+    if (user === undefined) {
+      const notice = NOTICES.get(formField(query, 'notice') ?? '');
+      return this.formPage(res, 'login', undefined, { notice });
+    }
     if (user.isAdmin) return res.redirect(303, '/console');
     res.render('message', {
       title: 'You are signed in',
@@ -154,7 +163,7 @@ export class LoginController {
     res: Response,
     view: keyof typeof TITLES,
     pending: Pending | undefined,
-    fields: { email?: string; failed?: boolean; error?: string },
+    fields: { email?: string; failed?: boolean; error?: string; notice?: string },
   ): void {
     res.render(view, { title: TITLES[view], request: pending?.id, ...fields });
   }

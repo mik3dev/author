@@ -7,6 +7,7 @@ import {
   Inject,
   Logger,
   Module,
+  Redirect,
   Res,
 } from '@nestjs/common';
 import { APP_GUARD, Reflector } from '@nestjs/core';
@@ -47,6 +48,15 @@ import { UsersRepository } from './users/users.repository.js';
 
 // `query_timeout` is read per query by pg, but @types/pg only declares it on the client.
 const PING: QueryConfig & { query_timeout: number } = { text: 'SELECT 1', query_timeout: 2000 };
+
+/** The first address anybody opens: /login sends each visitor to the right place. */
+@Public()
+@Controller()
+class RootController {
+  @Get()
+  @Redirect('/login', 303)
+  root(): void {}
+}
 
 @Public()
 @Controller()
@@ -187,6 +197,7 @@ export class AppModule {
         throttlerModule(),
       ],
       controllers: [
+        RootController,
         HealthController,
         SetupController,
         AuthorizeController,

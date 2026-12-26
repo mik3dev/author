@@ -26,6 +26,8 @@ beforeAll(async () => {
   server = await startServer();
   users = server.app.get(UsersRepository);
   passwords = server.app.get(PasswordService);
+  // Without one, /login sends a new visitor to /setup (setup.int.spec.ts).
+  await addAccount(server, { isAdmin: true });
 });
 afterAll(() => server.close());
 afterEach(() => {
@@ -54,6 +56,10 @@ async function withTemporaryPassword(): Promise<{ account: Account; browser: Bro
 }
 
 describe('GET /login', () => {
+  it('is where the root of the server leads', async () => {
+    await open().get('/').expect(303).expect('location', '/login');
+  });
+
   it('shows a form that works without JavaScript', async () => {
     const { text } = await open().get('/login').expect(200);
     expect(text).toContain('<form method="post" action="/login">');

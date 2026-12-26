@@ -8,6 +8,8 @@ const MINUTE = 60_000;
 let server: TestServer;
 beforeAll(async () => {
   server = await startServer();
+  // Without one, /login sends a new visitor to /setup.
+  await addAccount(server, { isAdmin: true });
 });
 afterAll(() => server.close());
 
