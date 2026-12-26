@@ -16,7 +16,7 @@ import { AuthenticationModule, Public } from '@mik3dev/nestjs-auth';
 import { ENVELOPE, type Envelope, EnvelopeModule } from '@mik3dev/nestjs-auth/envelope';
 import { PasswordModule } from '@mik3dev/nestjs-auth/password';
 import type { Response } from 'express';
-import type { Pool, QueryConfig } from 'pg';
+import type { Pool } from 'pg';
 import { AppsRepository } from './apps/apps.repository.js';
 import { AppsService } from './apps/apps.service.js';
 import { SERVER_CONFIG, type ServerConfig } from './config.js';
@@ -24,7 +24,7 @@ import { AppsController } from './console/apps.controller.js';
 import { HomeController } from './console/home.controller.js';
 import { KeysController } from './console/keys.controller.js';
 import { UsersController } from './console/users.controller.js';
-import { DbModule, PG_POOL } from './db/pool.js';
+import { DbModule, limited, PG_POOL } from './db/pool.js';
 import { Pruner } from './db/prune.js';
 import { AuthorizeController } from './http/authorize.controller.js';
 import { CsrfGuard } from './http/csrf.guard.js';
@@ -53,8 +53,7 @@ import {
 } from './tokens/token-issuer.js';
 import { UsersRepository } from './users/users.repository.js';
 
-// `query_timeout` is read per query by pg, but @types/pg only declares it on the client.
-const PING: QueryConfig & { query_timeout: number } = { text: 'SELECT 1', query_timeout: 2000 };
+const PING = limited('SELECT 1', 2000);
 
 /** The first address anybody opens: /login sends each visitor to the right place. */
 @Public()

@@ -1,5 +1,6 @@
 import { type Envelope, EnvelopeError } from '@mik3dev/auth-envelope';
-import type { Pool, PoolClient, QueryConfig, QueryResult, QueryResultRow } from 'pg';
+import type { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
+import { limited } from '../db/pool.js';
 
 export const signingKeyContext = (kid: string): string => `signing-key:${kid}`;
 const secretContext = (name: string): string => `secret:${name}`;
@@ -19,16 +20,9 @@ export interface KeyClient {
   ): Promise<QueryResult<R>>;
 }
 
-const limited = (client: PoolClient, timeoutMs: number): KeyClient => ({
-  query: <R extends QueryResultRow>(text: string, values?: unknown[]) => {
-    // `pg` reads `query_timeout` per query, but @types/pg only declares it on the client.
-    const config: QueryConfig & { query_timeout: number } = {
-      text,
-      values,
-      query_timeout: timeoutMs,
-    };
-    return client.query<R>(config);
-  },
+const limitedClient = (client: PoolClient, limitMs: number): KeyClient => ({
+  query: <R extends QueryResultRow>(text: string, values?: unknown[]) =>
+    client.query<R>(limited(text, limitMs, values)),
 });
 
 /**
@@ -48,7 +42,7 @@ export async function withKeyLock<T>(
   // queries would end the process. The next query fails and reports it.
   const onError = (): void => undefined;
   client.on('error', onError);
-  const queries = limited(client, queryMs);
+  const queries = limitedClient(client, queryMs);
   let committed = false;
   try {
     // Whatever the database defaults to: a snapshot older than the lock would miss what the one
@@ -61,7 +55,7 @@ export async function withKeyLock<T>(
       [String(lockMs), String(idleMs)],
     );
     // Keyed by the table, so installations in different schemas do not wait for each other.
-    await limited(client, lockMs + LOCK_REPLY_MS).query(
+    await limitedClient(client, lockMs + LOCK_REPLY_MS).query(
       `SELECT pg_advisory_xact_lock('signing_keys'::regclass::oid::bigint)`,
     );
     const result = await task(queries);

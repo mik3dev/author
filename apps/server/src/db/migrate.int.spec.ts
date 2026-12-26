@@ -1,8 +1,9 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import type { Pool } from 'pg';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePgTestDb } from '../../test/test-db.js';
 import { migrate, migrateFrom } from './migrate.js';
 import { createPool } from './pool.js';
@@ -75,6 +76,29 @@ describe('migrate', () => {
     expect(await tableNames(pool)).not.toContain('half');
     // The advisory lock was released: another server can still migrate.
     await migrateFrom(otherPool, await migrationsDir({ '001_ok.sql': 'SELECT 1;' }));
+  });
+
+  it('takes as long as it needs, whatever the limit of the other queries', async () => {
+    const limited = createPool(await db.freshUrl({ query_timeout: '200' }));
+    const holder = await pool.connect();
+    try {
+      // Another server is migrating.
+      await holder.query('SELECT pg_advisory_lock(7740101)');
+      const done = migrateFrom(
+        limited,
+        await migrationsDir({ '001_big.sql': 'CREATE TABLE big (id int); SELECT pg_sleep(0.5);' }),
+      );
+      const settled = vi.fn();
+      done.then(settled, settled);
+      await setTimeout(500);
+      expect(settled).not.toHaveBeenCalled();
+      await holder.query('SELECT pg_advisory_unlock(7740101)');
+      await done;
+      expect(await versions(limited)).toEqual([{ version: 1 }]);
+    } finally {
+      holder.release(true);
+      await limited.end();
+    }
   });
 
   it('applies files in numeric order, not in name order', async () => {

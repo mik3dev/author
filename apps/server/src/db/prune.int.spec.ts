@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Logger } from '@nestjs/common';
-import type { Pool, PoolClient } from 'pg';
+import type { Pool, PoolClient, QueryConfig } from 'pg';
 import {
   afterEach,
   beforeAll,
@@ -268,6 +268,21 @@ describe('prune next to other transactions', () => {
 });
 
 describe('prune when a statement fails', () => {
+  it('is not a failure that a big table takes longer than other queries may', async () => {
+    const other = await db.freshPool(await db.freshUrl({ query_timeout: '200' }));
+    await other.query(
+      `CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql
+         AS 'BEGIN PERFORM pg_sleep(0.5); RETURN OLD; END'`,
+    );
+    await other.query(
+      'CREATE TRIGGER slow BEFORE DELETE ON revoked_jtis FOR EACH ROW EXECUTE FUNCTION slow()',
+    );
+    await other.query('INSERT INTO revoked_jtis VALUES ($1, 1)', ['old']);
+    await prune(other, NOW, MAX_SEC);
+    expect(errors).not.toHaveBeenCalled();
+    expect((await other.query('SELECT FROM revoked_jtis')).rowCount).toBe(0);
+  });
+
   it('logs the table and the code, and goes on with the others', async () => {
     const other = await db.freshPool();
     await other.query('ALTER TABLE authorization_requests RENAME TO elsewhere');
@@ -319,13 +334,13 @@ describe('the cost of prune', () => {
   async function plans(): Promise<string[]> {
     for (const [table, row] of DUE) await add(table, row);
     await pool.query(`ANALYZE ${Object.keys(TABLES).join(', ')}`);
-    const statements: [string, unknown[]][] = [];
-    const recorder = { query: async (...args: [string, unknown[]]) => statements.push(args) };
+    const statements: QueryConfig[] = [];
+    const recorder = { query: async (statement: QueryConfig) => statements.push(statement) };
     await prune(recorder as unknown as Pool, NOW, MAX_SEC);
     expect(statements).toHaveLength(DUE.length);
     const found: string[] = [];
-    for (const [sql, values] of statements) {
-      const { rows } = await pool.query(`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) ${sql}`, values);
+    for (const { text, values } of statements) {
+      const { rows } = await pool.query(`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) ${text}`, values);
       found.push(rows.map(row => row['QUERY PLAN']).join('\n'));
     }
     return found;

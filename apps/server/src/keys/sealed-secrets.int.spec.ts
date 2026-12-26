@@ -137,6 +137,19 @@ describe('withKeyLock', () => {
     },
   );
 
+  it('waits for the lock as long as its own limit says, not the one of the pool', async () => {
+    const url = await db.freshUrl({ query_timeout: '200' });
+    const pool = await db.freshPool(url);
+    const held = Promise.withResolvers<void>();
+    const holder = withKeyLock(pool, async () => {
+      held.resolve();
+      await setTimeout(500);
+    });
+    await held.promise;
+    expect(await withKeyLock(pool, async () => 'got it')).toBe('got it');
+    await holder;
+  });
+
   it('reads what was committed while it waited, whatever the database defaults to', async () => {
     const url = await db.freshUrl();
     const pool = await db.freshPool(url);

@@ -7,13 +7,16 @@ import {
 } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { PG_POOL } from './pool.js';
+import { limited, PG_POOL } from './pool.js';
 
 const EVERY_MS = 60 * 60_000;
 // For what a request has used and is still working with. A refresh stores its new token right after
 // it used the old one: until then the old one, expired or not, is how a logout or "disable user"
 // finds the family. An exchange uses the code first, and links its tokens to it at the end.
 const UNDER_WAY_MS = 5 * 60_000;
+// No request waits for it, and the first run after a long stop has much to delete. All the tables
+// together stay below the hour, so that a run is over when the next one is due.
+const DELETE_LIMIT_MS = 5 * 60_000;
 
 const logger = new Logger('Prune');
 
@@ -84,7 +87,7 @@ const codeOf = (error: unknown): string => {
 export async function prune(pool: Pool, nowMs: number, refreshMaxSec: number): Promise<void> {
   for (const rule of rules(nowMs, refreshMaxSec)) {
     try {
-      await pool.query(deleteDue(rule), rule.values);
+      await pool.query(limited(deleteDue(rule), DELETE_LIMIT_MS, rule.values));
     } catch (error) {
       // The code only: the message may name the host or repeat a value.
       logger.error(`Pruning ${rule.table} failed (${codeOf(error)})`);

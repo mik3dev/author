@@ -77,6 +77,7 @@ async function boot(
 /** A listening server on a fresh schema, with one trusted proxy hop (tests choose their IP). */
 export async function startServer(
   overrides: Partial<ServerConfig['ttl']> = {},
+  databaseParams: Record<string, string> = {},
 ): Promise<TestServer> {
   const { port, release } = await holdPort();
   const url = `http://localhost:${port}`;
@@ -86,7 +87,7 @@ export async function startServer(
     const config = loadConfig({
       PORT: String(port),
       AUTHOR_ISSUER: url,
-      DATABASE_URL: await db.freshUrl(),
+      DATABASE_URL: await db.freshUrl(databaseParams),
       KEK_FILE: kek.file,
       TRUST_PROXY_HOPS: '1',
     });

@@ -6,27 +6,42 @@ import {
   Module,
   type OnApplicationShutdown,
 } from '@nestjs/common';
-import { Pool, type PoolClient } from 'pg';
+import { Pool, type PoolClient, type QueryConfig } from 'pg';
 
 /** Injection token of the app's Postgres pool. */
 export const PG_POOL = Symbol('PG_POOL');
 
 // Without a limit, a server that accepts the socket and says nothing hangs boot and requests.
 const CONNECT_TIMEOUT_MS = 5000;
+// Nor may a locked table, or a connection dropped without a word, keep a request waiting. The
+// connection of a query that ran out of time is closed: `pool.query` does it by itself.
+const QUERY_TIMEOUT_MS = 10_000;
+/** For `limited`, in place of none: `pg` takes 0 for "not set", and a timer takes no more. */
+export const NO_LIMIT_MS = 2 ** 31 - 1;
 
 const logger = new Logger('Postgres');
 
 export function createPool(url: string): Pool {
-  const pool = new Pool({ connectionString: url, connectionTimeoutMillis: CONNECT_TIMEOUT_MS });
+  const pool = new Pool({
+    connectionString: url,
+    connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+    query_timeout: QUERY_TIMEOUT_MS,
+  });
   // An idle client error must not crash the process; constant message, no details.
   pool.on('error', () => logger.warn('Postgres idle client error'));
   return pool;
 }
 
+/** A query with a time limit of its own, in place of the one of the pool. */
+export function limited(text: string, limitMs: number, values?: unknown[]): QueryConfig {
+  // `pg` reads `query_timeout` per query, but @types/pg only declares it on the client.
+  const config: QueryConfig & { query_timeout: number } = { text, values, query_timeout: limitMs };
+  return config;
+}
+
 /**
  * Runs `run` in one transaction. Read committed: after waiting for a lock it sees the new data.
- * ponytail: no query timeout, so a connection dropped without a word at COMMIT keeps the request
- * waiting; `withKeyLock` shows the limit to add.
+ * When it fails at COMMIT, nobody knows whether the transaction happened.
  */
 export async function inTransaction<T>(
   pool: Pool,

@@ -2,6 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Pool, PoolClient } from 'pg';
+import { limited, NO_LIMIT_MS } from './pool.js';
 
 // Two levels up from both `src/db/` and `dist/db/`.
 const MIGRATIONS = fileURLToPath(new URL('../../migrations/', import.meta.url));
@@ -30,7 +31,8 @@ async function listMigrations(dir: string): Promise<Migration[]> {
 async function apply(client: PoolClient, { version, path }: Migration): Promise<void> {
   const sql = await readFile(path, 'utf8');
   await client.query('BEGIN');
-  await client.query(sql);
+  // On a big table it may take long, and a limit would only start it over.
+  await client.query(limited(sql, NO_LIMIT_MS));
   await client.query('INSERT INTO schema_migrations (version) VALUES ($1)', [version]);
   await client.query('COMMIT');
 }
@@ -40,7 +42,8 @@ export async function migrateFrom(pool: Pool, dir: string): Promise<void> {
   const migrations = await listMigrations(dir);
   const client = await pool.connect();
   try {
-    await client.query('SELECT pg_advisory_lock($1)', [LOCK_KEY]);
+    // As long as the migrations of another server take.
+    await client.query(limited('SELECT pg_advisory_lock($1)', NO_LIMIT_MS, [LOCK_KEY]));
     await client.query('CREATE TABLE IF NOT EXISTS schema_migrations (version int PRIMARY KEY)');
     const { rows } = await client.query<{ version: number }>(
       'SELECT version FROM schema_migrations',

@@ -14,7 +14,7 @@ const UNSET =
  * Throws without TEST_DATABASE_URL: these tests are never skipped.
  */
 export function usePgTestDb(): {
-  freshUrl(): Promise<string>;
+  freshUrl(params?: Record<string, string>): Promise<string>;
   freshPool(url?: string): Promise<Pool>;
 } {
   const url = process.env.TEST_DATABASE_URL;
@@ -36,13 +36,17 @@ export function usePgTestDb(): {
     await admin(schemas.map(schema => `DROP SCHEMA IF EXISTS "${schema}" CASCADE`));
   });
 
-  /** A URL whose connections use a fresh, empty schema; the app under test migrates it. */
-  const freshUrl = async (): Promise<string> => {
+  /**
+   * A URL whose connections use a fresh, empty schema; the app under test migrates it. What `pg`
+   * reads in `params` wins over the options of the pool: `query_timeout`, to not wait for 10 s.
+   */
+  const freshUrl = async (params: Record<string, string> = {}): Promise<string> => {
     const schema = `t_${randomBytes(6).toString('hex')}`;
     await admin([`CREATE SCHEMA "${schema}"`]);
     schemas.push(schema);
     const copy = new URL(url);
     copy.searchParams.set('options', `-c search_path=${schema}`);
+    for (const [name, value] of Object.entries(params)) copy.searchParams.set(name, value);
     return copy.toString();
   };
 
