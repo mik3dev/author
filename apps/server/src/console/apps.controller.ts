@@ -31,7 +31,7 @@ const withNotice = (app: Pick<AppRecord, 'clientId'>, word: string): string =>
   `${pathOf(app)}?notice=${word}`;
 
 function render(res: Response, view: string, page: object): void {
-  res.render(`console/${view}`, { layout: 'console/layout', ...page });
+  res.render(`console/${view}`, { layout: 'console/layout', nav: { apps: true }, ...page });
 }
 
 /**

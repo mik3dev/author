@@ -17,7 +17,8 @@
       <div class="column">
         <span class="brand">author <span>console</span></span>
         <nav aria-label="Console">
-          <a href="/console/apps" aria-current="page">Apps</a>
+          <a href="/console/apps"{{#if nav.apps}} aria-current="page"{{/if}}>Apps</a>
+          <a href="/console/users"{{#if nav.users}} aria-current="page"{{/if}}>Users</a>
         </nav>
       </div>
     </header>

@@ -1,0 +1,23 @@
+<div class="page-head">
+  <h1 tabindex="-1"{{#if boosted}} autofocus{{/if}}>Users</h1>
+  <a class="button" href="/console/users/new">New user</a>
+</div>
+<div class="panel flush">
+  <table>
+    <thead>
+      <tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Role</th></tr>
+    </thead>
+    <tbody>
+      {{#each users}}
+      <tr>
+        <td>
+          <a class="row-link" href="/console/users/{{id}}">{{name}}</a>
+          {{#if disabled}}<span class="badge">Disabled</span>{{/if}}
+        </td>
+        <td data-label="Email" class="wrap">{{email}}</td>
+        <td data-label="Role">{{#if isAdmin}}Administrator{{else}}User{{/if}}</td>
+      </tr>
+      {{/each}}
+    </tbody>
+  </table>
+</div>

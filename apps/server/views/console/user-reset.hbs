@@ -1,0 +1,17 @@
+<p class="back"><a href="/console/users/{{user.id}}">← {{user.name}}</a></p>
+<div class="page-head">
+  <h1 tabindex="-1"{{#if boosted}} autofocus{{/if}}>Reset the password of {{user.name}}?</h1>
+</div>
+<form class="panel danger-zone" method="post" action="/console/users/{{user.id}}/reset-password">
+  {{#if self}}
+  <p>This is your own account. You will be signed out and will sign in with the new temporary password, which is shown once.</p>
+  <p><strong>Copy it before you leave that page:</strong> if it is lost and there is no other administrator, nobody can get into this console.</p>
+  {{else}}
+  <p><strong>{{user.name}}</strong> (<code>{{user.email}}</code>) gets a temporary password, shown to you once. The current password stops working, and every session and app sign-in of theirs is closed.</p>
+  {{/if}}
+  <input type="hidden" name="confirm" value="yes">
+  <div class="actions">
+    <button class="danger solid" type="submit">Reset password</button>
+    <a class="button secondary" href="/console/users/{{user.id}}">Cancel</a>
+  </div>
+</form>

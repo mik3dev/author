@@ -22,6 +22,7 @@ import { AppsService } from './apps/apps.service.js';
 import { SERVER_CONFIG, type ServerConfig } from './config.js';
 import { AppsController } from './console/apps.controller.js';
 import { HomeController } from './console/home.controller.js';
+import { UsersController } from './console/users.controller.js';
 import { DbModule, PG_POOL } from './db/pool.js';
 import { AuthorizeController } from './http/authorize.controller.js';
 import { CsrfGuard } from './http/csrf.guard.js';
@@ -206,6 +207,7 @@ export class AppModule {
         DiscoveryController,
         HomeController,
         AppsController,
+        UsersController,
       ],
       providers: [
         { provide: SERVER_CONFIG, useValue: config },

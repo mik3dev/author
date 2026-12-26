@@ -141,11 +141,19 @@ export class SsoService {
     return inTransaction(this.pool, client => this.endOne(client, sid));
   }
 
-  /** With every refresh token of the user, also those that outlived their session. */
-  endAllForUser(userId: string): Promise<void> {
-    return inTransaction(this.pool, client =>
-      endWhere(client, 'user_id', userId, () => this.refreshTokens.revokeSubject(userId, client)),
-    );
+  /**
+   * With every refresh token of the user, also those that outlived their session. With `db`, as part
+   * of its transaction.
+   */
+  endAllForUser(userId: string, db?: PoolClient): Promise<void> {
+    const run = async (client: PoolClient): Promise<void> => {
+      // The user first, like `start`: a login that is starting commits, and its session ends too.
+      await client.query('SELECT FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
+      await endWhere(client, 'user_id', userId, () =>
+        this.refreshTokens.revokeSubject(userId, client),
+      );
+    };
+    return db === undefined ? inTransaction(this.pool, run) : run(db);
   }
 
   private endOne(client: PoolClient, sid: string): Promise<void> {

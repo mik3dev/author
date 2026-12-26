@@ -1,0 +1,27 @@
+<p class="back"><a href="/console/users">← Users</a></p>
+<div class="page-head">
+  <h1 tabindex="-1"{{#if boosted}}{{#unless problems}} autofocus{{/unless}}{{/if}}>New user</h1>
+</div>
+{{#if problems}}
+{{> error-summary lead="The user was not created."}}
+{{/if}}
+{{!-- The server validates: `novalidate` keeps one look and one set of messages for every error. --}}
+<form class="panel" method="post" action="/console/users" hx-sync="this:drop" novalidate>
+  <div class="field">
+    <label for="name">Name</label>
+    <input id="name" name="name" type="text" value="{{values.name}}" autocomplete="off"
+      {{#if errors.name}}aria-invalid="true" aria-describedby="name-error"{{/if}}>
+    {{#if errors.name}}<p class="error" id="name-error">{{errors.name}}</p>{{/if}}
+  </div>
+  <div class="field">
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" value="{{values.email}}" autocomplete="off" autocapitalize="off" spellcheck="false"
+      {{#if errors.email}}aria-invalid="true" aria-describedby="email-error email-hint"{{else}}aria-describedby="email-hint"{{/if}}>
+    {{#if errors.email}}<p class="error" id="email-error">{{errors.email}}</p>{{/if}}
+    <p class="hint" id="email-hint">What the user signs in with. A temporary password is made for them and shown to you once.</p>
+  </div>
+  <div class="actions">
+    <button type="submit">Create user</button>
+    <a class="button secondary" href="/console/users">Cancel</a>
+  </div>
+</form>

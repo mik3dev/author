@@ -1,0 +1,244 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
+import { PasswordService } from '@mik3dev/nestjs-auth/password';
+import type { Response } from 'express';
+import type { PoolClient } from 'pg';
+import { logEvent } from '../events.js';
+import { PageException } from '../http/error-pages.filter.js';
+import { formField } from '../http/params.js';
+import type { AdminRequest } from '../sso/admin.guard.js';
+import { SsoService } from '../sso/sso.service.js';
+import { type User, UsersRepository } from '../users/users.repository.js';
+import {
+  EMAIL_IN_USE,
+  EMPTY_USER,
+  parseUser,
+  typedUser,
+  type UserErrors,
+  type UserForm,
+  userProblems,
+  userView,
+} from './user-view.js';
+
+const LIST = '/console/users';
+const pathOf = ({ id }: Pick<User, 'id'>): string => `${LIST}/${id}`;
+// 59 characters at most with the library's word list; 7 words could pass the limit of 64.
+const PASSPHRASE = { words: 6 };
+
+// What a redirect may ask the detail page to say. Only these words: anything else in the address is
+// ignored, and never printed.
+const NOTICES = new Map([
+  ['enabled', 'User enabled.'],
+  ['disabled', 'User disabled. Their sessions were closed.'],
+  ['sessions', 'Sessions closed.'],
+  ['granted', 'They are an administrator now.'],
+  ['revoked', 'They are not an administrator any more.'],
+]);
+
+/** The value of the admin form's button, and what it does. */
+const ADMIN = new Map([
+  ['grant', { isAdmin: true, action: 'user.grant-admin', notice: 'granted' }],
+  ['revoke', { isAdmin: false, action: 'user.revoke-admin', notice: 'revoked' }],
+]);
+
+function render(res: Response, view: string, page: object): void {
+  res.render(`console/${view}`, { layout: 'console/layout', nav: { users: true }, ...page });
+}
+
+/**
+ * htmx puts this in the address bar instead of the URL that was posted to: it must be one that a
+ * reload can get.
+ */
+const pushUrl = (res: Response, url: string): Response => res.set('HX-Push-Url', url);
+
+/** Never emails, names or passwords. */
+const audit = ({ admin }: AdminRequest, action: string, userId: string): void =>
+  logEvent('admin.action', { action, userId, adminId: admin.id });
+
+function newPage(res: Response, values: UserForm, errors: UserErrors = {}): void {
+  const page = { title: 'New user', values, errors, problems: userProblems(errors) };
+  render(res, 'user-form', page);
+}
+
+/** With `password`, the one page that ever shows it. */
+function detailPage(
+  res: Response,
+  req: AdminRequest,
+  user: User,
+  page: { title?: string; notice?: string; refusal?: string; password?: string } = {},
+): void {
+  const self = user.id === req.admin.id;
+  render(res, 'user-detail', { title: user.name, ...page, self, user: userView(user) });
+}
+
+/** The pages to manage the users. Forms first: htmx only makes them smoother. */
+@Controller('console/users')
+export class UsersController {
+  constructor(
+    private readonly users: UsersRepository,
+    private readonly sso: SsoService,
+    private readonly passwords: PasswordService,
+  ) {}
+
+  @Get()
+  async list(@Res() res: Response): Promise<void> {
+    const users = (await this.users.list()).map(userView);
+    render(res, 'users', { title: 'Users', users });
+  }
+
+  @Get('new')
+  showNew(@Res() res: Response): void {
+    newPage(res, EMPTY_USER);
+  }
+
+  @Post()
+  async create(
+    @Req() req: AdminRequest,
+    @Body() body: object = {},
+    @Res() res: Response,
+  ): Promise<void> {
+    const typed = typedUser(body);
+    const refuse = (status: number, errors: UserErrors): void =>
+      newPage(pushUrl(res.status(status), `${LIST}/new`), typed, errors);
+    const parsed = parseUser(typed);
+    if (!parsed.ok) return refuse(400, parsed.errors);
+    const { password, passwordHash } = await this.temporaryPassword();
+    const user = await this.users.create({
+      ...parsed.value,
+      passwordHash,
+      isAdmin: false,
+      mustChangePassword: true,
+    });
+    if (user === 'duplicate') return refuse(409, EMAIL_IN_USE);
+    audit(req, 'user.create', user.id);
+    const page = { title: 'User created', notice: 'User created.', password };
+    detailPage(pushUrl(res.status(201), pathOf(user)), req, user, page);
+  }
+
+  @Get(':id')
+  async show(
+    @Param('id') id: string,
+    @Req() req: AdminRequest,
+    @Query() query: object,
+    @Res() res: Response,
+  ): Promise<void> {
+    const notice = NOTICES.get(formField(query, 'notice') ?? '');
+    detailPage(res, req, await this.existing(id), { notice });
+  }
+
+  /**
+   * The address of a form post, asked for again: a reload or a return, without JavaScript to have put
+   * another one in the address bar. Changes nothing.
+   */
+  @Get([':id/disable', ':id/enable', ':id/reset-password', ':id/end-sessions', ':id/admin'])
+  async leave(@Param('id') id: string, @Res() res: Response): Promise<void> {
+    res.redirect(303, pathOf(await this.existing(id)));
+  }
+
+  @Post(':id/disable')
+  async disable(
+    @Param('id') id: string,
+    @Req() req: AdminRequest,
+    @Res() res: Response,
+  ): Promise<void> {
+    const user = await this.existing(id);
+    const done = await this.users.setDisabled(user.id, true, this.endAll(user));
+    if (done === 'last-admin') return this.refuse(res, req, user, 'be disabled');
+    audit(req, 'user.disable', user.id);
+    res.redirect(303, `${pathOf(user)}?notice=disabled`);
+  }
+
+  @Post(':id/enable')
+  async enable(
+    @Param('id') id: string,
+    @Req() req: AdminRequest,
+    @Res() res: Response,
+  ): Promise<void> {
+    const user = await this.existing(id);
+    await this.users.setDisabled(user.id, false);
+    audit(req, 'user.enable', user.id);
+    res.redirect(303, `${pathOf(user)}?notice=enabled`);
+  }
+
+  @Post(':id/reset-password')
+  async resetPassword(
+    @Param('id') id: string,
+    @Req() req: AdminRequest,
+    @Body() body: object = {},
+    @Res() res: Response,
+  ): Promise<void> {
+    const user = await this.existing(id);
+    const stay = pushUrl(res.status(200), pathOf(user));
+    if (formField(body, 'confirm') === undefined) {
+      const title = `Reset the password of ${user.name}?`;
+      const page = { title, self: user.id === req.admin.id, user: userView(user) };
+      return render(stay, 'user-reset', page);
+    }
+    const { password, passwordHash } = await this.temporaryPassword();
+    await this.users.setPassword(user.id, passwordHash, true, this.endAll(user));
+    audit(req, 'user.reset-password', user.id);
+    const changed = { ...user, mustChangePassword: true };
+    detailPage(stay, req, changed, { title: 'Temporary password', password });
+  }
+
+  @Post(':id/end-sessions')
+  async endSessions(
+    @Param('id') id: string,
+    @Req() req: AdminRequest,
+    @Res() res: Response,
+  ): Promise<void> {
+    const user = await this.existing(id);
+    await this.sso.endAllForUser(user.id);
+    audit(req, 'user.end-sessions', user.id);
+    res.redirect(303, `${pathOf(user)}?notice=sessions`);
+  }
+
+  @Post(':id/admin')
+  async setAdmin(
+    @Param('id') id: string,
+    @Req() req: AdminRequest,
+    @Body() body: object = {},
+    @Res() res: Response,
+  ): Promise<void> {
+    const user = await this.existing(id);
+    const change = ADMIN.get(formField(body, 'admin') ?? '');
+    if (change === undefined) throw new BadRequestException();
+    const done = await this.users.setAdmin(user.id, change.isAdmin);
+    if (done === 'last-admin') return this.refuse(res, req, user, 'stop being an administrator');
+    audit(req, change.action, user.id);
+    res.redirect(303, `${pathOf(user)}?notice=${change.notice}`);
+  }
+
+  private async existing(id: string): Promise<User> {
+    const user = await this.users.findById(id);
+    if (user !== undefined) return user;
+    throw new PageException(404, {
+      title: 'User not found',
+      text: 'There is no such user. Go back to the list of users.',
+    });
+  }
+
+  /** Every session, refresh token and unused code, in the transaction of the change. */
+  private endAll({ id }: User): (client: PoolClient) => Promise<void> {
+    return client => this.sso.endAllForUser(id, client);
+  }
+
+  private async temporaryPassword(): Promise<{ password: string; passwordHash: string }> {
+    const password = this.passwords.generatePassphrase(PASSPHRASE);
+    return { password, passwordHash: await this.passwords.hash(password) };
+  }
+
+  private refuse(res: Response, req: AdminRequest, user: User, what: string): void {
+    const refusal = `${user.name} is the only active administrator, so they cannot ${what}. Make somebody else an administrator first.`;
+    detailPage(pushUrl(res.status(409), pathOf(user)), req, user, { refusal });
+  }
+}

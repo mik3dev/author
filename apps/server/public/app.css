@@ -486,6 +486,12 @@ textarea {
   td[data-label] code {
     white-space: nowrap;
   }
+
+  /* An email can be 254 characters long: it wraps. */
+  td.wrap {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 @media (max-width: 40rem) {

@@ -18,6 +18,9 @@ export interface User {
 
 type NewUser = Pick<User, 'email' | 'name' | 'passwordHash' | 'isAdmin' | 'mustChangePassword'>;
 
+/** What else a change of a user does, in its transaction and after the `users` row is written. */
+export type WithChange = (client: PoolClient) => Promise<void>;
+
 const COLUMNS = `id, email, name, password_hash AS "passwordHash", is_admin AS "isAdmin",
   disabled, must_change_password AS "mustChangePassword", created_at AS "createdAt"`;
 const UNIQUE_VIOLATION = '23505';
@@ -102,12 +105,20 @@ export class UsersRepository {
     return rows;
   }
 
-  async setPassword(id: string, hash: string, mustChange: boolean): Promise<void> {
+  async setPassword(
+    id: string,
+    hash: string,
+    mustChange: boolean,
+    also?: WithChange,
+  ): Promise<void> {
     if (!UUID.test(id)) return;
-    await this.pool.query(
-      'UPDATE users SET password_hash = $2, must_change_password = $3 WHERE id = $1',
-      [id, hash, mustChange],
-    );
+    await inTransaction(this.pool, async client => {
+      await client.query(
+        'UPDATE users SET password_hash = $2, must_change_password = $3 WHERE id = $1',
+        [id, hash, mustChange],
+      );
+      await also?.(client);
+    });
   }
 
   /** Stores the upgraded hash of the same password; false when `verified` was replaced meanwhile. */
@@ -138,8 +149,8 @@ export class UsersRepository {
     return rowCount === 1;
   }
 
-  setDisabled(id: string, disabled: boolean): Promise<'ok' | 'last-admin'> {
-    return this.setFlag(id, 'disabled', disabled, disabled);
+  setDisabled(id: string, disabled: boolean, also?: WithChange): Promise<'ok' | 'last-admin'> {
+    return this.setFlag(id, 'disabled', disabled, disabled, also);
   }
 
   setAdmin(id: string, isAdmin: boolean): Promise<'ok' | 'last-admin'> {
@@ -166,11 +177,13 @@ export class UsersRepository {
     column: 'disabled' | 'is_admin',
     value: boolean,
     removes: boolean,
+    also?: WithChange,
   ): Promise<'ok' | 'last-admin'> {
     if (!UUID.test(id)) return 'ok';
     return this.serialized(async client => {
       if (removes && (await isLastActiveAdmin(client, id))) return 'last-admin';
       await client.query(`UPDATE users SET ${column} = $2 WHERE id = $1`, [id, value]);
+      await also?.(client);
       return 'ok';
     });
   }
