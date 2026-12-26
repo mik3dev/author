@@ -16,7 +16,7 @@ import {
   login,
   openBrowser,
 } from '../../server/test/browser.js';
-import { freePort, startServer, type TestServer } from '../../server/test/harness.js';
+import { holdPort, startServer, type TestServer } from '../../server/test/harness.js';
 import type { DemoConfig } from './config.js';
 import { createApp } from './create-app.js';
 import { Sessions } from './sessions.js';
@@ -32,7 +32,7 @@ let demo: Demo;
 let ada: Account;
 
 async function startDemo(changes: Partial<DemoConfig> = {}): Promise<Demo> {
-  const port = await freePort();
+  const { port, release } = await holdPort();
   const url = `http://localhost:${port}`;
   const app = await createApp(
     {
@@ -46,7 +46,8 @@ async function startDemo(changes: Partial<DemoConfig> = {}): Promise<Demo> {
     },
     { logger: false },
   );
-  await app.listen(port);
+  await release();
+  await app.listen(port, '127.0.0.1'); // as the server's harness does, and for its reason
   return { url, address: `http://127.0.0.1:${port}`, app };
 }
 
@@ -457,7 +458,9 @@ describe('a login that fails', () => {
   });
 
   it('says that author cannot be reached', async () => {
-    const lost = await startDemo({ internalIssuerUrl: `http://127.0.0.1:${await freePort()}` });
+    const closed = await holdPort();
+    await closed.release(); // nothing listens there
+    const lost = await startDemo({ internalIssuerUrl: `http://127.0.0.1:${closed.port}` });
     const warn = vi.spyOn(Logger.prototype, 'warn');
     const browser = openBrowser(lost);
     const res = await browser.post('/login').type('form').send({ client_id: 'mine' }).expect(502);

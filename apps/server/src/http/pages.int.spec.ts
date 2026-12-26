@@ -40,7 +40,9 @@ describe('pages', () => {
 
   it('sends the headers also when Express answers alone: a request target without a path', async () => {
     const { port } = new URL(server.url);
-    const [res] = (await once(httpGet({ port, path: 'x://y' }), 'response')) as [IncomingMessage];
+    const [res] = (await once(httpGet({ host: '127.0.0.1', port, path: 'x://y' }), 'response')) as [
+      IncomingMessage,
+    ];
     res.resume();
     expect(res.statusCode).toBe(404);
     expect(res.headers['content-security-policy']).toBe("default-src 'none'"); // Express's own

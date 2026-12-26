@@ -1,8 +1,10 @@
+import { once } from 'node:events';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { startServer } from './harness.js';
+import { holdPort, startServer } from './harness.js';
 
 let dir: string;
 beforeEach(async () => {
@@ -29,5 +31,23 @@ describe('startServer', () => {
     });
     await expect(server.close()).rejects.toThrow('close failed');
     expect(await readdir(dir)).toEqual([]);
+  });
+});
+
+describe('the port of a test server', () => {
+  it('is nobody else’s on 127.0.0.1 while it is held', async () => {
+    const { port, release } = await holdPort();
+    await expect(once(createServer().listen(port, '127.0.0.1'), 'listening')).rejects.toThrow(
+      'EADDRINUSE',
+    );
+    await release();
+    await release(); // a failed boot releases again
+  });
+
+  it('is served on 127.0.0.1 only, where a second listener is refused', async () => {
+    const server = await startServer();
+    const { address } = server.app.getHttpServer().address() as AddressInfo;
+    expect(address).toBe('127.0.0.1');
+    await server.close();
   });
 });

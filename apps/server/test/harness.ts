@@ -32,13 +32,20 @@ export interface TestServer {
   close(): Promise<void>;
 }
 
-// The issuer holds the port, so it must be known before the app exists.
-export async function freePort(): Promise<number> {
-  const probe = createServer().listen(0);
+/**
+ * A port of 127.0.0.1, held until `release`: an app's configuration names its port before it boots,
+ * and whatever takes it meanwhile would receive the tests' requests. Release right before listening
+ * on 127.0.0.1 only: there a port that was taken after all is EADDRINUSE. A server on `::` would
+ * start anyway, and lose the requests to 127.0.0.1 without a word.
+ */
+export async function holdPort(): Promise<{ port: number; release(): Promise<void> }> {
+  const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const { port } = probe.address() as AddressInfo;
-  await once(probe.close(), 'close');
-  return port;
+  const release = async (): Promise<void> => {
+    if (probe.listening) await once(probe.close(), 'close');
+  };
+  return { port, release };
 }
 
 async function writeKek(): Promise<{ dir: string; file: string }> {
@@ -50,11 +57,16 @@ async function writeKek(): Promise<{ dir: string; file: string }> {
 
 async function boot(
   config: ServerConfig,
+  release: () => Promise<void>,
 ): Promise<{ app: NestExpressApplication; setupCode: string | undefined }> {
   const log = vi.spyOn(Logger.prototype, 'log');
   try {
     const app = await createApp(config, { logger: false });
-    await app.listen(config.port);
+    await release();
+    await app.listen(config.port, '127.0.0.1').catch(async (error: unknown) => {
+      await app.close();
+      throw error;
+    });
     const line = log.mock.calls.map(([message]) => SETUP_CODE.exec(String(message))).find(Boolean);
     return { app, setupCode: line?.[1] };
   } finally {
@@ -66,7 +78,7 @@ async function boot(
 export async function startServer(
   overrides: Partial<ServerConfig['ttl']> = {},
 ): Promise<TestServer> {
-  const port = await freePort();
+  const { port, release } = await holdPort();
   const url = `http://localhost:${port}`;
   const kek = await writeKek();
   const removeKek = (): Promise<void> => rm(kek.dir, { recursive: true, force: true });
@@ -78,12 +90,13 @@ export async function startServer(
       KEK_FILE: kek.file,
       TRUST_PROXY_HOPS: '1',
     });
-    const { app, setupCode } = await boot({ ...config, ttl: { ...config.ttl, ...overrides } });
+    const booting = { ...config, ttl: { ...config.ttl, ...overrides } };
+    const { app, setupCode } = await boot(booting, release);
     const close = (): Promise<void> => app.close().finally(removeKek);
     const address = `http://127.0.0.1:${port}`;
     return { url, address, app, pool: app.get<Pool>(PG_POOL), setupCode, close };
   } catch (error) {
-    await removeKek();
+    await Promise.all([release(), removeKek()]);
     throw error;
   }
 }
