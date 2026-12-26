@@ -161,17 +161,23 @@ type Change = (scene: Scene) => Promise<unknown>;
 
 describe('a change that lands while the code is being exchanged', () => {
   const apps = () => server.app.get(AppsService);
+  const users = () => server.app.get(UsersRepository);
+  const endAll =
+    ({ userId }: Scene['grant']) =>
+    (client: PoolClient) =>
+      server.app.get(SsoService).endAllForUser(userId, client);
   const edit =
     (changes: Partial<Scene['input']>): Change =>
     ({ app, input }) =>
       apps().update(app.clientId, { ...input, ...changes });
   const CHANGES: [string, Change][] = [
     ['a logout', ({ grant }) => server.app.get(SsoService).end(grant.sid)],
+    ['a disabled user', ({ grant }) => users().setDisabled(grant.userId, true, endAll(grant))],
+    // 'hash': what `newScene` stores as the user's password.
     [
-      'a disabled user',
-      ({ grant }) => server.app.get(UsersRepository).setDisabled(grant.userId, true),
+      'a password reset',
+      ({ grant }) => users().resetPassword(grant.userId, 'hash', 'temporary', endAll(grant)),
     ],
-    ['a password reset', ({ grant }) => server.app.get(SsoService).endAllForUser(grant.userId)],
     ['a disabled app', ({ app }) => apps().setDisabled(app.clientId, true)],
     ['a deleted app', ({ app }) => apps().delete(app.clientId)],
     [

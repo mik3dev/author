@@ -265,10 +265,8 @@ describe('SsoService.start', () => {
   it('leaves no session when it races "disable user"', async () => {
     for (let round = 0; round < 10; round++) {
       const userId = await addUser();
-      const disable = async () => {
-        await users.setDisabled(userId, true);
-        await sso.endAllForUser(userId);
-      };
+      const disable = () =>
+        users.setDisabled(userId, true, client => sso.endAllForUser(userId, client));
       await Promise.allSettled([start(userId), disable(), start(userId)]);
       expect(await sessionsOf(userId)).toEqual([]);
     }

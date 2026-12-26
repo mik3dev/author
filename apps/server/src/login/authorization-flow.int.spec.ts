@@ -216,10 +216,8 @@ describe('a completion that races a change', () => {
     ['a logout', ({ session }) => sso.end(session.sid)],
     [
       'a disabled user',
-      async ({ session }) => {
-        await users.setDisabled(session.userId, true);
-        await sso.endAllForUser(session.userId);
-      },
+      ({ session: { userId } }) =>
+        users.setDisabled(userId, true, client => sso.endAllForUser(userId, client)),
     ],
     ...EDITS.map(([name, edit]): [string, (s: Scene) => Promise<unknown>] => [
       `an app that ${name}`,
