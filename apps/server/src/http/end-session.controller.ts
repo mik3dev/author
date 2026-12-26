@@ -73,6 +73,9 @@ export class EndSessionController {
       const session = await this.sso.find(cookie);
       const user = session && (await this.users.findById(session.userId));
       if (user !== undefined) return this.ask(res, request, user.email);
+      // Without the cookie nothing leads any more to what the apps still have. So it stays, and the
+      // user is asked: any site can send a browser here.
+      if (await this.sso.hasExpired(cookie)) return this.ask(res, request);
     }
     this.signedOut(res, request, ended);
     const url = returnUrl(request);
@@ -137,12 +140,14 @@ export class EndSessionController {
     return { app, redirectUri, state: params.get('state') ?? undefined };
   }
 
-  private ask(res: Response, { app, redirectUri, state }: LogoutRequest, email: string): void {
+  /** Without `email`, about a session that has expired: whose it was is not for whoever is here. */
+  private ask(res: Response, { app, redirectUri, state }: LogoutRequest, email?: string): void {
+    const title = email === undefined ? 'Sign out of your apps?' : 'Sign out?';
     const fields = { clientId: app?.clientId, redirectUri, state };
-    res.render('logout', { title: 'Sign out?', email, appName: app?.name, ...fields });
+    res.render('logout', { title, email, appName: app?.name, ...fields });
   }
 
-  /** `ended` is undefined when nobody was signed in. */
+  /** `ended` is undefined when there was no session to end. */
   private signedOut(res: Response, { app }: LogoutRequest, ended: EndedSession | undefined): void {
     clearSsoCookie(res, this.config);
     if (ended === undefined) return;

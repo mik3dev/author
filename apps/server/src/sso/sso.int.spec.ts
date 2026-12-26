@@ -366,16 +366,34 @@ describe('SsoService.end and endHinted', () => {
         return (await start(userId, options)).cookieValue;
       },
     ],
-  ])('only endHinted ends one that is %s', async (_, change) => {
+  ])('end one that is %s, too', async (_, change) => {
+    for (const end of [
+      (cookie: string) => sso.end(cookie),
+      (cookie: string, sid: string) => sso.endHinted(cookie, sid),
+    ]) {
+      const userId = await addUser();
+      const { cookieValue, session } = await start(userId);
+      const token = await addRefreshToken(userId, session.sid);
+      const cookie = await change(userId, cookieValue);
+      expect(await end(cookie, session.sid)).toEqual({ userId });
+      expect(await sessionsOf(userId)).toEqual([]);
+      expect(await isAlive(token)).toBe(false);
+      vi.useRealTimers();
+    }
+  });
+
+  it('hasExpired tells an expired session from none, a live and a restricted one', async () => {
     const userId = await addUser();
-    const { cookieValue, session } = await start(userId);
-    const token = await addRefreshToken(userId, session.sid);
-    const cookie = await change(userId, cookieValue);
-    expect(await sso.end(cookie)).toBeUndefined();
-    expect(await sessionsOf(userId)).toHaveLength(1);
-    expect(await sso.endHinted(cookie, session.sid)).toEqual({ userId });
-    expect(await sessionsOf(userId)).toEqual([]);
-    expect(await isAlive(token)).toBe(false);
+    const { cookieValue } = await start(userId);
+    expect(await sso.hasExpired(cookieValue)).toBe(false);
+    later(13 * HOUR);
+    expect(await sso.hasExpired(cookieValue)).toBe(true);
+    for (const cookie of [undefined, 'made up']) expect(await sso.hasExpired(cookie)).toBe(false);
+    vi.useRealTimers();
+    await users.setPassword(userId, 'temporary', true);
+    const restricted = await start(userId, { passwordHash: 'temporary', restricted: true });
+    later(13 * HOUR);
+    expect(await sso.hasExpired(restricted.cookieValue)).toBe(false);
   });
 
   it('end it once when two ask at the same time', async () => {

@@ -4,7 +4,7 @@ import * as oidc from 'openid-client';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { addApp, type ParamChanges, toParams } from '../../test/apps.js';
-import { continuation, hiddenFields } from '../../test/browser.js';
+import { addAccount, continuation, hiddenFields, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { captureLogs } from '../../test/logs.js';
 import {
@@ -27,6 +27,8 @@ import { UsersRepository } from '../users/users.repository.js';
 
 const HOUR = 3_600_000;
 const OUT = 'https://app.example/out';
+const EXPIRE = 'UPDATE sso_sessions SET expires_at = 1 WHERE sid = $1';
+const RESTRICT = `UPDATE sso_sessions SET restricted = true, credential_hash = 'x' WHERE sid = $1`;
 const CLEARED = [expect.stringMatching(/^author=; Path=\/; Expires=Thu, 01 Jan 1970 .*HttpOnly/)];
 
 let server: TestServer;
@@ -430,23 +432,17 @@ describe('/end-session when nobody is signed in', () => {
     expect(lines()).toEqual([]);
   });
 
-  const EXPIRE = 'UPDATE sso_sessions SET expires_at = 1 WHERE sid = $1';
-  const RESTRICT = `UPDATE sso_sessions SET restricted = true, credential_hash = 'x' WHERE sid = $1`;
-
   it.each([
-    ['an expired', EXPIRE],
-    ['a restricted', RESTRICT],
-  ])('has nothing to ask with %s session', async (_, change) => {
+    ['a restricted', [RESTRICT]],
+    ['a restricted, expired', [RESTRICT, EXPIRE]],
+  ])('has nothing to ask with %s session', async (_, changes) => {
     const { lines } = captureLogs();
     const scene = await signIn();
-    await server.pool.query(change, [scene.session.sid]);
+    for (const change of changes) await server.pool.query(change, [scene.session.sid]);
     const elsewhere = await oldHint(scene, 0, { sid: randomUUID() });
     const page = await endSession(scene.cookieValue, { id_token_hint: elsewhere }).expect(200);
     expect(page.text).toContain('You are signed out');
     expect(page.headers['set-cookie']).toEqual(CLEARED);
-    await logout(scene.cookieValue).expect(200, /You are signed out/);
-    // Its refresh tokens go on: the app that has them did not ask.
-    expect(await refreshFamiliesOf(server, scene)).toEqual({ all: 1, revoked: 0 });
     expect(lines()).toEqual([]);
   });
 
@@ -467,6 +463,70 @@ describe('/end-session when nobody is signed in', () => {
     const res = await endSession(undefined, { id_token_hint: scene.hint }).expect(200);
     expect(res.text).toContain('You are signed out');
     await expectOpen(scene);
+  });
+});
+
+// The usual logout of the next day. The cookie is the only way to what the apps still have.
+describe('/end-session when the session has expired', () => {
+  async function signInAndExpire(): Promise<SignedIn> {
+    const scene = await signIn();
+    await server.pool.query(EXPIRE, [scene.session.sid]);
+    return scene;
+  }
+
+  it.each<[string, (scene: SignedIn) => Promise<string> | null]>([
+    ['no hint', () => null],
+    ['an expired hint', scene => oldHint(scene, 13 * HOUR)],
+    ['a hint from another session', scene => oldHint(scene, 0, { sid: randomUUID() })],
+  ])('asks with %s, and ends nothing yet', async (_, hintOf) => {
+    const { lines } = captureLogs();
+    const scene = await signInAndExpire();
+    const fields = { client_id: scene.app.clientId, post_logout_redirect_uri: OUT, state: 's' };
+    const params = { ...fields, id_token_hint: await hintOf(scene) };
+    const res = await endSession(scene.cookieValue, params).expect(200);
+    expect(res.text).toContain('Your session here has expired');
+    expect(res.text).toContain('<strong>Notes</strong>');
+    expect(res.text).toContain('<form method="post" action="/logout">');
+    expect(res.text).toContain('<a href="/login">Sign in again</a>');
+    expect(hiddenFields(res)).toEqual(fields);
+    // Nobody is signed in here: whoever reads this is not told who was.
+    expect(res.text).not.toContain(await emailOf(scene));
+    expect(res.text).not.toMatch(/You are signed|Stay signed in/);
+    expect(res.headers).not.toHaveProperty('set-cookie');
+    expect(await refreshFamiliesOf(server, scene)).toEqual({ all: 1, revoked: 0 });
+    expect(lines()).toEqual([]);
+  });
+
+  it('after confirming, ends it with its refresh tokens and returns to the app', async () => {
+    const { lines } = captureLogs();
+    const scene = await signInAndExpire();
+    const params = { client_id: scene.app.clientId, post_logout_redirect_uri: OUT };
+    const fields = hiddenFields(await endSession(scene.cookieValue, params).expect(200));
+    const res = await logout(scene.cookieValue, fields).expect(200);
+    expect(continuation(res)).toBe(OUT);
+    expect(res.headers['set-cookie']).toEqual(CLEARED);
+    await expectEnded(scene);
+    await refresh(server, scene, scene.refreshToken).expect(400);
+    const { userId, clientId } = scene.grant;
+    expect(lines().map(line => JSON.parse(line))).toEqual([{ event: 'logout', userId, clientId }]);
+  });
+
+  it('a visit, which any site can cause, does not keep a later logout from its tokens', async () => {
+    const account = await addAccount(server);
+    const tab = openBrowser(server);
+    await login(tab, account).expect(303);
+    const { rows } = await server.pool.query('SELECT sid FROM sso_sessions WHERE user_id = $1', [
+      account.id,
+    ]);
+    const { sid } = rows[0];
+    const scene = await newScene(server, {}, { userId: account.id, sid });
+    const { refresh_token: token } = await firstTokens(server, scene);
+    await server.pool.query(EXPIRE, [sid]);
+    await tab.get('/end-session').expect(200);
+    await login(tab, account).expect(303);
+    await tab.get('/end-session').expect(200, /You are signed in as/);
+    await tab.post('/logout').expect(200, /You are signed out/);
+    await refresh(server, scene, token).expect(400);
   });
 });
 

@@ -26,13 +26,6 @@ export interface EndedSession {
   userId: string;
 }
 
-/** The session of a cookie, whatever its state. */
-interface StoredSession extends EndedSession {
-  sid: string;
-  /** Neither expired nor restricted. */
-  signedIn: boolean;
-}
-
 interface StartOptions {
   /** The stored hash that the login verified, or just wrote. */
   passwordHash: string;
@@ -107,6 +100,16 @@ export class SsoService {
     return this.lookUp<SsoSession>(cookieValue, false, COLUMNS);
   }
 
+  /** Nobody is signed in with it, but what was issued under it may be alive, and it leads there. */
+  async hasExpired(cookieValue: string | undefined): Promise<boolean> {
+    if (cookieValue === undefined) return false;
+    const { rowCount } = await this.pool.query(
+      `SELECT FROM sso_sessions WHERE cookie_hash = $1 AND expires_at <= $2 AND NOT restricted`,
+      [sha256Hex(cookieValue), Date.now()],
+    );
+    return rowCount === 1;
+  }
+
   /** Only for the page that replaces a temporary password: this is not a signed-in user. */
   findRestricted(cookieValue: string | undefined): Promise<RestrictedSession | undefined> {
     const columns = `${COLUMNS}, s.credential_hash AS "credentialHash"`;
@@ -175,19 +178,16 @@ export class SsoService {
   }
 
   /**
-   * Ends the session of the cookie, with every refresh token issued under it, in all apps. Undefined
-   * when nobody is signed in with it: an expired or restricted session stays.
+   * Ends the session of the cookie, with every refresh token issued under it, in all apps. Also an
+   * expired or restricted one, because those tokens may live longer. Undefined when there is none.
    */
   end(cookieValue: string | undefined): Promise<EndedSession | undefined> {
-    return this.endIf(cookieValue, ({ signedIn }) => signedIn);
+    return this.endIf(cookieValue, () => true);
   }
 
-  /**
-   * The same, for an app that knows the sid: only if it is still that of the session. Also an expired
-   * or restricted one, because the refresh tokens issued under it may live longer.
-   */
+  /** The same, for an app that knows the sid: only if it is still that of the session. */
   endHinted(cookieValue: string | undefined, sid: string): Promise<EndedSession | undefined> {
-    return this.endIf(cookieValue, session => session.sid === sid);
+    return this.endIf(cookieValue, current => current === sid);
   }
 
   /**
@@ -208,12 +208,12 @@ export class SsoService {
 
   private async endIf(
     cookieValue: string | undefined,
-    condition: (session: StoredSession) => boolean,
+    condition: (sid: string) => boolean,
   ): Promise<EndedSession | undefined> {
     if (cookieValue === undefined) return undefined;
     return inTransaction(this.pool, async client => {
       const session = await this.lockByCookie(client, sha256Hex(cookieValue));
-      if (session === undefined || !condition(session)) return undefined;
+      if (session === undefined || !condition(session.sid)) return undefined;
       await this.endOne(client, session.sid);
       return { userId: session.userId };
     });
@@ -221,23 +221,26 @@ export class SsoService {
 
   /**
    * The session that the cookie opened when this was called, as it is once nobody else is changing
-   * it. Meanwhile a reset of the user's own password may have given it another sid, and a new login
-   * in the same browser another cookie: whichever of the two is left finds it.
+   * it. Meanwhile a reset of the user's own password may have given it another sid, or a new login in
+   * the same browser another cookie: the one that is left finds it. With both changed, nothing does.
    */
+  // ponytail: a cookie that a login replaced before this was called finds nothing either, so a logout
+  // sent from a second tab at that moment ends nothing. The way out: keep the hash of the previous
+  // cookie on the row, and look for it too.
   private async lockByCookie(
     client: PoolClient,
     cookieHash: string,
-  ): Promise<StoredSession | undefined> {
+  ): Promise<Pick<SsoSession, 'sid' | 'userId'> | undefined> {
     const before = await client.query<{ sid: string }>(
       'SELECT sid FROM sso_sessions WHERE cookie_hash = $1',
       [cookieHash],
     );
     if (before.rows[0] === undefined) return undefined;
-    const { rows } = await client.query<StoredSession>(
-      `SELECT sid, user_id AS "userId", NOT restricted AND expires_at > $3 AS "signedIn"
+    const { rows } = await client.query<Pick<SsoSession, 'sid' | 'userId'>>(
+      `SELECT sid, user_id AS "userId"
          FROM sso_sessions WHERE cookie_hash = $1 OR sid = $2
           FOR UPDATE`,
-      [cookieHash, before.rows[0].sid, Date.now()],
+      [cookieHash, before.rows[0].sid],
     );
     return rows[0];
   }
