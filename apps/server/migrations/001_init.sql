@@ -116,7 +116,7 @@ CREATE TABLE signing_keys (
   kid            text PRIMARY KEY,
   line           text NOT NULL CHECK (line IN ('access', 'id')),
   alg            text NOT NULL,
-  status         text NOT NULL,
+  status         text NOT NULL CHECK (status IN ('active', 'next', 'retiring')),
   sealed_private text,
   public_jwk     jsonb NOT NULL,
   created_at_ms  double precision NOT NULL,

@@ -1,3 +1,7 @@
+import { keyStoreResolver, verifyJwt } from '@mik3dev/auth-crypto';
+import { generateKek } from '@mik3dev/auth-envelope';
+import { AuthenticationService } from '@mik3dev/nestjs-auth';
+import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { NestApplication, NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Pool } from 'pg';
@@ -5,8 +9,10 @@ import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { testConfig } from '../test/test-config.js';
 import { usePgTestDb } from '../test/test-db.js';
+import type { ServerConfig } from './config.js';
 import { createApp } from './create-app.js';
 import { PG_POOL } from './db/pool.js';
+import { DbKeyStore } from './keys/db-key-store.js';
 
 const db = usePgTestDb();
 
@@ -54,6 +60,90 @@ describe('createApp', () => {
 
   it('trusts the configured number of proxy hops', () => {
     expect(app.getHttpAdapter().getInstance().get('trust proxy')).toBe(1);
+  });
+});
+
+describe('createApp and the library modules', () => {
+  const boot = (config: ServerConfig) => createApp(config, { logger: false });
+  const jwks = async (app: NestExpressApplication): Promise<Record<string, unknown>[]> =>
+    (await request(app.getHttpServer()).get('/.well-known/jwks.json').expect(200)).body.keys;
+
+  it('publishes the public half of both key lines', async () => {
+    const app = await boot(testConfig(await db.freshUrl()));
+    const keys = await jwks(app);
+    await app.close();
+    expect(keys.map(key => key.alg)).toEqual(['Ed25519', 'Ed25519', 'RS256', 'RS256']);
+    for (const key of keys) {
+      expect(Object.keys(key).filter(member => /^(d|p|q|dp|dq|qi|k|priv)$/.test(member))).toEqual(
+        [],
+      );
+    }
+  });
+
+  it('signs sessions with the access line, for the issuer as audience', async () => {
+    const config = testConfig(await db.freshUrl());
+    const app = await boot(config);
+    const { accessToken, expiresIn } = await app
+      .get(AuthenticationService)
+      .issueSession('user-1', { amr: ['pwd'] });
+    const claims = await verifyJwt(accessToken, keyStoreResolver(app.get(DbKeyStore).access), {
+      issuer: config.issuer,
+      audience: config.issuer,
+      algorithms: ['Ed25519'],
+      typ: { values: ['at+jwt'] },
+    });
+    await app.close();
+    expect(claims.sub).toBe('user-1');
+    expect(expiresIn).toBe(config.ttl.accessSec);
+  });
+
+  it('keeps retired keys for the token lifetime of their line plus 5 minutes', async () => {
+    const config = testConfig(await db.freshUrl());
+    const open = vi.spyOn(DbKeyStore, 'open');
+    await (await boot(config)).close();
+    expect(open.mock.calls[0]?.[2].retireAfterMs).toEqual({ access: 600_000, id: 43_500_000 });
+    open.mockRestore();
+  });
+
+  it('keeps the keys and the password pepper across a restart', async () => {
+    const config = testConfig(await db.freshUrl());
+    const first = await boot(config);
+    const keys = await jwks(first);
+    const hash = await first.get(PasswordService).hash('correct horse battery');
+    await first.close();
+    expect(hash).toMatch(/^\$argon2id\$/);
+
+    const second = await boot(config);
+    expect(await jwks(second)).toEqual(keys);
+    expect(await second.get(PasswordService).verify(hash, 'correct horse battery')).toBe(true);
+    await second.close();
+  });
+
+  it('peppers and hashes with the configured cost, and applies the default policy', async () => {
+    const app = await boot(testConfig(await db.freshUrl()));
+    const passwords = app.get(PasswordService);
+    const hash = await passwords.hash('correct horse battery');
+    const problems = await passwords.check('short');
+    await app.close();
+    expect(hash).toMatch(/,t=3,p=1,pv=p1\$/);
+    expect(problems.ok).toBe(false);
+  });
+
+  it.each([true, false])('looks passwords up in HIBP only when enabled (%s)', async hibp => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(''));
+    const app = await boot({ ...testConfig(await db.freshUrl()), hibp });
+    await app.get(PasswordService).check('correct horse battery');
+    await app.close();
+    expect(fetch).toHaveBeenCalledTimes(hibp ? 1 : 0);
+    fetch.mockRestore();
+  });
+
+  it('refuses to start with a KEK that does not open the stored keys', async () => {
+    const config = testConfig(await db.freshUrl());
+    await (await boot(config)).close();
+    await expect(boot({ ...config, kek: generateKek('aes-kw').key })).rejects.toThrow(
+      'the KEK does not open the keys stored in the database',
+    );
   });
 });
 

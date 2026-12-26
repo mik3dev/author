@@ -73,7 +73,7 @@ export async function createApp(
   let app: NestExpressApplication;
   try {
     await migrate(pool);
-    app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(pool), {
+    app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(config, pool), {
       ...options,
       abortOnError: false, // boot errors reject instead of aborting the process
       bodyParser: false, // Nest's defaults allow 100 kb: only the capped parsers below

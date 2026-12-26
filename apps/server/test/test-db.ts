@@ -13,7 +13,10 @@ const UNSET =
  * Fresh schema per call (selected through `search_path`), dropped after the test file.
  * Throws without TEST_DATABASE_URL: these tests are never skipped.
  */
-export function usePgTestDb(): { freshUrl(): Promise<string>; freshPool(): Promise<Pool> } {
+export function usePgTestDb(): {
+  freshUrl(): Promise<string>;
+  freshPool(url?: string): Promise<Pool>;
+} {
   const url = process.env.TEST_DATABASE_URL;
   if (!url) throw new Error(UNSET);
   const schemas: string[] = [];
@@ -45,9 +48,9 @@ export function usePgTestDb(): { freshUrl(): Promise<string>; freshPool(): Promi
 
   return {
     freshUrl,
-    /** A migrated pool on a fresh schema, ended after the test file. */
-    freshPool: async () => {
-      const pool = createPool(await freshUrl());
+    /** A migrated pool on a fresh schema (or on the one of `url`), ended after the test file. */
+    freshPool: async url => {
+      const pool = createPool(url ?? (await freshUrl()));
       pools.push(pool);
       await migrate(pool);
       return pool;

@@ -1,14 +1,22 @@
+import { randomBytes } from 'node:crypto';
 import {
   Controller,
   type DynamicModule,
   Get,
+  Global,
   Inject,
   Logger,
   Module,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { AuthenticationModule, MemoryTokenRevocationStore } from '@mik3dev/nestjs-auth';
+import { ENVELOPE, type Envelope, EnvelopeModule } from '@mik3dev/nestjs-auth/envelope';
+import { PasswordModule } from '@mik3dev/nestjs-auth/password';
 import type { Pool, QueryConfig } from 'pg';
+import type { ServerConfig } from './config.js';
 import { DbModule, PG_POOL } from './db/pool.js';
+import { DbKeyStore } from './keys/db-key-store.js';
+import { openOrCreateSecret } from './keys/sealed-secrets.js';
 
 // `query_timeout` is read per query by pg, but @types/pg only declares it on the client.
 const PING: QueryConfig & { query_timeout: number } = { text: 'SELECT 1', query_timeout: 2000 };
@@ -33,12 +41,88 @@ class HealthController {
   }
 }
 
+// A key verifies for this long after the last token it signed has expired.
+const RETIRE_MARGIN_SEC = 300;
+
+/** Opens the signing keys once, for the library and for whoever signs or rotates. */
+@Global()
+@Module({})
+class KeysModule {
+  static forRoot({ accessSec, idSec }: ServerConfig['ttl']): DynamicModule {
+    const retireAfterMs = {
+      access: (accessSec + RETIRE_MARGIN_SEC) * 1000,
+      id: (idSec + RETIRE_MARGIN_SEC) * 1000,
+    };
+    return {
+      module: KeysModule,
+      providers: [
+        {
+          provide: DbKeyStore,
+          inject: [PG_POOL, ENVELOPE],
+          useFactory: (pool: Pool, envelope: Envelope) =>
+            DbKeyStore.open(pool, envelope, { retireAfterMs }),
+        },
+      ],
+      exports: [DbKeyStore],
+    };
+  }
+}
+
+const envelopeModule = (config: ServerConfig): DynamicModule =>
+  EnvelopeModule.register({
+    keks: [{ id: 'k1', mode: 'aes-kw', key: config.kek, current: true }],
+  });
+
+const passwordModule = (config: ServerConfig): DynamicModule =>
+  PasswordModule.registerAsync({
+    inject: [PG_POOL, ENVELOPE],
+    useFactory: async (pool: Pool, envelope: Envelope) => ({
+      hasher: {
+        passes: 3,
+        peppers: [
+          {
+            id: 'p1',
+            // The module zeroes it once the hasher has its own copy.
+            secret: await openOrCreateSecret(pool, envelope, 'password-pepper:p1', () =>
+              randomBytes(32),
+            ),
+            current: true,
+          },
+        ],
+      },
+      breachCheck: config.hibp ? {} : false,
+    }),
+  });
+
+const authenticationModule = ({ issuer, ttl }: ServerConfig): DynamicModule =>
+  AuthenticationModule.registerAsync({
+    inject: [DbKeyStore],
+    useFactory: (store: DbKeyStore) => ({
+      keyStore: store.access,
+      issuer,
+      audience: issuer,
+      accessTokenExpiresIn: ttl.accessSec,
+      refreshTokenExpiresIn: ttl.refreshSec,
+      sessionMaxAge: ttl.refreshMaxSec,
+      globalGuard: false,
+      // ponytail: revoked tokens and refresh tokens (the library's default store) are lost on
+      // restart, until the Postgres stores replace them.
+      revocationStore: new MemoryTokenRevocationStore(),
+    }),
+  });
+
 @Module({})
 export class AppModule {
-  static forRoot(pool: Pool): DynamicModule {
+  static forRoot(config: ServerConfig, pool: Pool): DynamicModule {
     return {
       module: AppModule,
-      imports: [DbModule.forRoot(pool)],
+      imports: [
+        DbModule.forRoot(pool),
+        envelopeModule(config),
+        KeysModule.forRoot(config.ttl),
+        passwordModule(config),
+        authenticationModule(config),
+      ],
       controllers: [HealthController],
     };
   }

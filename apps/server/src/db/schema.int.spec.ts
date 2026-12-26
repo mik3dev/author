@@ -63,6 +63,7 @@ describe('schema', () => {
     await expect(insertKey('access', 'active')).rejects.toMatchObject(UNIQUE_VIOLATION);
     await expect(insertKey('id', 'next')).rejects.toMatchObject(UNIQUE_VIOLATION);
     await expect(insertKey('other', 'active')).rejects.toMatchObject(CHECK_VIOLATION);
+    await expect(insertKey('id', 'retired')).rejects.toMatchObject(CHECK_VIOLATION);
   });
 
   it("deletes a user's sessions and codes with the user, and codes with their app", async () => {

@@ -10,7 +10,7 @@ Found by reading the library's source and the published `1.0.0-alpha.3` types. *
 | G2 | One fixed `aud` per issuer | RFC 9068 §5: distinct resources need distinct `aud` | `nestjs-auth` | One `AuthenticationService` built per audience (spec §8.2) | | |
 | G3 | `refreshSession` takes no client and consumes the token before anyone can check it | OAuth 2.1 §4.3 (MUST bind to the client) | `nestjs-auth` | `client_id` column, checked before calling it | | |
 | G4 | Access tokens are `at+jwt` without `client_id` | RFC 9068 §2.2 (REQUIRED) | `nestjs-auth` | Passed through `claims` | | |
-| G5 | A `KeyStore` has a single active key, so Ed25519 and RS256 cannot both sign | OIDC Discovery §3: RS256 MUST be offered for `id_token` | `auth-crypto` | Composite key store (spec §8.4) | | |
+| G5 | A `KeyStore` has a single active key, so Ed25519 and RS256 cannot both sign | OIDC Discovery §3: RS256 MUST be offered for `id_token` | `auth-crypto` | Composite key store (spec §8.4): `src/keys/db-key-store.ts` | `test/library-gaps.spec.ts` | |
 | G6 | `issueSession` returns neither the family id nor the `jti` | OAuth 2.1 §4.1.3: SHOULD revoke tokens of a replayed code | `nestjs-auth` (the planned `onAuthEvent` exposes the family id, but not in the return value) | Look the family up by token hash; decode our own token | | |
 | G7 | `issueSession` always stores a refresh token and requires `amr` | Does not fit `client_credentials`, nor apps with refresh turned off (spec §7.1): a live token would be stored that nobody received | `nestjs-auth` | `signJwt` from `auth-crypto` | | |
 | G8 | Verification accepts exactly one expected audience | `/userinfo` must accept tokens issued for any app's API | `auth-crypto`, `nestjs-auth` | spec §8.3 | | |

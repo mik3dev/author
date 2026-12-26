@@ -1,4 +1,8 @@
+import { generateKek } from '@mik3dev/auth-envelope';
 import type { ServerConfig } from '../src/config.js';
+
+// One per test file, so an app restarted on the same database opens its keys.
+const kek = generateKek('aes-kw').key;
 
 export function testConfig(databaseUrl: string): ServerConfig {
   return {
@@ -8,7 +12,7 @@ export function testConfig(databaseUrl: string): ServerConfig {
     trustProxyHops: 1,
     hibp: false,
     databaseUrl,
-    kek: 'unused-here',
+    kek,
     ttl: {
       accessSec: 300,
       idSec: 43200,
