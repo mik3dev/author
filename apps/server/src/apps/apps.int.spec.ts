@@ -145,7 +145,13 @@ describe('AppsRepository', () => {
     await service.setDisabled(app.clientId, true);
     expect(await apps.isPublicOrigin(`https://${name}.example`)).toBe(false);
 
-    await create({ redirectUris: [`https://web-${name}.example/cb`] });
+    const web = await create({ redirectUris: [`https://web-${name}.example/cb`] });
+    expect(await apps.isPublicOrigin(`https://web-${name}.example`)).toBe(false);
+    // Whatever the column says.
+    await pool.query('UPDATE apps SET cors_origins = $2 WHERE client_id = $1', [
+      web.app.clientId,
+      [`https://web-${name}.example`],
+    ]);
     expect(await apps.isPublicOrigin(`https://web-${name}.example`)).toBe(false);
   });
 });

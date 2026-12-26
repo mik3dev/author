@@ -7,6 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { appEndpointOf } from './cors.js';
 
 const INVALID_REQUEST = { message: 'invalid request' } as const;
 
@@ -49,9 +50,16 @@ export class SignInRedirect extends UnauthorizedException {}
 const textOf = (exception: unknown, status: number): PageText =>
   exception instanceof PageException ? exception.page : (TEXTS.get(status) ?? UNEXPECTED);
 
+/** What an app reads, for an error that has no code of its own. */
+function oauthCodeOf(status: number): string {
+  if (status === 429) return 'temporarily_unavailable';
+  return status >= 500 ? 'server_error' : 'invalid_request';
+}
+
 /**
  * Every error as a page for browsers, or as one constant body for everything else: neither
- * repeats anything of the request or of the error.
+ * repeats anything of the request or of the error. The endpoints that apps call have the errors of
+ * OAuth, whatever the request accepts.
  */
 @Catch()
 export class ErrorPagesFilter implements ExceptionFilter {
@@ -71,7 +79,14 @@ export class ErrorPagesFilter implements ExceptionFilter {
       res.redirect(303, '/login');
       return;
     }
-    const { headers, method } = http.getRequest<Request>();
+    const req = http.getRequest<Request>();
+    if (appEndpointOf(req) !== undefined) {
+      // The route may have said already that its answer can be cached: the library's JWKS does.
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(status).json({ error: oauthCodeOf(status) });
+      return;
+    }
+    const { headers, method } = req;
     // htmx asks with `Accept: */*`, and swaps what it gets into the page.
     const htmx = headers['hx-request'] === 'true';
     if (!htmx && !headers.accept?.includes('text/html')) {

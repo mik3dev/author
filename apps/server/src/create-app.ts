@@ -5,9 +5,11 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module.js';
+import { AppsRepository } from './apps/apps.repository.js';
 import type { ServerConfig } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
+import { corsFor } from './http/cors.js';
 import { ErrorPagesFilter } from './http/error-pages.filter.js';
 import { ASSETS_PREFIX, securityHeaders } from './http/security-headers.js';
 
@@ -32,6 +34,7 @@ function markBoosted(req: Request, res: Response, next: NextFunction): void {
 function configure(app: NestExpressApplication, config: ServerConfig): void {
   // Ahead of Express: static files, parser errors and its own 404 carry the headers too.
   app.getHttpServer().prependListener('request', securityHeaders);
+  app.use(corsFor(app.get(AppsRepository)));
   app.useStaticAssets(PUBLIC, { prefix: ASSETS_PREFIX, index: false, redirect: false });
   app.setBaseViewsDir(VIEWS);
   app.setViewEngine('hbs');

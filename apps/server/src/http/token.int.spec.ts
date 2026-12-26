@@ -366,7 +366,7 @@ describe('/token when issuing fails', () => {
       .spyOn(server.app.get(PgRefreshTokenStore), 'save')
       .mockRejectedValueOnce(new Error('database gone'));
     const res = await exchange(server, scene, code).expect(500);
-    expect(res.body).toEqual({ message: 'invalid request' });
+    expect(res.body).toEqual({ error: 'server_error' });
     expect(save).toHaveBeenCalledOnce();
     expect(String(error.mock.calls[0])).toContain('database gone');
     const again = await exchange(server, scene, code).expect(400);

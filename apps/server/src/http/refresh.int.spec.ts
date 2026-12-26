@@ -260,7 +260,7 @@ describe('a failure of ours', () => {
       vi.spyOn(store, method).mockRejectedValueOnce(new Error('database gone'));
       const { status, body } = await refresh(server, scene, refresh_token);
       expect(status).toBe(500);
-      expect(body).toEqual({ message: 'invalid request' });
+      expect(body).toEqual({ error: 'server_error' });
     }
     expect(logged).toHaveBeenCalledTimes(2);
     await refresh(server, scene, refresh_token).expect(200);

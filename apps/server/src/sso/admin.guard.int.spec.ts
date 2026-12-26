@@ -31,6 +31,7 @@ const PUBLIC = [
 // not in `routesOf`: look at anything new here before adding it.
 const LAYERS = [
   '', // Nest's request hooks
+  'cors', // answers only preflights
   '', // the files of public/
   'markBoosted', // only reads a header
   'urlencodedParser',

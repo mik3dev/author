@@ -279,7 +279,7 @@ describe('a change that lands while the code is being exchanged', () => {
         logout.query('SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid', [waiting]),
       );
       expect(answer.status).toBe(500);
-      expect(answer.body).toEqual({ message: 'invalid request' });
+      expect(answer.body).toEqual({ error: 'server_error' });
       expect((await exchange(server, scene, code)).body.error).toBe('invalid_grant');
     });
   });

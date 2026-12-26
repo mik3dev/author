@@ -60,7 +60,7 @@ export class AppsRepository {
 
   /** Whether an enabled public app has a redirect URI at this origin. */
   async isPublicOrigin(origin: string): Promise<boolean> {
-    return isOrigin(origin) && this.exists('$1 = ANY(cors_origins)', origin);
+    return isOrigin(origin) && this.exists(`type = 'public' AND $1 = ANY(cors_origins)`, origin);
   }
 
   private async select(
