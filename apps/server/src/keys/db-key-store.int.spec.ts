@@ -1,11 +1,19 @@
 import { randomBytes } from 'node:crypto';
 import { importKey, type KeyStore } from '@mik3dev/auth-crypto';
 import { createEnvelope, type Envelope, generateKek } from '@mik3dev/auth-envelope';
+import { Logger } from '@nestjs/common';
 import type { Pool } from 'pg';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { loseNextCommitReply } from '../../test/lost-commit.js';
+import { captureEvents } from '../../test/logs.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { createPool } from '../db/pool.js';
-import { DbKeyStore, type KeyLine, RotationTooSoonError } from './db-key-store.js';
+import {
+  DbKeyStore,
+  type KeyLine,
+  RotationClockError,
+  RotationTooSoonError,
+} from './db-key-store.js';
 import { openOrCreateSecret } from './sealed-secrets.js';
 
 const db = usePgTestDb();
@@ -205,6 +213,20 @@ describe.concurrent('DbKeyStore', () => {
       expect(stored).toHaveLength(7);
     });
 
+    it('reports until when a retiring key verifies, for each line', async () => {
+      const { open } = await setup();
+      const store = await open();
+      await store.rotate();
+      expect((await store.list()).map(k => [k.line, k.status, k.verifiesUntilMs])).toEqual([
+        ['access', 'active', null],
+        ['access', 'next', null],
+        ['access', 'retiring', START + RETIRE_AFTER_MS.access],
+        ['id', 'active', null],
+        ['id', 'next', null],
+        ['id', 'retiring', START + RETIRE_AFTER_MS.id],
+      ]);
+    });
+
     it('reports when each key was created and retired', async () => {
       const { clock, open } = await setup();
       const store = await open();
@@ -220,6 +242,37 @@ describe.concurrent('DbKeyStore', () => {
   });
 
   describe('rotation interval', () => {
+    it('says when the next rotation will be possible', async () => {
+      const { clock, open } = await setup();
+      const store = await open();
+      await store.rotate();
+      clock.now += MINUTE + 1;
+      await expect(store.rotate()).rejects.toMatchObject({
+        name: 'RotationTooSoonError',
+        retryAtMs: START + 15 * MINUTE,
+        retryAfterSec: 14 * 60,
+      });
+    });
+
+    it('says that the clock was ahead when the last rotation is dated after now', async () => {
+      const { clock, open, rows } = await setup();
+      const store = await open();
+      clock.now = START + 60 * MINUTE;
+      await store.rotate();
+      const before = await rows();
+      clock.now = START;
+      const refused = store.rotate();
+      await expect(refused).rejects.toBeInstanceOf(RotationClockError);
+      await expect(refused).rejects.toMatchObject({
+        lastRotationMs: START + 60 * MINUTE,
+        retryAtMs: START + 75 * MINUTE,
+      });
+      expect(await rows()).toEqual(before);
+      // Not ahead when the clock says the same moment.
+      clock.now = START + 60 * MINUTE;
+      await expect(store.rotate()).rejects.toBeInstanceOf(RotationTooSoonError);
+    });
+
     it('refuses a second rotation within 15 minutes, also after a restart', async () => {
       const { clock, open, rows } = await setup();
       const store = await open();
@@ -359,6 +412,50 @@ describe.concurrent('DbKeyStore', () => {
       drop = false;
       await store.rotate();
       await ownPool.end();
+    });
+  });
+
+  describe('a lost reply to COMMIT', () => {
+    it('loads the keys that the database has, before reporting the error', async () => {
+      const { open, pool } = await setup();
+      const store = await open();
+      const [, next] = await kids(store, 'access');
+      const [, idNext] = await kids(store, 'id');
+      loseNextCommitReply(pool);
+      await expect(store.rotate()).rejects.toThrow('reply to COMMIT lost');
+      vi.spyOn(pool, 'connect').mockImplementation(() => {
+        throw new Error('nothing is read any more');
+      });
+      expect(await activeKid(store.access)).toBe(next);
+      expect(await activeKid(store.id)).toBe(idNext);
+    });
+
+    it('signs nothing with the retired key while the database cannot be read', async () => {
+      const { open, pool } = await setup();
+      const store = await open();
+      const [, next] = await kids(store, 'access');
+      const [, idNext] = await kids(store, 'id');
+      const events = captureEvents('keys.rotated');
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+      const down = () => Promise.reject(new Error('the database is down'));
+      loseNextCommitReply(pool);
+      // The reload after the rotation, and the one before each of the two signatures.
+      vi.mocked(pool.connect)
+        .mockImplementationOnce(down as never)
+        .mockImplementationOnce(down as never)
+        .mockImplementationOnce(down as never);
+
+      await expect(store.rotate()).rejects.toThrow('reply to COMMIT lost');
+      await expect(activeKid(store.access)).rejects.toThrow('the database is down');
+      await expect(activeKid(store.id)).rejects.toThrow('the database is down');
+      expect(await activeKid(store.access)).toBe(next);
+      expect(await activeKid(store.id)).toBe(idNext);
+      expect(warn).toHaveBeenCalledExactlyOnceWith('the signing keys could not be read again');
+      // The rotation that nobody could report as done is still in the logs.
+      // Only this store's: the tests beside this one log too.
+      expect(events().filter(({ accessKid }) => accessKid === next)).toEqual([
+        { event: 'keys.rotated', accessKid: next, idKid: idNext, unconfirmed: true },
+      ]);
     });
   });
 });

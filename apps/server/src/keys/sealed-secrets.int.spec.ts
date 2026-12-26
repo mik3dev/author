@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
 import { createEnvelope, generateKek } from '@mik3dev/auth-envelope';
 import type { Pool } from 'pg';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePgTestDb } from '../../test/test-db.js';
 import { createPool } from '../db/pool.js';
 import { DbKeyStore } from './db-key-store.js';
-import { openOrCreateSecret } from './sealed-secrets.js';
+import { openOrCreateSecret, withKeyLock } from './sealed-secrets.js';
 
 const db = usePgTestDb();
 
@@ -76,5 +77,50 @@ describe('openOrCreateSecret', () => {
       code: '42P01',
     });
     await empty.end();
+  });
+});
+
+describe('withKeyLock', () => {
+  const settings = `SELECT current_setting('lock_timeout') AS lock,
+    current_setting('idle_in_transaction_session_timeout') AS idle`;
+
+  it('limits how long it waits and how long it may idle, in its transaction only', async () => {
+    const pool = await db.freshPool();
+    const { rows } = await withKeyLock(pool, client => client.query(settings));
+    expect(rows).toEqual([{ lock: '30s', idle: '1min' }]);
+    expect((await pool.query(settings)).rows).toEqual([{ lock: '0', idle: '0' }]);
+  });
+
+  it('gives up on a lock that somebody keeps', async () => {
+    const pool = await db.freshPool();
+    const held = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    const holder = withKeyLock(pool, async () => {
+      held.resolve();
+      await done.promise;
+    });
+    await held.promise;
+    const waiting = withKeyLock(pool, async () => 'got it', { lockMs: 100, idleMs: 60_000 });
+    await expect(waiting).rejects.toMatchObject({ code: '55P03' }); // lock_not_available
+    done.resolve();
+    await holder;
+  });
+
+  it('frees the lock of a process that is stuck in its transaction', async () => {
+    const pool = await db.freshPool();
+    const held = Promise.withResolvers<void>();
+    const stuck = withKeyLock(
+      pool,
+      async client => {
+        held.resolve();
+        await setTimeout(500);
+        await client.query('SELECT 1');
+      },
+      { lockMs: 30_000, idleMs: 100 },
+    );
+    const failed = expect(stuck).rejects.toThrow();
+    await held.promise;
+    expect(await withKeyLock(pool, async () => 'got it')).toBe('got it');
+    await failed;
   });
 });

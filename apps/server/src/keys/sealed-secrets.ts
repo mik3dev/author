@@ -4,13 +4,18 @@ import type { Pool, PoolClient } from 'pg';
 export const signingKeyContext = (kid: string): string => `signing-key:${kid}`;
 const secretContext = (name: string): string => `secret:${name}`;
 
+// The idle limit is longer than generating the keys (RSA 3072) takes: the transaction waits for that.
+const LOCK_LIMITS = { lockMs: 30_000, idleMs: 60_000 };
+
 /**
  * Runs `task` in a transaction, one at a time across every server on this database: what is
- * created or rotated depends on what is already stored.
+ * created or rotated depends on what is already stored. A process that stops in the middle does
+ * not keep the lock: Postgres ends its transaction after `idleMs`, and nobody waits past `lockMs`.
  */
 export async function withKeyLock<T>(
   pool: Pool,
   task: (client: PoolClient) => Promise<T>,
+  { lockMs, idleMs } = LOCK_LIMITS,
 ): Promise<T> {
   const client = await pool.connect();
   // The pool listens to idle clients only: without a listener, a connection lost between two
@@ -20,6 +25,12 @@ export async function withKeyLock<T>(
   let committed = false;
   try {
     await client.query('BEGIN');
+    // Local to the transaction: the pool's connections keep their settings.
+    await client.query(
+      `SELECT set_config('lock_timeout', $1, true),
+              set_config('idle_in_transaction_session_timeout', $2, true)`,
+      [String(lockMs), String(idleMs)],
+    );
     // Keyed by the table, so installations in different schemas do not wait for each other.
     await client.query(`SELECT pg_advisory_xact_lock('signing_keys'::regclass::oid::bigint)`);
     const result = await task(client);

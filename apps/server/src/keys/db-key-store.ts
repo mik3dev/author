@@ -8,7 +8,9 @@ import {
   type PublicJwk,
 } from '@mik3dev/auth-crypto';
 import type { Envelope } from '@mik3dev/auth-envelope';
+import { Logger } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
+import { logEvent } from '../events.js';
 import {
   assertKekOpensStored,
   openSealed,
@@ -25,6 +27,8 @@ export interface KeySummary {
   status: KeyStatus;
   createdAtMs: number;
   retiredAtMs: number | null;
+  /** When a retiring key stops verifying; null for the others. */
+  verifiesUntilMs: number | null;
 }
 
 export interface DbKeyStoreOptions {
@@ -35,11 +39,30 @@ export interface DbKeyStoreOptions {
 
 /** Another rotation happened less than 15 minutes ago. */
 export class RotationTooSoonError extends Error {
-  constructor() {
+  constructor(
+    readonly retryAtMs: number,
+    readonly retryAfterSec: number,
+  ) {
     super('the signing keys were rotated less than 15 minutes ago');
     this.name = 'RotationTooSoonError';
   }
 }
+
+/**
+ * The last rotation is dated after now: a clock was ahead then, or is behind now. Nothing rotates
+ * until `retryAtMs` by this server's clock.
+ */
+export class RotationClockError extends Error {
+  constructor(
+    readonly lastRotationMs: number,
+    readonly retryAtMs: number,
+  ) {
+    super('the last rotation is dated after the clock of this server');
+    this.name = 'RotationClockError';
+  }
+}
+
+const logger = new Logger('Keys');
 
 const LINES = ['access', 'id'] as const satisfies KeyLine[];
 const ALGORITHMS = { access: 'Ed25519', id: 'RS256' } as const satisfies Record<KeyLine, string>;
@@ -144,19 +167,19 @@ async function createFirstKeys(client: PoolClient, envelope: Envelope, now: numb
   await insertKeys(client, envelope, 'next', now);
 }
 
-/** Returns whether it rotated: not when the latest activation is too recent. */
+/** Rotates, unless the latest activation is too recent: then nothing changes, and returns it. */
 async function rotateRows(
   client: PoolClient,
   envelope: Envelope,
   retireAfterMs: Record<KeyLine, number>,
   now: number,
-): Promise<boolean> {
+): Promise<number | undefined> {
   // A key is activated when the previous one retires, so a new installation can rotate at once.
   const { rows } = await client.query<{ last: number | null }>(
     'SELECT max(retired_at_ms) AS last FROM signing_keys',
   );
   const last = rows[0]?.last ?? null;
-  if (last !== null && now - last < MIN_ROTATION_INTERVAL_MS) return false;
+  if (last !== null && now - last < MIN_ROTATION_INTERVAL_MS) return last;
 
   await client.query(
     `UPDATE signing_keys SET status = 'retiring', sealed_private = NULL, retired_at_ms = $1
@@ -171,7 +194,13 @@ async function rotateRows(
       now - retireAfterMs[line],
     ]);
   }
-  return true;
+  return undefined;
+}
+
+function refusal(lastMs: number, now: number): RotationTooSoonError | RotationClockError {
+  const retryAtMs = lastMs + MIN_ROTATION_INTERVAL_MS;
+  if (lastMs > now) return new RotationClockError(lastMs, retryAtMs);
+  return new RotationTooSoonError(retryAtMs, Math.ceil((retryAtMs - now) / 1000));
 }
 
 /**
@@ -187,17 +216,20 @@ export class DbKeyStore {
   // library signs with Ed25519 and also publishes the RS256 line, and a second one signs with it.
   /** Signs access tokens (Ed25519) and publishes both lines. */
   readonly access: KeyStore = {
-    getActiveSigningKey: async () => this.activeKey('access'),
+    getActiveSigningKey: () => this.activeKey('access'),
     getVerificationKeys: async () => this.current().map(({ key }) => key),
   };
   /** Signs ID tokens (RS256) and knows only its own line. */
   readonly id: KeyStore = {
-    getActiveSigningKey: async () => this.activeKey('id'),
+    getActiveSigningKey: () => this.activeKey('id'),
     getVerificationKeys: async () =>
       this.current()
         .filter(({ line }) => line === 'id')
         .map(({ key }) => key),
   };
+
+  /** True after a failed rotation, until the database has been read again. */
+  private stale = false;
 
   private constructor(
     private readonly pool: Pool,
@@ -222,20 +254,30 @@ export class DbKeyStore {
 
   /**
    * Promotes `next` in both lines and keeps the old keys for verification only.
-   * Throws RotationTooSoonError within 15 minutes of the previous rotation, by any server.
+   * Within 15 minutes of the previous rotation, by any server, throws RotationTooSoonError, or
+   * RotationClockError when that rotation is dated after now.
    */
   async rotate(): Promise<void> {
-    const { rotated, keys } = await withKeyLock(this.pool, async client => {
-      const rotated = await rotateRows(client, this.envelope, this.retireAfterMs, this.now());
+    const now = this.now();
+    const { last, keys } = await withKeyLock(this.pool, async client => {
+      const last = await rotateRows(client, this.envelope, this.retireAfterMs, now);
       // Before the commit: if the new keys cannot be loaded, nothing changes.
-      return { rotated, keys: await loadKeys(client, this.envelope) };
+      return { last, keys: await loadKeys(client, this.envelope) };
+    }).catch(async (error: unknown) => {
+      // The reply to COMMIT may be what was lost, and the database has rotated: nothing is signed
+      // from here on without reading it again.
+      this.stale = true;
+      await this.reload().catch(() => logger.warn('the signing keys could not be read again'));
+      throw error;
     });
     // Also when it was refused: another server may be the one that rotated.
     this.keys = keys;
-    if (!rotated) throw new RotationTooSoonError();
+    this.stale = false;
+    if (last !== undefined) throw refusal(last, now);
   }
 
   async list(): Promise<KeySummary[]> {
+    await this.reload();
     return this.current().map(({ line, key, createdAtMs, retiredAtMs }) => ({
       kid: key.kid,
       line,
@@ -243,6 +285,7 @@ export class DbKeyStore {
       status: key.status,
       createdAtMs,
       retiredAtMs,
+      verifiesUntilMs: retiredAtMs === null ? null : retiredAtMs + this.retireAfterMs[line],
     }));
   }
 
@@ -255,7 +298,27 @@ export class DbKeyStore {
     );
   }
 
-  private activeKey(line: KeyLine): ManagedKey {
+  /** Reads the database again if it has to. Under the lock: an unfinished COMMIT is waited for. */
+  private async reload(): Promise<void> {
+    if (!this.stale) return;
+    const keys = await withKeyLock(this.pool, client => loadKeys(client, this.envelope));
+    if (!this.stale) return; // another call read them meanwhile
+    const before = this.loadedActive('access').kid;
+    this.keys = keys;
+    this.stale = false;
+    const [accessKid, idKid] = LINES.map(line => this.loadedActive(line).kid);
+    // The rotation that was reported as failed did happen: the logs must say so.
+    if (accessKid !== before) {
+      logEvent('keys.rotated', { accessKid: accessKid!, idKid: idKid!, unconfirmed: true });
+    }
+  }
+
+  private async activeKey(line: KeyLine): Promise<ManagedKey> {
+    await this.reload();
+    return this.loadedActive(line);
+  }
+
+  private loadedActive(line: KeyLine): ManagedKey {
     const active = this.keys.find(k => k.line === line && k.key.status === 'active');
     if (!active) throw new Error(`no active ${line} signing key`); // loadKeys rules it out
     return active.key;
