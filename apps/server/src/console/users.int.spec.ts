@@ -85,7 +85,7 @@ describe('the list of users', () => {
     expect(await hrefs('/console/users/new')).toEqual(['/console/users']);
     expect(await hrefs(`/console/users/${ada.id}`)).toEqual(['/console/users']);
     expect(await hrefs('/console/apps')).toEqual(['/console/apps']);
-    expect((await admin.get('/console/apps')).text).not.toContain('/console/keys');
+    expect(await hrefs('/console/keys')).toEqual(['/console/keys']);
   });
 });
 

@@ -239,6 +239,11 @@ body:has(> .console) {
   padding: 0;
 }
 
+.console .panel.flush > h2 {
+  margin: 0;
+  padding: 1.25rem 1.25rem 0;
+}
+
 .empty p {
   max-width: 34rem;
 }
@@ -267,6 +272,11 @@ tbody tr {
 
 td:first-child {
   overflow-wrap: anywhere;
+}
+
+.console td.status {
+  overflow-wrap: normal;
+  white-space: nowrap;
 }
 
 .row-link {
@@ -487,8 +497,9 @@ textarea {
     white-space: nowrap;
   }
 
-  /* An email can be 254 characters long: it wraps. */
-  td.wrap {
+  /* An email can be 254 characters long, and a key id does not fit beside its dates: they wrap. */
+  td.wrap,
+  td.wrap code {
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -533,6 +544,10 @@ textarea {
 
   td {
     padding: 0.125rem 1rem;
+  }
+
+  .console .panel.flush > h2 {
+    padding-inline: 1rem;
   }
 
   td[data-label]::before {
