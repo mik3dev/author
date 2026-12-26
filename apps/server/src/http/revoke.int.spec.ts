@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as oidc from 'openid-client';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { ParamChanges } from '../../test/apps.js';
+import { editApp, type ParamChanges } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { captureEvents } from '../../test/logs.js';
 import {
@@ -19,6 +19,7 @@ import {
   revoke,
   type Scene,
 } from '../../test/token-client.js';
+import { AppsService } from '../apps/apps.service.js';
 import { newOpaque } from '../opaque.js';
 import { PgTokenRevocationStore } from '../tokens/pg-token-revocation.store.js';
 
@@ -85,6 +86,38 @@ describe('/revoke', () => {
     // A used one neither: it would end the session.
     expect((await revoke(server, other, refresh_token).expect(400)).body).toEqual(INVALID_GRANT);
     await refresh(server, scene, body.refresh_token).expect(200);
+  });
+
+  describe('an access token whose audience is not registered any more', () => {
+    /** Does `during` while the app has another audience. The status of the token afterwards. */
+    async function whileElsewhere(during: (scene: Scene, token: string) => Promise<unknown>) {
+      const scene = await newScene(server, { audience: `https://${randomUUID()}.example` });
+      const { access_token } = await firstTokens(server, scene);
+      const { clientId } = scene.app;
+      await editApp(server.app.get(AppsService), clientId, { ...scene.input, audience: API });
+      expect(await userinfoStatus(access_token)).toBe(401);
+      await during(scene, access_token);
+      await editApp(server.app.get(AppsService), clientId, scene.input);
+      return userinfoStatus(access_token);
+    }
+
+    it('works again with its audience', async () => {
+      expect(await whileElsewhere(async () => undefined)).toBe(200);
+    });
+
+    it('is revoked for good', async () => {
+      const revoked = whileElsewhere((scene, token) => revoke(server, scene, token).expect(200));
+      expect(await revoked).toBe(401);
+    });
+
+    it('is not revoked by another client', async () => {
+      const other = await newScene(server);
+      const kept = whileElsewhere(async (_, token) => {
+        const { body } = await revoke(server, other, token).expect(400);
+        expect(body).toEqual(INVALID_GRANT);
+      });
+      expect(await kept).toBe(200);
+    });
   });
 
   it('ends the family of a used token, which is no replay', async () => {

@@ -62,7 +62,7 @@ export async function verifyForKnownAudience(
   }
 }
 
-/** What this server needs to know of a live access token. */
+/** What this server needs to know of an access token. */
 export interface AccessTokenClaims {
   subject: string;
   clientId: string;
@@ -81,19 +81,39 @@ export class AccessTokens {
 
   /** Undefined for anything but a live access token of an app that is enabled. */
   async verify(token: string): Promise<AccessTokenClaims | undefined> {
-    const { issuer, keyStore, revocationStore } = this.options;
+    const { issuer, revocationStore } = this.options;
+    const claims = await this.read(
+      token,
+      async aud => aud === issuer || this.apps.isKnownAudience(aud),
+    );
+    if (claims === undefined) return undefined;
+    if (await revocationStore.isRevoked(claims.jti, Date.now())) return undefined;
+    const app = await this.apps.findByClientId(claims.clientId);
+    return app === undefined || app.disabled ? undefined : claims;
+  }
+
+  /**
+   * Any access token of ours that has not expired, also one that `verify` refuses today: its
+   * audience, no longer registered, may be registered again while the token lives.
+   */
+  async verifyForRevocation(token: string): Promise<AccessTokenClaims | undefined> {
+    return this.read(token, async () => true);
+  }
+
+  private async read(
+    token: string,
+    isKnown: (aud: string) => Promise<boolean>,
+  ): Promise<AccessTokenClaims | undefined> {
+    const { issuer, keyStore } = this.options;
     const claims = await verifyForKnownAudience(token, keyStore, {
       issuer,
       typ: 'at+jwt',
-      isKnown: async aud => aud === issuer || this.apps.isKnownAudience(aud),
+      isKnown,
     });
     const { sub, jti, exp, scope, client_id: clientId } = claims ?? {};
     // The token endpoint gives all of these. The library's own `issueSession` leaves out the client.
     if (sub === undefined || jti === undefined || exp === undefined) return undefined;
     if (typeof clientId !== 'string') return undefined;
-    if (await revocationStore.isRevoked(jti, Date.now())) return undefined;
-    const app = await this.apps.findByClientId(clientId);
-    if (app === undefined || app.disabled) return undefined;
     return {
       subject: sub,
       clientId,

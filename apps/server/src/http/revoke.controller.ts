@@ -57,9 +57,9 @@ export class RevokeController {
     return true;
   }
 
-  /** Anything that is not a live token of ours is done already (RFC 7009 2.2). */
+  /** Anything that is not a token of ours, or has expired, is done already (RFC 7009 2.2). */
   private async revokeAccessToken(token: string, app: AppRecord): Promise<void> {
-    const claims = await this.accessTokens.verify(token);
+    const claims = await this.accessTokens.verifyForRevocation(token);
     if (claims === undefined) return;
     refuseOther(claims.clientId, app);
     await this.issuer.revoke({ jti: claims.jti, accessExpiresAt: claims.expiresAtMs });
