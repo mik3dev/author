@@ -56,8 +56,9 @@ export class PagesController {
   /** From the form, or with no fields: again, with the credentials of this session. */
   @Post('login')
   async login(@Req() req: Request, @Res() res: Response): Promise<void> {
-    const current = this.sessions.get(readCookie(req, this.config));
-    const credentials = this.credentialsOf(req, current);
+    const current = readCookie(req, this.config);
+    const session = this.sessions.get(current);
+    const credentials = this.credentialsOf(req, session);
     if (!credentials) {
       return this.fail(res, {
         status: 400,
@@ -65,18 +66,40 @@ export class PagesController {
         text: 'The demo needs the client ID of the app that you registered in author.',
       });
     }
-    // Always a new session: nothing of an earlier login, and no id that somebody else chose. The old
-    // one stays until it expires: a second click arrives with its cookie, before the new one.
-    const id = this.newSession(res, { credentials });
+    const typed = field(req, 'client_id') !== undefined;
+    // What this attempt puts in the session, and how it knows later that it is still the latest.
+    const attempt: DemoSession = { credentials, result: typed ? undefined : session?.result };
+    const id = this.keep(res, current, typed, attempt);
     try {
       // ponytail: one pending login per session, so with two tabs only the last one works. Keep the
       // pending logins keyed by `state` if that ever matters.
       const { url, pending } = await startLogin(this.config, credentials);
-      this.sessions.replace(id, { credentials, pending });
+      if (this.sessions.get(id) === attempt) this.sessions.replace(id, { ...attempt, pending });
       res.redirect(303, url.href);
     } catch (error) {
+      // Back to the form, unless a later attempt is on its way.
+      if (this.sessions.get(id) === attempt) this.sessions.replace(id, { credentials });
       this.failLogin(res, error);
     }
+  }
+
+  /**
+   * Credentials typed in the form get a new session, and the old one ends: nothing of an earlier
+   * login stays. "Test login again" keeps its session, so that the second request of a double click,
+   * which comes with the same cookie, still finds the credentials.
+   */
+  private keep(
+    res: Response,
+    current: string | undefined,
+    typed: boolean,
+    session: DemoSession,
+  ): string {
+    if (!typed && current !== undefined) {
+      this.sessions.replace(current, session);
+      return current;
+    }
+    this.sessions.remove(current);
+    return this.newSession(res, session);
   }
 
   @Get('callback')

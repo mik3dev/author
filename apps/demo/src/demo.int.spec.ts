@@ -4,7 +4,7 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 // The real server, with its own test harness and helpers: the demo is a client of what we ship.
 import { AppsService } from '../../server/src/apps/apps.service.js';
 import { appInput } from '../../server/test/apps.js';
@@ -19,6 +19,7 @@ import {
 import { freePort, startServer, type TestServer } from '../../server/test/harness.js';
 import type { DemoConfig } from './config.js';
 import { createApp } from './create-app.js';
+import { Sessions } from './sessions.js';
 
 interface Demo {
   url: string;
@@ -52,6 +53,9 @@ async function startDemo(changes: Partial<DemoConfig> = {}): Promise<Demo> {
 beforeAll(async () => {
   server = await startServer();
   demo = await startDemo();
+});
+// An account per test: author limits the sign-ins of one.
+beforeEach(async () => {
   ada = await addAccount(server);
 });
 afterAll(async () => {
@@ -65,13 +69,13 @@ interface Registered {
   secret: string;
 }
 
-async function register(type: 'web' | 'public' = 'web'): Promise<Registered> {
+async function register(type: 'web' | 'public' = 'web', at = demo): Promise<Registered> {
   const { app, secret } = await server.app.get(AppsService).create(
     appInput({
       type,
-      redirectUris: [`${demo.url}/callback`],
-      postLogoutRedirectUris: [`${demo.url}/`],
-      audience: `${demo.url}/api`,
+      redirectUris: [`${at.url}/callback`],
+      postLogoutRedirectUris: [`${at.url}/`],
+      audience: `${at.url}/api`,
     }),
   );
   return { clientId: app.clientId, secret: secret ?? '' };
@@ -266,26 +270,87 @@ describe('a login', () => {
     await secure.app.close();
   });
 
-  it('keeps the credentials when a login is started twice at once', async () => {
+  /** "Test login again" as a browser that holds `cookie` posts it. */
+  const testAgain = (cookie: string) =>
+    request(demo.address)
+      .post('/login')
+      .set('origin', demo.url)
+      .set('cookie', cookie)
+      .type('form')
+      .send({});
+
+  it('completes the last of two "Test login again", and keeps the credentials', async () => {
     const [browser, author] = [openBrowser(demo), openBrowser(server)];
     const app = await register();
-    const { res } = await logIn(browser, author, app);
-    const signedInCookie = pairOf(res);
-    const again = () =>
-      request(demo.address)
-        .post('/login')
-        .set('origin', demo.url)
-        .set('cookie', signedInCookie)
-        .type('form')
-        .send({});
-    // A double click: the second request leaves before the first one's cookie arrives.
-    const twice = await Promise.all([again(), again()]);
-    for (const started of twice) {
-      expect(started.status).toBe(303);
-      expect(new URL(started.headers.location as string).origin).toBe(server.url);
-      expect(await homeWith(pairOf(started))).toContain(`value="${app.clientId}"`);
+    const cookie = pairOf((await logIn(browser, author, app)).res);
+    // A double click, with the first one's discovery the slower of the two.
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    const send = globalThis.fetch;
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (...args) => {
+      await held;
+      return send(...args);
+    });
+    const first = testAgain(cookie).then(res => res);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    const second = await testAgain(cookie).expect(303);
+    release();
+    for (const { status, headers } of [await first, second]) {
+      expect(status).toBe(303);
+      expect(new URL(headers.location as string).origin).toBe(server.url);
     }
-    expect((await again()).status).toBe(303);
+
+    const callback = await atAuthor(author, second.headers.location as string);
+    const done = await request(demo.address).get(pathOf(callback)).set('cookie', cookie);
+    expect(done.status).toBe(303);
+    expect(await homeWith(pairOf(done))).toContain(`Hello, ${ada.id}`);
+    await testAgain(pairOf(done)).expect(303);
+  });
+
+  it('shows the form again when "Test login again" fails', async () => {
+    const [browser, author] = [openBrowser(demo), openBrowser(server)];
+    const app = await register();
+    await logIn(browser, author, app);
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('fetch failed'));
+    await browser.post('/login').type('form').send({}).expect(502);
+    expect((await browser.get('/')).text).toContain(`value="${app.clientId}"`);
+  });
+
+  it('leaves nothing behind after a login, another one and "Start over"', async () => {
+    const own = await startDemo();
+    const [browser, author] = [openBrowser(own), openBrowser(server)];
+    const app = await register('web', own);
+    const issued: string[] = [];
+    const keep = (res: { headers: Record<string, unknown> }) => {
+      if (cookieOf(res)) issued.push(pairOf(res));
+    };
+    for (const fields of [{ client_id: app.clientId, client_secret: app.secret }, {}]) {
+      const started = await browser.post('/login').type('form').send(fields).expect(303);
+      const callback = await atAuthor(author, started.headers.location as string);
+      keep(started);
+      keep(await browser.get(pathOf(callback)).expect(303));
+    }
+    await browser.post('/start-over').expect(303);
+
+    // One from the form, and one from each callback.
+    expect(new Set(issued).size).toBe(3);
+    for (const cookie of issued) {
+      const page = await homeWith(cookie, own);
+      expect(page).not.toContain('Hello,');
+      expect(page).not.toContain(app.clientId);
+    }
+    expect(own.app.get(Sessions).size).toBe(0);
+    await own.app.close();
+  });
+
+  it('ends the earlier session when the form starts another login', async () => {
+    const [browser, author] = [openBrowser(demo), openBrowser(server)];
+    const app = await register();
+    const before = pairOf((await logIn(browser, author, app)).res);
+    await start(browser, { client_id: app.clientId, client_secret: app.secret });
+    const page = await homeWith(before);
+    expect(page).not.toContain('Hello,');
+    expect(page).not.toContain(app.clientId);
   });
 
   it('can be tested again without a password, and then forgotten', async () => {
