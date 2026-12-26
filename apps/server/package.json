@@ -12,6 +12,7 @@
     "test": "vitest run --passWithNoTests",
     "test:unit": "vitest run --exclude '**/*.int.spec.ts'",
     "test:int": ": \"${TEST_DATABASE_URL:?run 'pnpm db:test', then set TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55433/postgres}\" && vitest run .int.spec.ts --passWithNoTests",
+    "test:coverage": "vitest run --coverage",
     "start": "node dist/main.js"
   },
   "dependencies": {
@@ -31,6 +32,7 @@
     "@types/node": "^24.19.5",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "supertest": "^7.3.2",
     "typescript": "^6.0.3",
     "unplugin-swc": "^2.0.0",
