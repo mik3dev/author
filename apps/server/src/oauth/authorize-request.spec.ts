@@ -105,7 +105,8 @@ describe('validateAuthorizeRequest', () => {
     [{ scope: 'nope' }, 'invalid_scope'],
     [{ scope: null }, 'invalid_scope'],
     [{ resource: 'https://other.example' }, 'invalid_target'],
-    [{ resource: ['https://api.example', 'https://other.example'] }, 'invalid_target'],
+    [{ resource: ['https://api.example', 'https://other.example'] }, 'invalid_request'],
+    [{ resource: ['https://api.example', 'https://api.example'] }, 'invalid_request'],
     [{ prompt: 'none login' }, 'invalid_request'],
     [{ prompt: 'none consent' }, 'invalid_request'],
     [{ max_age: '-1' }, 'invalid_request'],
@@ -150,9 +151,6 @@ describe('validateAuthorizeRequest', () => {
     expect(run({ resource: 'https://api.example' }, client({ redirectUris: [REDIRECT] }))).toEqual(
       redirected('invalid_target'),
     ));
-
-  it('accepts a repeated resource equal to the audience', () =>
-    expect(run({ resource: ['https://api.example', 'https://api.example'] }).kind).toBe('ok'));
 
   it('ignores display, ui_locales, claims_locales, acr_values, unknown and empty parameters', () => {
     const request = accepted({

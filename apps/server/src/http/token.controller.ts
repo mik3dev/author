@@ -8,6 +8,7 @@ import { logEvent } from '../events.js';
 import { AuthorizationFlow } from '../login/authorization-flow.js';
 import { parseClientAuth } from '../oauth/client-auth.js';
 import { OAuthError } from '../oauth/errors.js';
+import { checkResource, sentOnce } from '../oauth/params.js';
 import { verifyPkce } from '../oauth/pkce.js';
 import { type CodeGrant, CodeStore, type LinkedTokens } from '../tokens/code-store.js';
 import { type IssuedTokens, TokenIssuer, type UserGrant } from '../tokens/token-issuer.js';
@@ -32,29 +33,17 @@ const TOKEN_LIMIT = { default: { limit: 1200, ttl: 60_000 } };
 const invalidGrant = (): OAuthError =>
   new OAuthError('invalid_grant', 'The code is not valid for this request.');
 
-/** The parameters of the form. An empty one counts as omitted (RFC 6749 3.2). */
 function formParams(req: Request): URLSearchParams {
   if (!req.is('application/x-www-form-urlencoded')) {
     throw new OAuthError('invalid_request', 'The body must be form-encoded.');
   }
-  const sent = [...paramsOf(req)].filter(([, value]) => value !== '');
-  if (new Set(sent.map(([name]) => name)).size < sent.length) {
-    throw new OAuthError('invalid_request', 'A parameter is repeated.');
-  }
-  return new URLSearchParams(sent);
+  return sentOnce(paramsOf(req));
 }
 
 /** For the grants that stand for a user. */
 function refuseService({ type }: AppRecord): void {
   if (type === 'service') {
     throw new OAuthError('unauthorized_client', 'This application cannot sign users in.');
-  }
-}
-
-/** The `resource` of a request can only be the one that the app has. */
-function checkResource(params: URLSearchParams, { audience }: AppRecord): void {
-  if ((params.get('resource') ?? audience) !== audience) {
-    throw new OAuthError('invalid_target', 'The resource is not the audience of this application.');
   }
 }
 

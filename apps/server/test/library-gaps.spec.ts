@@ -64,6 +64,17 @@ describe('library gaps in sessions', () => {
     expect(claimsOf(accessToken).aud).toBe(AUDIENCE);
   });
 
+  it('G3: refreshSession consumes a token without knowing who presents it', async () => {
+    const { refreshToken } = await auth.issueSession('u', {
+      amr: ['pwd'],
+      claims: { client_id: 'app' },
+    });
+    const args = [refreshToken, { claims: { client_id: 'other' }, clientId: 'other' }];
+    const { accessToken } = await auth.refreshSession(...(args as unknown as [string]));
+    expect(claimsOf(accessToken).client_id).toBe('app');
+    await expect(auth.refreshSession(refreshToken)).rejects.toThrow('Unauthorized'); // used up
+  });
+
   it('G4: an at+jwt has no client_id unless it is passed as a claim', async () => {
     const without = await auth.issueSession('u', { amr: ['pwd'] });
     expect(claimsOf(without.accessToken)).not.toHaveProperty('client_id');

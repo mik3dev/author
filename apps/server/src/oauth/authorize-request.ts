@@ -1,5 +1,6 @@
 import type { OAuthClient } from './client.js';
 import { OAuthError, type OAuthErrorCode } from './errors.js';
+import { checkResource, sentOnce } from './params.js';
 import { isS256Challenge } from './pkce.js';
 import { matchesRedirectUri } from './redirect-uri.js';
 import { allowedScopes, resolveScope } from './scope.js';
@@ -104,10 +105,6 @@ function values(params: URLSearchParams, name: string): string[] {
   return params.getAll(name).filter(value => value !== '');
 }
 
-function single(params: URLSearchParams, name: string): string | undefined {
-  return values(params, name)[0];
-}
-
 function page(code: OAuthErrorCode, description: string): AuthorizeOutcome {
   return { kind: 'page', error: new OAuthError(code, description) };
 }
@@ -125,17 +122,15 @@ function isStorable(value: string): boolean {
 
 /** Throws the `OAuthError` to send back to the redirect URI. */
 function readRequest(
-  params: URLSearchParams,
+  received: URLSearchParams,
   client: OAuthClient,
   redirectUri: string,
 ): AuthorizationRequest {
+  const params = sentOnce(received);
   checkParameters(params);
   const codeChallenge = readCodeChallenge(params);
-  const scope = resolveScope(single(params, 'scope'), client);
-  // RFC 8707 lets `resource` repeat; an app has a single audience.
-  if (values(params, 'resource').some(resource => resource !== client.audience)) {
-    throw new OAuthError('invalid_target', 'The resource is not the audience of this application.');
-  }
+  const scope = resolveScope(params.get('scope') ?? undefined, client);
+  checkResource(params, client);
   return {
     clientId: client.clientId,
     redirectUri,
@@ -149,52 +144,40 @@ function readRequest(
   };
 }
 
-/** One pass: `getAll` per name is quadratic, and anyone can send thousands of names. */
-function checkRepeated(params: URLSearchParams): void {
-  const seen = new Set<string>();
-  for (const [name, value] of params) {
-    // Empty counts as omitted; `resource` may repeat (RFC 8707).
-    if (value === '' || name === 'resource') continue;
-    if (seen.has(name)) throw new OAuthError('invalid_request', 'A parameter is repeated.');
-    seen.add(name);
-  }
-}
-
 function checkParameters(params: URLSearchParams): void {
-  checkRepeated(params);
   // Checked first: with a request object the other parameters may all be inside it.
-  if (single(params, 'request')) {
+  if (params.has('request')) {
     throw new OAuthError('request_not_supported', 'The request parameter is not supported.');
   }
-  if (single(params, 'request_uri')) {
+  if (params.has('request_uri')) {
     throw new OAuthError(
       'request_uri_not_supported',
       'The request_uri parameter is not supported.',
     );
   }
-  const responseType = single(params, 'response_type');
+  const responseType = params.get('response_type');
   if (!responseType) throw new OAuthError('invalid_request', 'The response_type is missing.');
   if (responseType !== 'code') {
     throw new OAuthError('unsupported_response_type', 'Only response_type=code is supported.');
   }
-  if ((single(params, 'response_mode') ?? 'query') !== 'query') {
+  if ((params.get('response_mode') ?? 'query') !== 'query') {
     throw new OAuthError('invalid_request', 'Only response_mode=query is supported.');
   }
 }
 
 function readCodeChallenge(params: URLSearchParams): string {
-  const challenge = single(params, 'code_challenge');
+  const challenge = params.get('code_challenge');
   if (!challenge || !isS256Challenge(challenge)) {
     throw new OAuthError('invalid_request', 'A PKCE code_challenge is required.');
   }
-  if (single(params, 'code_challenge_method') !== 'S256') {
+  if (params.get('code_challenge_method') !== 'S256') {
     throw new OAuthError('invalid_request', 'The code_challenge_method must be S256.');
   }
   return challenge;
 }
 
 function storable(params: URLSearchParams, name: string): string | undefined {
-  const value = single(params, name);
+  const value = params.get(name) ?? undefined;
   if (value !== undefined && !isStorable(value)) {
     throw new OAuthError('invalid_request', 'A parameter is too long or contains a NUL character.');
   }
@@ -205,15 +188,15 @@ function storable(params: URLSearchParams, name: string): string | undefined {
 function readFreshness(
   params: URLSearchParams,
 ): Pick<AuthorizationRequest, 'prompt' | 'maxAgeSec'> {
-  const prompts = new Set(single(params, 'prompt')?.split(' ').filter(Boolean));
+  const prompts = new Set(params.get('prompt')?.split(' ').filter(Boolean));
   if (prompts.has('none') && prompts.size > 1) {
     throw new OAuthError('invalid_request', 'prompt=none cannot be combined with other values.');
   }
-  const maxAge = single(params, 'max_age');
-  if (maxAge !== undefined && !MAX_AGE.test(maxAge)) {
+  const maxAge = params.get('max_age');
+  if (maxAge !== null && !MAX_AGE.test(maxAge)) {
     throw new OAuthError('invalid_request', 'The max_age must be a number of seconds.');
   }
-  const maxAgeSec = maxAge === undefined ? undefined : Number(maxAge);
+  const maxAgeSec = maxAge === null ? undefined : Number(maxAge);
   if (prompts.has('none')) return { prompt: 'none', ...optional('maxAgeSec', maxAgeSec) };
   // OIDC Core 3.1.2.1: max_age=0 means the same as prompt=login.
   if (maxAgeSec === 0) return { prompt: 'login' };
