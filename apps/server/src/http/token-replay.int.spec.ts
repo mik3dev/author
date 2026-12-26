@@ -199,7 +199,7 @@ describe('a change that lands while the code is being exchanged', () => {
     ({ app, input }) =>
       editApp(apps(), app.clientId, { ...input, ...changes });
   const CHANGES: [string, Change][] = [
-    ['a logout', ({ grant }) => server.app.get(SsoService).end(grant.sid)],
+    ['a logout', ({ cookieValue }) => server.app.get(SsoService).end(cookieValue)],
     ['a disabled user', ({ grant }) => users().setDisabled(grant.userId, true, endAll(grant))],
     // 'hash': what `newScene` stores as the user's password.
     [
@@ -357,7 +357,7 @@ describe('a change that lands while the code is being exchanged', () => {
       const code = await newCode(server, scene);
       const [answer] = await Promise.all([
         exchange(server, scene, code),
-        server.app.get(SsoService).end(scene.grant.sid),
+        server.app.get(SsoService).end(scene.cookieValue),
       ]);
       const { all, revoked } = await familiesOf(scene);
       expect(revoked).toBe(all);

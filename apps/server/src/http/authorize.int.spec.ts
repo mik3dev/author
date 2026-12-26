@@ -427,7 +427,7 @@ describe('a login for an app', () => {
     const find = sso.find.bind(sso);
     vi.spyOn(sso, 'find').mockImplementationOnce(async cookie => {
       const session = await find(cookie);
-      await sso.end(session!.sid);
+      await sso.end(cookie);
       return session;
     });
     await browser.get(location).expect(303).expect('location', location);

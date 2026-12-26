@@ -241,7 +241,7 @@ describe('a refresh and a logout at the same time', () => {
       const { refresh_token } = await firstTokens(server, scene);
       const [answer] = await Promise.all([
         refresh(server, scene, refresh_token),
-        server.app.get(SsoService).end(scene.grant.sid),
+        server.app.get(SsoService).end(scene.cookieValue),
       ]);
       const last = answer.status === 200 ? answer.body.refresh_token : refresh_token;
       expect(await errorOf(scene, last)).toBe('invalid_grant');

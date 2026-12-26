@@ -172,7 +172,7 @@ describe('AuthorizationFlow.complete', () => {
   });
 
   it.each<[string, (s: Scene) => Promise<unknown>]>([
-    ['was ended', ({ session }) => sso.end(session.sid)],
+    ['was ended', ({ cookieValue }) => sso.end(cookieValue)],
     ['expired', async () => later(12 * 60 * MINUTE)],
     ['belongs to a disabled user', ({ session }) => users.setDisabled(session.userId, true)],
     [
@@ -214,7 +214,7 @@ describe('AuthorizationFlow.refuse', () => {
 
 describe('a completion that races a change', () => {
   const RACES: [string, (s: Scene) => Promise<unknown>][] = [
-    ['a logout', ({ session }) => sso.end(session.sid)],
+    ['a logout', ({ cookieValue }) => sso.end(cookieValue)],
     [
       'a disabled user',
       ({ session: { userId } }) =>

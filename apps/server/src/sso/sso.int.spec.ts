@@ -7,7 +7,7 @@ import { usePgTestDb } from '../../test/test-db.js';
 import { sha256Hex } from '../opaque.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import { UsersRepository } from '../users/users.repository.js';
-import { SessionRefused, type SsoSession, SsoService } from './sso.service.js';
+import { SessionRefused, SsoService } from './sso.service.js';
 
 const HOUR = 3_600_000;
 const db = usePgTestDb();
@@ -330,6 +330,87 @@ describe('SsoService.find', () => {
   });
 });
 
+describe('SsoService.end and endHinted', () => {
+  it('end nothing without a cookie of ours', async () => {
+    const { cookieValue, session } = await start(await addUser());
+    for (const cookie of [undefined, '', 'made up', sha256Hex(cookieValue), session.sid]) {
+      expect(await sso.end(cookie)).toBeUndefined();
+      expect(await sso.endHinted(cookie, session.sid)).toBeUndefined();
+    }
+    expect(await sso.find(cookieValue)).toEqual(session);
+  });
+
+  it('endHinted ends the session of the cookie only when it has that sid', async () => {
+    const userId = await addUser();
+    const [here, elsewhere] = [await start(userId), await start(userId)];
+    expect(await sso.endHinted(here.cookieValue, elsewhere.session.sid)).toBeUndefined();
+    expect(await sso.find(here.cookieValue)).toEqual(here.session);
+    expect(await sso.endHinted(here.cookieValue, here.session.sid)).toEqual({ userId });
+    expect(await sessionsOf(userId)).toMatchObject([{ sid: elsewhere.session.sid }]);
+  });
+
+  // Nobody is signed in with these, but what was issued under the sid may be alive.
+  it.each<[string, (userId: string, previous: string) => Promise<string>]>([
+    [
+      'expired',
+      async (_, previous) => {
+        later(13 * HOUR);
+        return previous;
+      },
+    ],
+    [
+      'restricted',
+      async (userId, previous) => {
+        await users.setPassword(userId, 'temporary', true);
+        const options = { passwordHash: 'temporary', restricted: true, previous };
+        return (await start(userId, options)).cookieValue;
+      },
+    ],
+  ])('only endHinted ends one that is %s', async (_, change) => {
+    const userId = await addUser();
+    const { cookieValue, session } = await start(userId);
+    const token = await addRefreshToken(userId, session.sid);
+    const cookie = await change(userId, cookieValue);
+    expect(await sso.end(cookie)).toBeUndefined();
+    expect(await sessionsOf(userId)).toHaveLength(1);
+    expect(await sso.endHinted(cookie, session.sid)).toEqual({ userId });
+    expect(await sessionsOf(userId)).toEqual([]);
+    expect(await isAlive(token)).toBe(false);
+  });
+
+  it('end it once when two ask at the same time', async () => {
+    const userId = await addUser();
+    const { cookieValue, session } = await start(userId);
+    const both = [sso.end(cookieValue), sso.endHinted(cookieValue, session.sid)];
+    const ended = (await Promise.all(both)).filter(Boolean);
+    expect(ended).toEqual([{ userId }]);
+  });
+
+  // The session goes on under a new sid, and `end(sid)` would find nothing.
+  it("wait for a reset of the user's own password: only end still ends the session", async () => {
+    const userId = await addUser();
+    const { cookieValue, session } = await start(userId);
+    for (const [end, result] of [
+      [() => sso.endHinted(cookieValue, session.sid), undefined],
+      [() => sso.end(cookieValue), { userId }],
+    ] as const) {
+      const { sid } = (await sso.find(cookieValue))!;
+      const reset = await pool.connect();
+      try {
+        await reset.query('BEGIN');
+        await sso.endAllForUser(userId, reset, sid);
+        const ended = end();
+        await untilBlockedBy(pool, reset);
+        await reset.query('COMMIT');
+        expect(await ended).toEqual(result);
+      } finally {
+        reset.release(true);
+      }
+      expect(await sessionsOf(userId)).toHaveLength(result === undefined ? 1 : 0);
+    }
+  });
+});
+
 describe('SsoService.end and endAllForUser', () => {
   it('end revokes the refresh tokens of that session only, in every app', async () => {
     const userId = await addUser();
@@ -339,7 +420,7 @@ describe('SsoService.end and endAllForUser', () => {
       await addRefreshToken(userId, one.session.sid),
     ];
     const kept = await addRefreshToken(userId, two.session.sid);
-    await sso.end(one.session.sid);
+    expect(await sso.end(one.cookieValue)).toEqual({ userId });
     for (const token of revoked) expect(await isAlive(token)).toBe(false);
     expect(await isAlive(kept)).toBe(true);
   });
@@ -357,7 +438,7 @@ describe('SsoService.end and endAllForUser', () => {
   });
 
   it.each([
-    ['end', 'revokeBySid', ({ sid }: { sid: string }) => sso.end(sid)],
+    ['end', 'revokeBySid', ({ cookieValue }: { cookieValue: string }) => sso.end(cookieValue)],
     [
       'endAllForUser',
       'revokeSubject',
@@ -379,22 +460,23 @@ describe('SsoService.end and endAllForUser', () => {
       await revoke(id, client);
       throw new Error('connection lost');
     });
-    await expect(end({ sid: session.sid, userId, cookieValue })).rejects.toThrow('connection lost');
+    await expect(end({ userId, cookieValue })).rejects.toThrow('connection lost');
     expect(await sso.find(cookieValue)).toEqual(session);
     expect(await codesOf(userId)).toEqual([code]);
     expect(await isAlive(token)).toBe(true);
   });
 
-  it.each([
-    ['end', ({ sid }: SsoSession) => sso.end(sid)],
-    ['endAllForUser', ({ userId }: SsoSession) => sso.endAllForUser(userId)],
+  it.each<[string, (login: Awaited<ReturnType<typeof start>>) => Promise<unknown>]>([
+    ['end', ({ cookieValue }) => sso.end(cookieValue)],
+    ['endHinted', ({ cookieValue, session }) => sso.endHinted(cookieValue, session.sid)],
+    ['endAllForUser', ({ session }) => sso.endAllForUser(session.userId)],
   ])('%s waits for a login of the same user in progress, and ends it too', async (_, end) => {
     const userId = await addUser();
     const first = await start(userId);
     await addCode(userId, first.session.sid);
     const token = await addRefreshToken(userId, first.session.sid);
     const login = await loginUntilWaitedFor(sso, pool, { userId, previous: first.cookieValue });
-    const [second] = await Promise.all([login.done, end(first.session)]);
+    const [second] = await Promise.all([login.done, end(first)]);
     expect(second.session.sid).toBe(first.session.sid);
     expect(await sso.find(first.cookieValue)).toBeUndefined();
     expect(await sso.find(second.cookieValue)).toBeUndefined();
@@ -409,7 +491,7 @@ describe('SsoService.end and endAllForUser', () => {
     await addCode(userId, one.session.sid);
     const used = await addCode(userId, one.session.sid, 1);
     const other = await addCode(userId, two.session.sid);
-    await sso.end(one.session.sid);
+    await sso.end(one.cookieValue);
     expect(await sso.find(one.cookieValue)).toBeUndefined();
     expect(await sso.find(two.cookieValue)).toBeDefined();
     expect((await codesOf(userId)).sort()).toEqual([used, other].sort());

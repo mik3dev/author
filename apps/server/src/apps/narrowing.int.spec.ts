@@ -219,7 +219,7 @@ describe('a logout at the same time', () => {
       changed = change(scene);
       await untilBlockedBy(server.pool, db as PoolClient);
     });
-    await server.app.get(SsoService).end(scene.grant.sid);
+    await server.app.get(SsoService).end(scene.cookieValue);
     await changed;
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 1 });
     expect(await codesOf(scene)).toBe(0);
@@ -228,10 +228,10 @@ describe('a logout at the same time', () => {
   it.each(NARROWING)('waits for: %s', async (_, change) => {
     const scene = await contested();
     const revoke = store().revokeByClient.bind(store());
-    let ended: Promise<void> | undefined;
+    let ended: Promise<unknown> | undefined;
     vi.spyOn(store(), 'revokeByClient').mockImplementationOnce(async (id, db) => {
       await revoke(id, db);
-      ended = server.app.get(SsoService).end(scene.grant.sid);
+      ended = server.app.get(SsoService).end(scene.cookieValue);
       await untilBlockedBy(server.pool, db as PoolClient);
     });
     await change(scene);

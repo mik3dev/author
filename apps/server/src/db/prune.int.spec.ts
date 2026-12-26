@@ -191,10 +191,10 @@ describe('prune and a session that expired', () => {
 
   it('lets a logout reach what the same user got before signing in again', async () => {
     const { sso, sid, previous, revoked, refresh } = await nextDay();
-    const { session } = await sso.start(USER, { passwordHash: 'h', previous });
+    const { session, cookieValue } = await sso.start(USER, { passwordHash: 'h', previous });
     expect(session.sid).toBe(sid);
     expect(await revoked()).toEqual([]);
-    await sso.end(session.sid);
+    await sso.end(cookieValue);
     expect(await refresh()).toBe('invalid');
   });
 

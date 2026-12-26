@@ -21,6 +21,18 @@ export interface RestrictedSession extends SsoSession {
   credentialHash: string;
 }
 
+/** Whose session it was. */
+export interface EndedSession {
+  userId: string;
+}
+
+/** The session of a cookie, whatever its state. */
+interface StoredSession extends EndedSession {
+  sid: string;
+  /** Neither expired nor restricted. */
+  signedIn: boolean;
+}
+
 interface StartOptions {
   /** The stored hash that the login verified, or just wrote. */
   passwordHash: string;
@@ -162,9 +174,20 @@ export class SsoService {
     return session.rowCount === 1;
   }
 
-  /** With every refresh token issued under it, in all apps. */
-  end(sid: string): Promise<void> {
-    return inTransaction(this.pool, client => this.endOne(client, sid));
+  /**
+   * Ends the session of the cookie, with every refresh token issued under it, in all apps. Undefined
+   * when nobody is signed in with it: an expired or restricted session stays.
+   */
+  end(cookieValue: string | undefined): Promise<EndedSession | undefined> {
+    return this.endIf(cookieValue, ({ signedIn }) => signedIn);
+  }
+
+  /**
+   * The same, for an app that knows the sid: only if it is still that of the session. Also an expired
+   * or restricted one, because the refresh tokens issued under it may live longer.
+   */
+  endHinted(cookieValue: string | undefined, sid: string): Promise<EndedSession | undefined> {
+    return this.endIf(cookieValue, session => session.sid === sid);
   }
 
   /**
@@ -181,6 +204,42 @@ export class SsoService {
       await endWhere(client, 'user_id', userId, revoke, kept);
     };
     return db === undefined ? inTransaction(this.pool, run) : run(db);
+  }
+
+  private async endIf(
+    cookieValue: string | undefined,
+    condition: (session: StoredSession) => boolean,
+  ): Promise<EndedSession | undefined> {
+    if (cookieValue === undefined) return undefined;
+    return inTransaction(this.pool, async client => {
+      const session = await this.lockByCookie(client, sha256Hex(cookieValue));
+      if (session === undefined || !condition(session)) return undefined;
+      await this.endOne(client, session.sid);
+      return { userId: session.userId };
+    });
+  }
+
+  /**
+   * The session that the cookie opened when this was called, as it is once nobody else is changing
+   * it. Meanwhile a reset of the user's own password may have given it another sid, and a new login
+   * in the same browser another cookie: whichever of the two is left finds it.
+   */
+  private async lockByCookie(
+    client: PoolClient,
+    cookieHash: string,
+  ): Promise<StoredSession | undefined> {
+    const before = await client.query<{ sid: string }>(
+      'SELECT sid FROM sso_sessions WHERE cookie_hash = $1',
+      [cookieHash],
+    );
+    if (before.rows[0] === undefined) return undefined;
+    const { rows } = await client.query<StoredSession>(
+      `SELECT sid, user_id AS "userId", NOT restricted AND expires_at > $3 AS "signedIn"
+         FROM sso_sessions WHERE cookie_hash = $1 OR sid = $2
+          FOR UPDATE`,
+      [cookieHash, before.rows[0].sid, Date.now()],
+    );
+    return rows[0];
   }
 
   private endOne(client: PoolClient, sid: string): Promise<void> {
