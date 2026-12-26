@@ -193,6 +193,33 @@ body:has(> .console) {
   border-bottom-color: var(--accent);
 }
 
+/* Beside the links, and quiet like them. */
+.topbar form {
+  display: flex;
+  margin-left: auto;
+}
+
+.console .topbar button {
+  min-height: 2.75rem;
+  padding: 0;
+  background: none;
+  color: var(--muted);
+  border: solid transparent;
+  border-width: 0 0 2px;
+  font: inherit;
+}
+
+/* One row on a phone, too. */
+@media (max-width: 28rem) {
+  .topbar .column {
+    column-gap: 1.25rem;
+  }
+
+  .brand span {
+    display: none;
+  }
+}
+
 .back {
   margin: 0 0 0.5rem;
   font-size: 0.875rem;

@@ -21,6 +21,10 @@
           <a href="/console/users"{{#if nav.users}} aria-current="page"{{/if}}>Users</a>
           <a href="/console/keys"{{#if nav.keys}} aria-current="page"{{/if}}>Keys</a>
         </nav>
+        {{!-- Not boosted: the page after it is not one of the console, and has a head of its own. --}}
+        <form method="post" action="/logout" hx-boost="false">
+          <button type="submit">Sign out</button>
+        </form>
       </div>
     </header>
     <main class="column">
