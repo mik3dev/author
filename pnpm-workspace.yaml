@@ -1,0 +1,12 @@
+packages:
+  - apps/*
+
+# Supply-chain hardening, the same settings as the library.
+minimumReleaseAge: 10080 # minutes (7 days)
+minimumReleaseAgeExclude:
+  - '@mik3dev/*'
+trustPolicy: no-downgrade
+blockExoticSubdeps: true
+strictDepBuilds: true
+allowBuilds:
+  '@swc/core': false
