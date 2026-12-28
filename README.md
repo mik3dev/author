@@ -218,7 +218,7 @@ docker compose logs author | grep 'Setup code' | tail -1
 ```
 
 1. Open <http://localhost:3000/setup> with that code. Use **another email**: the old account keeps its
-   own, and with the same one the page only says “Something went wrong”.
+   own, and the page refuses it with “Another user has this email”.
 2. In **Users**, open the old account. Press **Make administrator** and then **Reset password…**, which
    gives you a temporary password. The old account is back, and for your apps it is the same user. If
    somebody stole it, disable it instead.

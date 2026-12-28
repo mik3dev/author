@@ -54,6 +54,16 @@ async function insert(db: Pool | PoolClient, user: NewUser): Promise<User> {
   return rows[0] as User;
 }
 
+/** What `write` gives, or 'duplicate' when another user has the email. */
+async function unlessTaken<T>(write: Promise<T>): Promise<T | 'duplicate'> {
+  try {
+    return await write;
+  } catch (error) {
+    if ((error as { code?: unknown }).code === UNIQUE_VIOLATION) return 'duplicate';
+    throw error;
+  }
+}
+
 async function adminExists(db: Pool | PoolClient): Promise<boolean> {
   const { rows } = await db.query<{ found: boolean }>(
     'SELECT EXISTS (SELECT FROM users WHERE is_admin) AS found',
@@ -72,13 +82,8 @@ async function isLastActiveAdmin(client: PoolClient, id: string): Promise<boolea
 export class UsersRepository {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
-  async create(input: NewUser): Promise<User | 'duplicate'> {
-    try {
-      return await insert(this.pool, input);
-    } catch (error) {
-      if ((error as { code?: unknown }).code === UNIQUE_VIOLATION) return 'duplicate';
-      throw error;
-    }
+  create(input: NewUser): Promise<User | 'duplicate'> {
+    return unlessTaken(insert(this.pool, input));
   }
 
   async findByEmail(value: string | undefined): Promise<User | undefined> {
@@ -179,11 +184,13 @@ export class UsersRepository {
 
   createFirstAdmin(
     input: Pick<NewUser, 'email' | 'name' | 'passwordHash'>,
-  ): Promise<User | 'exists'> {
-    return this.serialized(async client =>
-      (await adminExists(client))
-        ? 'exists'
-        : insert(client, { ...input, isAdmin: true, mustChangePassword: false }),
+  ): Promise<User | 'exists' | 'duplicate'> {
+    return unlessTaken(
+      this.serialized(async client =>
+        (await adminExists(client))
+          ? 'exists'
+          : insert(client, { ...input, isAdmin: true, mustChangePassword: false }),
+      ),
     );
   }
 

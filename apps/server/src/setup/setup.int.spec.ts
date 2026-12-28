@@ -143,6 +143,36 @@ describe('/setup', () => {
     expect(res.text).not.toContain('id="email-error"');
   });
 
+  // The way back when the only administrator is locked out: demoted in the database, still a user.
+  it('says that an email is taken, and takes another one with the same code', async () => {
+    await open();
+    const old = await addAccount(server);
+    const before = await userRows();
+    const typed = { ...form, name: 'Grace', email: ` ${old.email.toUpperCase()} ` };
+
+    // Only to who has the code.
+    const stranger = await post('/setup', { ...typed, code: 'wrong' }).expect(400);
+    expect(stranger.text).toContain('id="code-error"');
+    expect(stranger.text).not.toContain('id="email-error"');
+
+    const code = server.setupCode;
+    const res = await post('/setup', { ...typed, code }).expect(400);
+    expect(res.text).toMatch(/id="email-error"[^>]*>Another user has this email/);
+    expect(res.text).toMatch(/aria-invalid="true"\s+aria-describedby="email-error"/);
+    expect(res.text).not.toContain('id="code-error"');
+    expect(res.text).toContain('value="Grace"');
+    expect(res.text).toContain(`value="${typed.email}"`);
+    expect(res.text).not.toContain(form.password);
+    expect(res.text).not.toContain(code);
+    expect(await userRows()).toEqual(before);
+
+    await post('/setup', { ...form, code }).expect(303);
+    const rows = await userRows();
+    expect(rows).toHaveLength(2);
+    expect(rows).toContainEqual(before[0]);
+    expect(rows).toContainEqual(expect.objectContaining({ email: form.email, is_admin: true }));
+  });
+
   it('counts a repeated field as missing', async () => {
     await open();
     const res = await post('/setup', {

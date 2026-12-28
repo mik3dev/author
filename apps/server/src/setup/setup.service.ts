@@ -21,6 +21,7 @@ export type SetupOutcome =
   { status: 'created' } | { status: 'closed' } | { status: 'invalid'; errors: SetupErrors };
 
 const WRONG_CODE = 'That is not the setup code. It is in the server log.';
+const EMAIL_TAKEN = 'Another user has this email. Enter a different one.';
 
 // Hashes have one length, so the comparison takes the same time whatever was sent.
 const sameSecret = (a: string, b: string): boolean =>
@@ -81,6 +82,7 @@ export class SetupService implements OnApplicationBootstrap {
     passwordHash: string;
   }): Promise<SetupOutcome> {
     const user = await this.users.createFirstAdmin(input);
+    if (user === 'duplicate') return { status: 'invalid', errors: { email: EMAIL_TAKEN } };
     this.code = undefined; // there is an admin now, this one or another
     if (user === 'exists') return { status: 'closed' };
     logEvent('setup.completed', { userId: user.id });
