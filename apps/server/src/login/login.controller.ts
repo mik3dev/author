@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Inject, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Inject,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
 import { Public } from '@mik3dev/nestjs-auth';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import type { Request, Response } from 'express';
@@ -23,6 +34,7 @@ import {
   startAgain,
   withRequest,
 } from './authorization-flow.js';
+import { LoginQueueInterceptor } from './login-queue.interceptor.js';
 import { LoginThrottlerGuard, PasswordChangeThrottlerGuard } from './login-throttler.guard.js';
 
 const TITLES = { login: 'Sign in', 'change-password': 'Choose a new password' } as const;
@@ -79,6 +91,7 @@ export class LoginController {
 
   @Post()
   @UseGuards(LoginThrottlerGuard)
+  @UseInterceptors(LoginQueueInterceptor)
   async submit(
     @Req() req: Request,
     @Body() body: object = {},
@@ -111,6 +124,7 @@ export class LoginController {
 
   @Post('password')
   @UseGuards(PasswordChangeThrottlerGuard)
+  @UseInterceptors(LoginQueueInterceptor)
   async changePassword(
     @Req() req: Request,
     @Body() body: object = {},

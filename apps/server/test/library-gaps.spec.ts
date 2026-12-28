@@ -10,7 +10,12 @@ import {
   verifyJwt,
   type VerifyOptions,
 } from '@mik3dev/auth-crypto';
-import { checkPassword, generatePassphrase } from '@mik3dev/auth-password';
+import {
+  checkPassword,
+  createPasswordHasher,
+  generatePassphrase,
+  type PasswordHasherOptions,
+} from '@mik3dev/auth-password';
 import {
   AuthenticationClientModule,
   AuthenticationModule,
@@ -173,6 +178,25 @@ describe('library gaps', () => {
     } finally {
       await app.close();
     }
+  });
+
+  it('G23: the queue of password hashes has no limit', async () => {
+    const hasher = createPasswordHasher({ maxConcurrency: 1 });
+    // One runs and 59 wait. None is refused, and nothing tells how many there are.
+    const all = await Promise.all(Array.from({ length: 60 }, () => hasher.verifyDummy('x')));
+    expect(all).toEqual(Array.from({ length: 60 }, () => false));
+    expect(Object.keys(hasher).sort()).toEqual(['hash', 'needsRehash', 'verify', 'verifyDummy']);
+    // Checked by `pnpm typecheck`, not by this run: no option sets one.
+    expectTypeOf<keyof PasswordHasherOptions>().toEqualTypeOf<
+      | 'memoryKiB'
+      | 'passes'
+      | 'parallelism'
+      | 'peppers'
+      | 'allowUnpepperedHashes'
+      | 'maxConcurrency'
+      | 'maxStoredMemoryKiB'
+      | 'maxStoredPasses'
+    >();
   });
 });
 

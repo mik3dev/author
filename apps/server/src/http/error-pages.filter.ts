@@ -70,7 +70,8 @@ export class ErrorPagesFilter implements ExceptionFilter {
     const res = http.getResponse<Response>();
     // Nest's Express adapter already turned the body parser's errors into HttpExceptions.
     const status = exception instanceof HttpException ? exception.getStatus() : 500;
-    if (status >= 500) this.log(exception);
+    // One with a page of its own is not a failure: whoever throws it logs what there is to say.
+    if (status >= 500 && !(exception instanceof PageException)) this.log(exception);
     if (res.headersSent) {
       res.destroy(); // half a response must not look like a whole one
       return;
