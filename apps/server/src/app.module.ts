@@ -36,6 +36,7 @@ import { UserinfoController } from './http/userinfo.controller.js';
 import { DbKeyStore } from './keys/db-key-store.js';
 import { openOrCreateSecret } from './keys/sealed-secrets.js';
 import { AuthorizationFlow } from './login/authorization-flow.js';
+import { LoginQueue } from './login/login-queue.interceptor.js';
 import { LoginController } from './login/login.controller.js';
 import { SetupController } from './setup/setup.controller.js';
 import { SetupService } from './setup/setup.service.js';
@@ -235,6 +236,7 @@ export class AppModule {
         AppsService,
         CodeStore,
         AuthorizationFlow,
+        LoginQueue,
         TokenIssuer,
         AccessTokens,
         Pruner,

@@ -7,6 +7,7 @@ import { formField } from '../http/params.js';
 import { readSsoCookie } from '../sso/cookie.js';
 import { SsoService } from '../sso/sso.service.js';
 import { parseEmail, UsersRepository } from '../users/users.repository.js';
+import { LoginQueue } from './login-queue.interceptor.js';
 
 interface Limit {
   name: 'address' | 'account-address' | 'account';
@@ -37,6 +38,7 @@ const ACCOUNT_LIMIT: Limit = { name: 'account', limit: 200, ttl: 15 * 60_000 };
 export class LoginThrottlerGuard extends ThrottlerGuard {
   @Inject(SERVER_CONFIG) protected readonly config!: ServerConfig;
   @Inject(UsersRepository) private readonly users!: UsersRepository;
+  @Inject(LoginQueue) private readonly queue!: LoginQueue;
   /** When each block that was logged ends, by the key of its counter. */
   private blocks: ReadonlyMap<string, number> = new Map();
 
@@ -44,6 +46,9 @@ export class LoginThrottlerGuard extends ThrottlerGuard {
     const request = context.switchToHttp().getRequest<Request>();
     const address = await this.getTracker(request);
     await this.spend(context, addressLimit(this.config.loginLimitPerMinute), address);
+    // Between the two: a flood pays with the budgets of its addresses, and an owner who tries again,
+    // as the page of a busy server says, does not spend those of the account.
+    this.queue.refuseWhenFull(context);
     const account = await this.accountOf(request);
     if (account === undefined) return true; // no account to guess
     await this.spend(context, ACCOUNT_ADDRESS_LIMIT, `${account} ${address}`);

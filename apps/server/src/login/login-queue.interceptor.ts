@@ -23,21 +23,36 @@ const BUSY = {
  * nothing about the account.
  */
 @Injectable()
-export class LoginQueueInterceptor implements NestInterceptor {
+export class LoginQueue {
   private logins = 0;
 
-  intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
-    if (this.logins >= MAX_LOGINS) {
-      const http = context.switchToHttp();
-      logEvent('login.failed', { reason: 'busy', ip: http.getRequest<Request>().ip });
-      http.getResponse<Response>().setHeader('Retry-After', RETRY_AFTER_SEC);
-      throw new PageException(503, BUSY);
-    }
+  /** Throws the answer for one too many. */
+  refuseWhenFull(context: ExecutionContext): void {
+    if (this.logins < MAX_LOGINS) return;
+    const http = context.switchToHttp();
+    logEvent('login.failed', { reason: 'busy', ip: http.getRequest<Request>().ip });
+    http.getResponse<Response>().setHeader('Retry-After', RETRY_AFTER_SEC);
+    throw new PageException(503, BUSY);
+  }
+
+  /** Counts `login` until it ends, however it does: a client that leaves does not end it. */
+  hold<T>(login: Observable<T>): Observable<T> {
     this.logins += 1;
-    return next.handle().pipe(
+    return login.pipe(
       finalize(() => {
         this.logins -= 1;
       }),
     );
+  }
+}
+
+/** The guard of the login limits asks the queue first, but waits for more after that. */
+@Injectable()
+export class LoginQueueInterceptor implements NestInterceptor {
+  constructor(private readonly queue: LoginQueue) {}
+
+  intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
+    this.queue.refuseWhenFull(context);
+    return this.queue.hold(next.handle());
   }
 }

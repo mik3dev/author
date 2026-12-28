@@ -132,6 +132,47 @@ describe('logins that wait for a password hash', () => {
     await changePassword(browser, 'a new password of mine').expect(303);
   });
 
+  it('are 50 at most also when more come at once, while the limits are still being checked', async () => {
+    const browser = await withTemporaryPassword();
+    const gate = Promise.withResolvers<boolean>();
+    onTestFinished(() => gate.resolve(true));
+    const hash = vi.spyOn(passwords, 'verify').mockReturnValue(gate.promise);
+    const statuses: number[] = [];
+    const answers = Array.from({ length: 60 }, async (_, i) => {
+      const change = changePassword(browser, 'a new password of mine');
+      statuses.push((await change.set('x-forwarded-for', `10.4.0.${i}`)).status);
+    });
+    await vi.waitFor(() => expect(hash.mock.calls.length + statuses.length).toBe(60), 10_000);
+    expect(statuses).toEqual(Array.from({ length: 10 }, () => 503));
+    gate.resolve(true); // the same as the temporary one
+    await Promise.all(answers);
+    expect(statuses.slice(10)).toEqual(Array.from({ length: 50 }, () => 400));
+  });
+
+  it('cost whoever is turned away nothing of the budget of the account', async () => {
+    const [account, owner] = [await addAccount(server), open()];
+    const browser = await withTemporaryPassword();
+    const events = captureEvents('login.failed');
+    const { release } = await hold(50);
+    for (let i = 0; i < 12; i++) {
+      await login(owner, account).expect(503);
+      await changePassword(browser, 'a new password of mine').expect(503);
+    }
+    expect(events().map(({ reason }) => reason)).toEqual(Array.from({ length: 24 }, () => 'busy'));
+    await release();
+    await login(owner, account).expect(303);
+    await changePassword(browser, 'a new password of mine').expect(303);
+  });
+
+  it('cost whoever is turned away the budget of the address', async () => {
+    const attacker = open();
+    const { release } = await hold(50);
+    for (let i = 0; i < 30; i++) await login(attacker, nobody()).expect(503);
+    await login(attacker, nobody()).expect(429);
+    await release();
+    await login(attacker, nobody()).expect(429);
+  });
+
   it('keep their place when their clients have gone: the hash still runs', async () => {
     const { release } = await holdWithoutClients(50);
     await login(open(), nobody()).expect(503);
