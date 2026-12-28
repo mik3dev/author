@@ -141,26 +141,38 @@ describe('library gaps', () => {
     const app = await NestFactory.createApplicationContext(PasswordModule.register(), {
       logger: false,
     });
-    const passwords = app.get(PasswordService);
-    // The service keeps the policy private: no property, and only these methods.
-    expect(Object.keys(passwords)).toEqual([]);
-    expect(Object.getOwnPropertyNames(PasswordService.prototype).sort()).toEqual([
-      'check',
-      'constructor',
-      'generatePassphrase',
-      'generatePassword',
-      'hash',
-      'needsRehash',
-      'verify',
-      'verifyAndRehash',
-      'verifyDummy',
-    ]);
-    // A refusal names the problem, not the limit.
-    expect(await passwords.check('short')).toEqual({ ok: false, problems: ['too_short'] });
-    // And the package exports functions only, no constant or default options.
-    const exported = Object.values(await import('@mik3dev/auth-password'));
-    expect(exported.filter(value => typeof value !== 'function')).toEqual([]);
-    await app.close();
+    try {
+      const passwords = app.get(PasswordService);
+      // The service keeps the policy private: no property, and only these methods.
+      expect(Object.keys(passwords)).toEqual([]);
+      expect(Object.getOwnPropertyNames(PasswordService.prototype).sort()).toEqual([
+        'check',
+        'constructor',
+        'generatePassphrase',
+        'generatePassword',
+        'hash',
+        'needsRehash',
+        'verify',
+        'verifyAndRehash',
+        'verifyDummy',
+      ]);
+      // A refusal names the problem, not the limit.
+      expect(await passwords.check('short')).toEqual({ ok: false, problems: ['too_short'] });
+      // Neither entry point exports anything that could tell them: no constant, no function.
+      expect(Object.keys(await import('@mik3dev/auth-password')).sort()).toEqual([
+        'checkPassword',
+        'createPasswordHasher',
+        'generatePassphrase',
+        'generatePassword',
+        'hibpBreachChecker',
+      ]);
+      expect(Object.keys(await import('@mik3dev/nestjs-auth/password')).sort()).toEqual([
+        'PasswordModule',
+        'PasswordService',
+      ]);
+    } finally {
+      await app.close();
+    }
   });
 });
 
