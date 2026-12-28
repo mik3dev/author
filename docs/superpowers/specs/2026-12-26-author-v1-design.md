@@ -305,7 +305,7 @@ A separate Nest app, and the second consumer of the library:
 - **Headers:** a Content-Security-Policy without inline scripts or `eval`, `frame-ancestors 'none'`, `Referrer-Policy: same-origin` (with `no-referrer` browsers send `Origin: null` on form posts, and the CSRF check above would lose its fallback). `form-action` is `'self'` on every page. Browsers may apply it to every redirect that follows a form, including those the app makes from its callback, whose targets we cannot know. So a form that leads to another site never redirects there: it answers with a page of our own, and that page continues.
 - **Issuer:** `https`, or `http` only on a loopback host. Anything else fails at startup.
 - **Input:** bodies capped at 10 KB, validated at the boundary, with errors that do not echo the input.
-- **Logs:** never tokens, codes, secrets, passwords or cookies. The setup code is the only exception. Login success and failure, refresh reuse, code replay, key rotation and admin actions are logged as structured events.
+- **Logs:** never tokens, codes, secrets, passwords or cookies. The setup code is the only exception. Login success and failure, refresh reuse, code replay, key rotation and admin actions are logged as structured events. Those of a login have the IP, and never what was typed as the email, because people type passwords there.
 
 ## 10. Verification
 

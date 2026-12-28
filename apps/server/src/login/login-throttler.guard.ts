@@ -6,7 +6,7 @@ import { logEvent } from '../events.js';
 import { formField } from '../http/params.js';
 import { readSsoCookie } from '../sso/cookie.js';
 import { SsoService } from '../sso/sso.service.js';
-import { parseEmail } from '../users/users.repository.js';
+import { parseEmail, UsersRepository } from '../users/users.repository.js';
 
 interface Limit {
   name: 'address' | 'account-address' | 'account';
@@ -36,6 +36,7 @@ const ACCOUNT_LIMIT: Limit = { name: 'account', limit: 200, ttl: 15 * 60_000 };
 @Injectable()
 export class LoginThrottlerGuard extends ThrottlerGuard {
   @Inject(SERVER_CONFIG) protected readonly config!: ServerConfig;
+  @Inject(UsersRepository) private readonly users!: UsersRepository;
   /** When each block that was logged ends, by the key of its counter. */
   private blocks: ReadonlyMap<string, number> = new Map();
 
@@ -60,7 +61,9 @@ export class LoginThrottlerGuard extends ThrottlerGuard {
     const record = await this.storageService.increment(key, ttl, limit, ttl, name);
     if (!record.isBlocked) return;
     if (this.isNewBlock(key, ttl, record.timeToBlockExpire)) {
-      logEvent('login.failed', { reason: 'throttled' });
+      const request = context.switchToHttp().getRequest<Request>();
+      const userId = await this.userIdOf(await this.accountOf(request));
+      logEvent('login.failed', { reason: 'throttled', limit: name, userId, ip: request.ip });
     }
     throw new ThrottlerException();
   }
@@ -79,6 +82,11 @@ export class LoginThrottlerGuard extends ThrottlerGuard {
   protected async accountOf(request: Request): Promise<string | undefined> {
     return parseEmail(formField(request.body, 'email'));
   }
+
+  /** For the log: the account may be a password, typed into the wrong field. */
+  protected async userIdOf(account: string | undefined): Promise<string | undefined> {
+    return (await this.users.findByEmail(account))?.id;
+  }
 }
 
 /** The same limits for replacing a temporary password: there the account is the session's. */
@@ -88,5 +96,9 @@ export class PasswordChangeThrottlerGuard extends LoginThrottlerGuard {
 
   protected override async accountOf(request: Request): Promise<string | undefined> {
     return (await this.sso.findRestricted(readSsoCookie(request, this.config)))?.userId;
+  }
+
+  protected override async userIdOf(account: string | undefined): Promise<string | undefined> {
+    return account;
   }
 }

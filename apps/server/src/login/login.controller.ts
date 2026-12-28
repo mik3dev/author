@@ -41,8 +41,8 @@ function requestIdOf(params: object): string | undefined {
   return id;
 }
 
-function refuse(reason: string, userId?: string): undefined {
-  logEvent('login.failed', { reason, ...(userId !== undefined && { userId }) });
+function refuse({ ip }: Request, reason: string, userId?: string): undefined {
+  logEvent('login.failed', { reason, userId, ip });
 }
 
 @Public()
@@ -90,7 +90,7 @@ export class LoginController {
     if (user === undefined) {
       return this.formPage(res.status(401), 'login', pending, { email, failed: true });
     }
-    logEvent('login.succeeded', { userId: user.id });
+    logEvent('login.succeeded', { userId: user.id, ip: req.ip });
     if (user.mustChangePassword) {
       return res.redirect(303, withRequest('/login/password', pending?.id));
     }
@@ -171,30 +171,31 @@ export class LoginController {
     email: string | undefined,
     password: string,
   ): Promise<User | undefined> {
-    const first = await this.authenticate(email, password);
+    const first = await this.authenticate(req, email, password);
     if (first === undefined) return undefined;
     if (await this.startSession(req, res, first)) return first;
     // The account changed after its password was checked. It may be harmless (another login of the
     // same user upgraded the hash), so everything is checked again, once, as it is now.
-    const second = await this.authenticate(email, password);
+    const second = await this.authenticate(req, email, password);
     if (second === undefined) return undefined;
     const started = await this.startSession(req, res, second);
-    return started ? second : refuse('account_changed', second.id);
+    return started ? second : refuse(req, 'account_changed', second.id);
   }
 
   /** The user, when the password is theirs. Every failure costs about the same time. */
   private async authenticate(
+    req: Request,
     email: string | undefined,
     password: string,
   ): Promise<User | undefined> {
     const user = await this.users.findByEmail(email);
     if (user === undefined) {
       await this.passwords.verifyDummy(password);
-      return refuse('unknown_user');
+      return refuse(req, 'unknown_user');
     }
     const result = await this.passwords.verifyAndRehash(user.passwordHash, password);
-    if (!result.ok) return refuse('wrong_password', user.id);
-    if (user.disabled) return refuse('disabled', user.id);
+    if (!result.ok) return refuse(req, 'wrong_password', user.id);
+    if (user.disabled) return refuse(req, 'disabled', user.id);
     const { newHash } = result;
     // Not stored: the hash that was verified is not the current one, and no session will start.
     const upgraded =

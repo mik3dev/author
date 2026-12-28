@@ -1,8 +1,9 @@
-import { Logger } from '@nestjs/common';
 import type { Test } from 'supertest';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addAccount, changePassword, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { captureEvents } from '../../test/logs.js';
+import { UsersRepository } from '../users/users.repository.js';
 
 const MINUTE = 60_000;
 
@@ -46,7 +47,7 @@ async function restricted() {
       .set('x-forwarded-for', `${network}.${Math.floor(n / 10)}`)
       .type('form')
       .send({ password: 'short', email: `other-${n}@example.com` });
-  return { change };
+  return { change, userId: account.id };
 }
 
 describe('login limits', () => {
@@ -70,9 +71,9 @@ describe('login limits', () => {
     const { email } = await addAccount(server);
     const from = (address: string) =>
       login(open(), wrong(email)).set('x-forwarded-for', address).redirects(0);
-    await attempts(10, 401, i => from(`2001:db8:5:1${i}::1`));
-    await from('2001:db8:5:1a::1').expect(429);
-    await from('2001:db8:5:100::1').expect(401);
+    await attempts(10, 401, i => from(`2001:db8:f:1${i}::1`));
+    await from('2001:db8:f:1a::1').expect(429);
+    await from('2001:db8:f:100::1').expect(401);
   });
 
   it('limits one account to 200 attempts in 15 minutes from all addresses, and counts no refused one', async () => {
@@ -145,37 +146,72 @@ describe('login limits', () => {
     await attempts(30, 303, () => changePassword(browser, 'x'));
     await changePassword(browser, 'x').expect(429);
   });
+});
 
-  it('logs one event when a block starts, not one per refused request', async () => {
-    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
-    const throttled = () =>
-      log.mock.calls
-        .map(([line]) => String(line))
-        .filter(line => line.includes('throttled'))
-        .map(line => JSON.parse(line));
-    const event = { event: 'login.failed', reason: 'throttled' };
-    try {
-      const { email } = await addAccount(server);
-      const guess = () => login(attacker, wrong(email));
-      const attacker = open();
+describe('the log of the login limits', () => {
+  let ips = 0;
+  let ip: string; // another one in each test
+  let event: Record<string, unknown>;
+  let throttled: () => Record<string, unknown>[];
+  const from = (request: Test) => request.set('x-forwarded-for', ip);
+  beforeEach(() => {
+    ip = `2001:db8:${++ips}::1`;
+    event = { event: 'login.failed', reason: 'throttled', ip };
+    const events = captureEvents('login.failed');
+    throttled = () => events().filter(({ reason }) => reason === 'throttled');
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('has one event when a block starts, not one per refused request', async () => {
+    const { email, id: userId } = await addAccount(server);
+    const find = vi.spyOn(server.app.get(UsersRepository), 'findByEmail');
+    const guess = () => from(login(open(), wrong(email)));
+    await attempts(10, 401, guess);
+    expect(throttled()).toEqual([]);
+    await attempts(3, 429, guess);
+    const block = { ...event, limit: 'account-address', userId };
+    expect(throttled()).toEqual([block]);
+    expect(find).toHaveBeenCalledTimes(11); // of the refused ones, only for the event
+    await later(14 * MINUTE, () => guess().expect(429));
+    expect(throttled()).toHaveLength(1);
+    await later(16 * MINUTE, async () => {
       await attempts(10, 401, guess);
-      expect(throttled()).toEqual([]);
       await attempts(3, 429, guess);
-      expect(throttled()).toEqual([event]); // the account's
-      await later(14 * MINUTE, () => guess().expect(429));
-      expect(throttled()).toHaveLength(1);
+    });
+    expect(throttled()).toEqual([block, block]);
+  });
 
-      const browser = open();
-      const spend = async () => {
-        await attempts(30, 303, () => changePassword(browser, 'x'));
-        await attempts(3, 429, () => changePassword(browser, 'x'));
-      };
-      await spend();
-      expect(throttled()).toEqual([event, event]); // the address's
-      await later(MINUTE + 1, spend); // a new block, as soon as the first one ends
-      expect(throttled()).toEqual([event, event, event]);
-    } finally {
-      log.mockRestore();
-    }
+  it('has a new event as soon as the next block starts', async () => {
+    const spend = async () => {
+      await attempts(30, 303, () => from(changePassword(open(), 'x')));
+      await attempts(3, 429, () => from(changePassword(open(), 'x')));
+    };
+    const block = { ...event, limit: 'address' };
+    await spend();
+    expect(throttled()).toEqual([block]);
+    await later(MINUTE + 1, spend);
+    expect(throttled()).toEqual([block, block]);
+  });
+
+  it('names the user for whom an address was blocked', async () => {
+    const { email, id: userId } = await addAccount(server);
+    const guess = (typed: string) => from(login(open(), wrong(typed)));
+    await attempts(30, 401, i => guess(`nobody-${i}@example.com`));
+    await attempts(3, 429, () => guess(email));
+    expect(throttled()).toEqual([{ ...event, limit: 'address', userId }]);
+  });
+
+  it('says when an account is blocked for all addresses', async () => {
+    const { change, userId } = await restricted();
+    await attempts(200, 400, change);
+    await attempts(3, 429, () => from(change(200)));
+    expect(throttled()).toEqual([{ ...event, limit: 'account', userId }]);
+  });
+
+  it('never has what was typed as the email', async () => {
+    const typed = 'my-p@ssword';
+    await attempts(10, 401, () => from(login(open(), wrong(typed))));
+    await attempts(3, 429, () => from(login(open(), wrong(typed))));
+    expect(throttled()).toEqual([{ ...event, limit: 'account-address' }]);
   });
 });

@@ -196,20 +196,23 @@ describe('POST /login', () => {
     expect(await sessionsOf(account)).toEqual([]);
   });
 
-  it('logs login.succeeded and login.failed without the email or password', async () => {
+  it('logs login.succeeded and login.failed with the address, without the email or password', async () => {
     const [ada, blocked] = [await addAccount(server), await addAccount(server)];
     await users.setDisabled(blocked.id, true);
     const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
-    await login(open(), ada).expect(303);
-    await login(open(), { ...ada, password: 'wrong password' }).expect(401);
-    await login(open(), { email: 'nobody@example.com', password: 'wrong password' }).expect(401);
-    await login(open(), blocked).expect(401);
+    const ip = '2001:db8:7::1';
+    const from = (typed: Parameters<typeof login>[1]) =>
+      login(open(), typed).set('x-forwarded-for', ip);
+    await from(ada).expect(303);
+    await from({ ...ada, password: 'wrong password' }).expect(401);
+    await from({ email: 'nobody@example.com', password: 'wrong password' }).expect(401);
+    await from(blocked).expect(401);
     const lines = log.mock.calls.map(([line]) => String(line));
     expect(lines.map(line => JSON.parse(line))).toEqual([
-      { event: 'login.succeeded', userId: ada.id },
-      { event: 'login.failed', reason: 'wrong_password', userId: ada.id },
-      { event: 'login.failed', reason: 'unknown_user' },
-      { event: 'login.failed', reason: 'disabled', userId: blocked.id },
+      { event: 'login.succeeded', userId: ada.id, ip },
+      { event: 'login.failed', reason: 'wrong_password', userId: ada.id, ip },
+      { event: 'login.failed', reason: 'unknown_user', ip },
+      { event: 'login.failed', reason: 'disabled', userId: blocked.id, ip },
     ]);
     expect(lines.join()).not.toMatch(/@example\.com|wrong password/);
     expect(lines.join()).not.toContain(ada.password);
@@ -217,6 +220,7 @@ describe('POST /login', () => {
 });
 
 describe('a login that races a change of the account', () => {
+  const ip = expect.any(String);
   /** Runs `change` after the password was verified and before the session starts. */
   const during = (change: () => Promise<unknown>, newHash?: string) =>
     vi.spyOn(passwords, 'verifyAndRehash').mockImplementationOnce(async () => {
@@ -261,7 +265,7 @@ describe('a login that races a change of the account', () => {
     expect(cookiesOf(res)).toEqual([]);
     expect(await sessionsOf(account)).toEqual([]);
     expect(events()).toEqual([
-      { event: 'login.failed', reason: 'wrong_password', userId: account.id },
+      { event: 'login.failed', reason: 'wrong_password', userId: account.id, ip },
     ]);
     await login(open(), { ...account, password: 'second temporary' }).expect(303);
   });
@@ -274,7 +278,9 @@ describe('a login that races a change of the account', () => {
     const res = await login(open(), account).expect(401);
     expect(res.text).toBe(wrong.text);
     expect(cookiesOf(res)).toEqual([]);
-    expect(events()).toEqual([{ event: 'login.failed', reason: 'disabled', userId: account.id }]);
+    expect(events()).toEqual([
+      { event: 'login.failed', reason: 'disabled', userId: account.id, ip },
+    ]);
   });
 
   it('checks again once, and gives up when the account changes again', async () => {
@@ -285,7 +291,7 @@ describe('a login that races a change of the account', () => {
     await login(open(), account).expect(401);
     expect(await sessionsOf(account)).toEqual([]);
     expect(events()).toEqual([
-      { event: 'login.failed', reason: 'account_changed', userId: account.id },
+      { event: 'login.failed', reason: 'account_changed', userId: account.id, ip },
     ]);
   });
 
