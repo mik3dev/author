@@ -239,7 +239,7 @@ function refusal(lastMs: number, now: number): RotationTooSoonError | RotationCl
 /**
  * Two lines of signing keys, sealed in `signing_keys`, which is the source of truth.
  *
- * ponytail: the keys are read when the store opens and on its own rotate(), never in between.
+ * Known limit: the keys are read when the store opens and on its own rotate(), never in between.
  * A second server would keep signing with the key it loaded, which the others accept only for
  * `retireAfterMs` after they rotate it out. One server is the supported setup; for more, reload
  * on a timer or on LISTEN / NOTIFY.

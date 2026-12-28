@@ -73,7 +73,7 @@ function provesIdentity({ secretHash }: AppRecord, { method, secret }: ClientAut
  * Codes that nobody redeemed yet were made for the app as it was before. Used ones stay: they are
  * how a replay is detected.
  *
- * ponytail: any edit does it, also a new name. It costs a login to whoever is within the 60 seconds
+ * Known limit: any edit does it, also a new name. It costs a login to whoever is within the 60 seconds
  * of a code; compare the old and the new app if that ever matters.
  */
 async function dropUnusedCodes(client: PoolClient, clientId: string): Promise<void> {

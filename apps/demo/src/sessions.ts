@@ -29,7 +29,7 @@ interface Entry {
 }
 
 export class Sessions {
-  // ponytail: one process, in memory: a restart forgets everyone, and beyond `max` sessions the
+  // Known limit: one process, in memory: a restart forgets everyone, and beyond `max` sessions the
   // oldest is dropped, expired or not. A shared store if the demo ever had real users.
   private readonly entries = new Map<string, Entry>();
 

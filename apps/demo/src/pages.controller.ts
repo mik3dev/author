@@ -111,8 +111,8 @@ export class PagesController {
       result: session?.result,
     });
     try {
-      // ponytail: one pending login per session, so with two tabs only the last one works. Keep the
-      // pending logins keyed by `state` if that ever matters.
+      // Known limit: one pending login per session, so with two tabs only the last one works. Keep
+      // the pending logins keyed by `state` if that ever matters.
       const { url, pending } = await startLogin(this.config, credentials);
       const latest = this.latest(id, attempt);
       if (latest) this.sessions.replace(id, { ...latest, pending });
@@ -223,7 +223,7 @@ export class PagesController {
    * assume that somebody stole it, and ends the whole session. Two clicks at once would do just
    * that. So the second one waits for the first, and gets its result.
    */
-  // ponytail: in the memory of one process, like the sessions. Several would need a shared lock.
+  // Known limit: in the memory of one process, like the sessions. Several would need a shared lock.
   @Post('refresh')
   async refresh(@Req() req: Request, @Res() res: Response): Promise<void> {
     const id = readCookie(req, this.config);
@@ -268,9 +268,9 @@ export class PagesController {
    * author, for every click that is still to come, and the cookie that leads to it. For all other
    * pages the login is over before the first wait.
    *
-   * ponytail: another button or a reload before the answer is there ends on the start page, with
-   * the session in author still open. If that matters, have the start page say so while there is an
-   * exit, and offer "Log out" again.
+   * Known limit: another button or a reload before the answer is there ends on the start page,
+   * with the session in author still open. If that matters, have the start page say so while there
+   * is an exit, and offer "Log out" again.
    *
    * What this cannot end is an access token that is already out: the API checks it without asking
    * author, and takes it until it expires. That is why they live for minutes.
