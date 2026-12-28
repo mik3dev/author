@@ -78,6 +78,7 @@ async function boot(
 export async function startServer(
   overrides: Partial<ServerConfig['ttl']> = {},
   databaseParams: Record<string, string> = {},
+  env: Record<string, string> = {},
 ): Promise<TestServer> {
   const { port, release } = await holdPort();
   const url = `http://localhost:${port}`;
@@ -90,6 +91,7 @@ export async function startServer(
       DATABASE_URL: await db.freshUrl(databaseParams),
       KEK_FILE: kek.file,
       TRUST_PROXY_HOPS: '1',
+      ...env,
     });
     const booting = { ...config, ttl: { ...config.ttl, ...overrides } };
     const { app, setupCode } = await boot(booting, release);

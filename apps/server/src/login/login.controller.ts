@@ -1,5 +1,4 @@
 import { Body, Controller, Get, Inject, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
-import { Throttle } from '@nestjs/throttler';
 import { Public } from '@mik3dev/nestjs-auth';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import type { Request, Response } from 'express';
@@ -24,11 +23,7 @@ import {
   startAgain,
   withRequest,
 } from './authorization-flow.js';
-import {
-  LOGIN_IP_LIMIT,
-  LoginThrottlerGuard,
-  PasswordChangeThrottlerGuard,
-} from './login-throttler.guard.js';
+import { LoginThrottlerGuard, PasswordChangeThrottlerGuard } from './login-throttler.guard.js';
 
 const TITLES = { login: 'Sign in', 'change-password': 'Choose a new password' } as const;
 // What a redirect to the sign-in form may ask it to say: a word from this list, never its own text.
@@ -51,7 +46,6 @@ function refuse(reason: string, userId?: string): undefined {
 }
 
 @Public()
-@Throttle(LOGIN_IP_LIMIT)
 @Controller('login')
 export class LoginController {
   constructor(

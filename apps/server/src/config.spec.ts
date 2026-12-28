@@ -33,6 +33,7 @@ describe('loadConfig', () => {
       secureCookies: true,
       trustProxyHops: 0,
       hibp: false,
+      loginLimitPerMinute: 30,
       databaseUrl: 'postgres://author@db:5432/author',
       kek,
       ttl: {
@@ -53,6 +54,7 @@ describe('loadConfig', () => {
         PORT: '8080',
         TRUST_PROXY_HOPS: '2',
         HIBP: '1',
+        LOGIN_LIMIT_PER_MINUTE: '100',
         ACCESS_TTL_SEC: '1',
         ID_TTL_SEC: '2',
         REFRESH_TTL_SEC: '3',
@@ -60,7 +62,12 @@ describe('loadConfig', () => {
         SSO_TTL_SEC: '5',
       }),
     );
-    expect(config).toMatchObject({ port: 8080, trustProxyHops: 2, hibp: true });
+    expect(config).toMatchObject({
+      port: 8080,
+      trustProxyHops: 2,
+      hibp: true,
+      loginLimitPerMinute: 100,
+    });
     expect(config.ttl).toMatchObject({
       accessSec: 1,
       idSec: 2,
@@ -103,6 +110,7 @@ describe('loadConfig', () => {
     ['PORT', '65536'],
     ['TRUST_PROXY_HOPS', '-1'],
     ['HIBP', 'true'],
+    ['LOGIN_LIMIT_PER_MINUTE', '0'],
     ['ACCESS_TTL_SEC', '0'],
     ['ID_TTL_SEC', '1.5'],
     ['REFRESH_TTL_SEC', ''],

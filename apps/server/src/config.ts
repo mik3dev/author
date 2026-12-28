@@ -6,6 +6,8 @@ export interface ServerConfig {
   secureCookies: boolean;
   trustProxyHops: number;
   hibp: boolean;
+  /** Per address, right or wrong. */
+  loginLimitPerMinute: number;
   databaseUrl: string;
   kek: string;
   ttl: {
@@ -104,6 +106,7 @@ export function loadConfig(env: Env): ServerConfig {
     secureCookies: url.protocol === 'https:',
     trustProxyHops: int(env, 'TRUST_PROXY_HOPS', 0, 0),
     hibp: hibp(env),
+    loginLimitPerMinute: int(env, 'LOGIN_LIMIT_PER_MINUTE', 30),
     databaseUrl: databaseUrl(env),
     kek: kek(env),
     ttl: ttl(env),
