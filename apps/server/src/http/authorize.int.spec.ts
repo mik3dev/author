@@ -268,11 +268,15 @@ describe('/authorize', () => {
   it('counts what a page of another site embeds apart from the logins', async () => {
     const browser = open();
     const from = (dest: string) => browser.get(authorizeUrl(app)).set('sec-fetch-dest', dest);
-    for (let i = 0; i < 30; i++) {
+    // Speculation rules: the request of a page to go to, before anybody does.
+    const prefetch = () => from('document').set('sec-purpose', 'prefetch');
+    for (let i = 0; i < 20; i++) {
       await from('image').expect(303);
       await from('iframe').expect(303);
+      await prefetch().expect(303);
     }
     await from('empty').expect(429);
+    await prefetch().expect(429);
     await from('document').expect(303);
     for (let i = 0; i < 59; i++) await browser.get(authorizeUrl(app)).expect(303);
     await from('document').expect(429);

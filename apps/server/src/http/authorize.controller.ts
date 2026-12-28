@@ -21,12 +21,14 @@ import { PageException } from './error-pages.filter.js';
 import { paramsOf } from './params.js';
 
 /**
- * Whether a browser asks for something inside a page: an image, a frame or a script's request, and
- * not a page to go to. Such a page may be anybody's. Clients that are no browser do not say.
+ * Whether a browser asks without anybody going there: for an image, a frame or a script's request
+ * inside a page, or for a page that it prefetches. Such a page may be anybody's. Clients that are no
+ * browser do not say.
  */
 function isEmbedded(context: ExecutionContext): boolean {
   const { headers } = context.switchToHttp().getRequest<Request>();
   const destination = headers['sec-fetch-dest'];
+  if (headers['sec-purpose'] !== undefined) return true; // the destination of a prefetch is `document`
   return destination !== undefined && destination !== 'document';
 }
 
