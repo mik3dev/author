@@ -8,7 +8,7 @@ import { usePgTestDb } from '../../test/test-db.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import { UsersRepository } from '../users/users.repository.js';
-import { SessionRefused, SsoService } from './sso.service.js';
+import { SessionChanged, SessionRefused, SsoService } from './sso.service.js';
 
 const HOUR = 3_600_000;
 const db = usePgTestDb();
@@ -574,6 +574,88 @@ describe('SsoService.end and endHinted', () => {
       }
       expect(await sessionsOf(userId)).toHaveLength(result === undefined ? 1 : 0);
     }
+  });
+});
+
+describe('the cookie that a reset of the own password replaced', () => {
+  /** A session, and the reset that a request with its cookie asks for. */
+  async function resetOnce() {
+    const userId = await addUser();
+    const { cookieValue: old, session } = await start(userId);
+    const next = newOpaque();
+    await sso.endAllForUser(userId, undefined, {
+      sid: session.sid,
+      cookieValue: old,
+      newCookieValue: next,
+    });
+    const { sid } = (await sso.find(old))!;
+    const last = newOpaque();
+    const resetAgain = () =>
+      sso.endAllForUser(userId, undefined, { sid, cookieValue: old, newCookieValue: last });
+    return { userId, old, next, last, sid, resetAgain };
+  }
+
+  /** Holds the row until `first` waits for it, and then `second` too. */
+  async function inOrder<A, B>(sid: string, first: () => Promise<A>, second: () => Promise<B>) {
+    const holder = await pool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT FROM sso_sessions WHERE sid = $1 FOR UPDATE', [sid]);
+      const one = first();
+      const [waiting] = await untilBlockedBy(pool, holder);
+      const two = second();
+      await vi.waitFor(async () => {
+        const { rowCount } = await pool.query(
+          'SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+          [waiting],
+        );
+        expect(rowCount).toBe(1);
+      }, 3000);
+      await holder.query('COMMIT');
+      return await Promise.allSettled([one, two]);
+    } finally {
+      holder.release(true);
+    }
+  }
+
+  it('cannot reset once the new one was used, also when that reset had already begun', async () => {
+    const { old, next, last, resetAgain } = await resetOnce();
+    expect(await sso.find(next)).toBeDefined();
+    await expect(resetAgain()).rejects.toThrow(SessionChanged);
+    expect(await sso.find(old)).toBeUndefined();
+    expect(await sso.find(last)).toBeUndefined();
+    expect(await sso.find(next)).toBeDefined();
+  });
+
+  it('loses against the new one when both come at once, or wins and ends it', async () => {
+    const lost = await resetOnce();
+    const [used, refused] = await inOrder(lost.sid, () => sso.find(lost.next), lost.resetAgain);
+    expect(used).toMatchObject({ value: { sid: lost.sid } });
+    expect(refused).toMatchObject({ reason: expect.any(SessionChanged) });
+
+    const won = await resetOnce();
+    const [done, unused] = await inOrder(won.sid, won.resetAgain, () => sso.find(won.next));
+    expect(done).toMatchObject({ status: 'fulfilled' });
+    expect(unused).toEqual({ status: 'fulfilled', value: undefined });
+    expect(await sso.find(won.last)).toBeDefined();
+  });
+
+  it('lets several requests bring the new one at once', async () => {
+    const { next, sid } = await resetOnce();
+    const found = await Promise.all(Array.from({ length: 5 }, () => sso.find(next)));
+    expect(found.map(session => session?.sid)).toEqual(Array(5).fill(sid));
+  });
+
+  it('is written once: an ordinary request only reads', async () => {
+    const version = async (sid: string) =>
+      (await pool.query('SELECT xmin, ctid FROM sso_sessions WHERE sid = $1', [sid])).rows;
+    const { next, sid } = await resetOnce();
+    const reset = await version(sid);
+    expect(await sso.find(next)).toEqual(expect.objectContaining({ sid }));
+    const used = await version(sid);
+    expect(used).not.toEqual(reset);
+    await sso.find(next);
+    expect(await version(sid)).toEqual(used);
   });
 });
 

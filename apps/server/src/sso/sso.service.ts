@@ -143,9 +143,10 @@ async function lockBrowser(
  * the user and keep nothing.
  *
  * Somebody else may have a copy of the old cookie, and that may be why the password is reset. It
- * still opens the session for 5 minutes, because it is all that the administrator has when the answer
- * is lost: with it they can reset again, which is what the session is kept for. Doing that gives it
- * no more time.
+ * still opens the session until the new one is used (`lookUp`), and for 5 minutes at most, because it
+ * is all that the administrator has when the answer is lost: with it they can reset again, which is
+ * what the session is kept for. Until then a copy can do that too, and nothing here tells them
+ * apart. Resetting again gives it no more time.
  */
 async function renew(
   client: PoolClient,
@@ -154,8 +155,9 @@ async function renew(
 ): Promise<string> {
   const renewed = randomUUID();
   const now = Date.now();
-  // Only one that this cookie still opens: it may have expired, or a login in the same browser may
-  // have restricted it or replaced the cookie, while the new password was being hashed.
+  // Only one that this cookie still opens: it may have expired, a login in the same browser may have
+  // restricted it or replaced the cookie, or the cookie that replaced this one may have been used,
+  // while the new password was being hashed.
   const { rowCount } = await client.query(
     `UPDATE sso_sessions SET sid = $3, cookie_hash = $4, previous_cookie_hash = $1,
             previous_cookie_until = CASE cookie_hash WHEN $1 THEN $5 ELSE previous_cookie_until END
@@ -367,12 +369,29 @@ export class SsoService {
     columns: string,
   ): Promise<T | undefined> {
     if (cookieValue === undefined) return undefined;
-    const { rows } = await this.pool.query<T>(
-      `SELECT ${columns}
+    const cookieHash = sha256Hex(cookieValue);
+    const { rows } = await this.pool.query<T & { oldOneOpens?: boolean }>(
+      `SELECT ${columns}, cookie_hash = $1 AND previous_cookie_until IS NOT NULL AS "oldOneOpens"
          FROM sso_sessions s JOIN users u ON u.id = s.user_id
         WHERE ${OPENS} AND s.restricted = $3 AND NOT u.disabled`,
-      [sha256Hex(cookieValue), Date.now(), restricted],
+      [cookieHash, Date.now(), restricted],
     );
-    return rows[0];
+    const [found] = rows;
+    if (found === undefined) return undefined;
+    const { oldOneOpens, ...session } = found;
+    if (oldOneOpens === true && !(await this.closeOldOne(cookieHash))) return undefined;
+    return session as unknown as T;
+  }
+
+  /**
+   * The browser has the new cookie, so the one before it opens nothing from now on. False when this
+   * cookie does not open the session any more either: a reset by the old one came first.
+   */
+  private async closeOldOne(cookieHash: string): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      'UPDATE sso_sessions SET previous_cookie_until = NULL WHERE cookie_hash = $1',
+      [cookieHash],
+    );
+    return rowCount === 1;
   }
 }

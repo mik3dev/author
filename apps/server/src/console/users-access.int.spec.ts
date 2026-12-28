@@ -287,7 +287,6 @@ describe('resetting a password', () => {
       const { cookie, reset, opens } = await withCookie();
       const next = await reset(cookie);
       expect(next).not.toBe(cookie);
-      expect(await opens(next)).toBe(true);
       later(5 * MINUTES - 1000);
       expect(await opens(cookie)).toBe(true);
       later(1000);
@@ -301,11 +300,32 @@ describe('resetting a password', () => {
       later(3 * MINUTES);
       const next = await reset(cookie);
       expect(await opens(lost)).toBe(false);
-      expect(await opens(next)).toBe(true);
+      later(2 * MINUTES - 1000);
       expect(await opens(cookie)).toBe(true);
-      later(2 * MINUTES);
+      later(1000);
       expect(await opens(cookie)).toBe(false);
       expect(await opens(next)).toBe(true);
+    });
+
+    // Who sends the new one did get the answer, and the old one may be a stolen copy.
+    it('stops opening the session with the old one once the new one is used', async () => {
+      const { account, cookie, reset, opens } = await withCookie();
+      const next = await reset(cookie);
+      expect(await opens(cookie)).toBe(true);
+      expect(await opens(next)).toBe(true);
+      expect(await opens(cookie)).toBe(false);
+      const before = await users.findById(account.id);
+      await act(
+        account,
+        'reset-password',
+        { confirm: 'yes' },
+        openBrowser(server).set('cookie', cookie),
+      ).expect(401);
+      expect(await users.findById(account.id)).toEqual(before);
+      expect(await opens(next)).toBe(true);
+      // It still leads to what a logout has to end.
+      await openBrowser(server).post('/logout').set('cookie', cookie).expect(200);
+      expect(await opens(next)).toBe(false);
     });
 
     it('forgets the old one when the new one comes back', async () => {
