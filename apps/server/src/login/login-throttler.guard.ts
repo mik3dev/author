@@ -19,6 +19,7 @@ interface Limit {
 const addressLimit = (limit: number): Limit => ({ name: 'address', limit, ttl: 60_000 });
 const ACCOUNT_ADDRESS_LIMIT: Limit = { name: 'account-address', limit: 10, ttl: 15 * 60_000 };
 const ACCOUNT_LIMIT: Limit = { name: 'account', limit: 200, ttl: 15 * 60_000 };
+const SWEEP_MS = 60_000;
 
 /**
  * Adapted from the library example's `src/auth/login-throttler.guard.ts`. Three budgets, in this
@@ -31,7 +32,7 @@ const ACCOUNT_LIMIT: Limit = { name: 'account', limit: 200, ttl: 15 * 60_000 };
  * the owner from logging in for as long as they go on. Sessions that are already open are not
  * affected.
  *
- * ponytail: the counters are in the memory of this process, so a restart clears them and each
+ * Known limit: the counters are in the memory of this process, so a restart clears them and each
  * replica has its own. With more than one replica, give ThrottlerModule a shared storage.
  */
 @Injectable()
@@ -39,15 +40,19 @@ export class LoginThrottlerGuard extends ThrottlerGuard {
   @Inject(SERVER_CONFIG) protected readonly config!: ServerConfig;
   @Inject(UsersRepository) private readonly users!: UsersRepository;
   @Inject(LoginQueue) private readonly queue!: LoginQueue;
-  /** When each block that was logged ends, by the key of its counter. */
-  private blocks: ReadonlyMap<string, number> = new Map();
+  /**
+   * When each block that was logged ends, by the key of its counter. Changed in place: nothing else
+   * sees it, and in a flood from many addresses a copy for each new block costs more than the block.
+   */
+  private readonly blocks = new Map<string, number>();
+  private nextSweepMs = 0;
 
   override async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<Request>();
     const address = await this.getTracker(request);
     await this.spend(context, addressLimit(this.config.loginLimitPerMinute), address);
-    // Between the two: a flood pays with the budgets of its addresses, and an owner who tries again,
-    // as the page of a busy server says, does not spend those of the account.
+    // After the address, so that a flood pays, and before the account: its owner, who tries again as
+    // the page of a busy server says, must not be refused for that.
     this.queue.refuseWhenFull(context);
     const account = await this.accountOf(request);
     if (account === undefined) return true; // no account to guess
@@ -85,8 +90,16 @@ export class LoginThrottlerGuard extends ThrottlerGuard {
     const end = now + timeToBlockExpire * 1000; // rounded up to a second
     // The next block of a key ends at least a whole `ttl` later than this one.
     if (end < (this.blocks.get(key) ?? 0) + ttl / 2) return false;
-    this.blocks = new Map([...this.blocks].filter(([, ends]) => ends > now)).set(key, end);
+    this.forgetEnded(now);
+    this.blocks.set(key, end);
     return true;
+  }
+
+  /** At most once a minute, because it looks at all of them. */
+  private forgetEnded(now: number): void {
+    if (now < this.nextSweepMs) return;
+    this.nextSweepMs = now + SWEEP_MS;
+    for (const [key, end] of this.blocks) if (end <= now) this.blocks.delete(key);
   }
 
   /** Whose account the request is about. */
