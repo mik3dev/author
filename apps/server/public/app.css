@@ -220,6 +220,20 @@ body:has(> .console) {
   }
 }
 
+/* At the foot of the window, wherever the button was. Not hidden while it is empty: a screen reader
+   has to know the region before it fills. */
+.console .unreachable:not(:empty) {
+  position: sticky;
+  bottom: 1rem;
+  width: calc(100% - 2rem);
+  max-width: 52rem;
+  margin: 0 auto 1rem;
+  padding: 1rem 1.25rem;
+  background: var(--surface);
+  border: 2px solid var(--danger);
+  border-radius: 0.5rem;
+}
+
 .back {
   margin: 0 0 0.5rem;
   font-size: 0.875rem;

@@ -13,6 +13,8 @@ export default defineConfig([
     languageOptions: { globals: globals.node },
   },
   tseslint.configs.recommended,
+  // The scripts that the pages load.
+  { files: ['apps/*/public/**/*.js'], languageOptions: { globals: globals.browser } },
   {
     // The protocol rules must stay movable into a library package (spec 8.1).
     files: ['apps/server/src/oauth/**'],

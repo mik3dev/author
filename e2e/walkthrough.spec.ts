@@ -61,6 +61,26 @@ test('everything survives down and up', async ({ page, context, compose, setupCo
   await expectSignedIn(page);
 });
 
+test('the console says so when the server gives no answer', async ({ page, compose, setupCode }) => {
+  await createAdministrator(page, setupCode);
+  const message = page.getByRole('alert');
+
+  await compose('stop', 'author'); // the connection is refused
+  await page.getByRole('link', { name: 'Keys' }).click();
+  await expect(message).toContainText('may or may not have been made');
+
+  await compose('up', '--wait');
+  await page.getByRole('link', { name: 'Keys' }).click();
+  await expect(page.getByRole('heading', { name: 'Signing keys' })).toBeVisible();
+  await expect(message).toBeEmpty();
+
+  await compose('pause', 'author'); // the connection is taken, and nothing comes back
+  await page.evaluate('htmx.config.timeout = 1000'); // instead of the 30 seconds of the page
+  await page.getByRole('link', { name: 'Users' }).click();
+  await expect(message).toContainText('may or may not have been made');
+  await compose('unpause', 'author');
+});
+
 test.describe('without JavaScript', () => {
   test.use({ javaScriptEnabled: false });
 

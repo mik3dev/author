@@ -7,9 +7,11 @@
   <link rel="stylesheet" href="/assets/app.css">
   {{!-- No history cache: a snapshot of the page with a client secret would stay in the browser.
         Every status is swapped, or form errors would be invisible. Nothing is settled: htmx would set
-        the `style` of a resized textarea on the new one, which the CSP refuses. --}}
-  <meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true,"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"attributesToSettle":[],"responseHandling":[{"code":"204","swap":false},{"code":"...","swap":true}]}'>
+        the `style` of a resized textarea on the new one, which the CSP refuses. A request that gets no
+        answer is given up after 30 seconds: htmx would wait for ever. --}}
+  <meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true,"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"attributesToSettle":[],"timeout":30000,"responseHandling":[{"code":"204","swap":false},{"code":"...","swap":true}]}'>
   <script src="/assets/htmx.min.js" defer></script>
+  <script src="/assets/unreachable.js" type="module"></script>
 </head>
 <body>
   <div class="console" hx-boost="true">
@@ -30,6 +32,8 @@
     <main class="column">
       {{{body}}}
     </main>
+    {{!-- Filled by unreachable.js. There from the start: a screen reader announces what appears in it. --}}
+    <div class="unreachable" role="alert"></div>
   </div>
 </body>
 </html>
