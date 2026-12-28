@@ -9,9 +9,9 @@
   "scripts": {
     "build": "node copy-assets.mjs && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run",
     "test:unit": "vitest run --exclude '**/*.int.spec.ts'",
-    "test:int": ": \"${TEST_DATABASE_URL:?run 'pnpm db:test', then set TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55433/postgres}\" && vitest run .int.spec.ts --passWithNoTests",
+    "test:int": ": \"${TEST_DATABASE_URL:?run 'pnpm db:test', then set TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55433/postgres}\" && vitest run .int.spec.ts",
     "test:coverage": "vitest run --coverage",
     "start": "node dist/main.js"
   },

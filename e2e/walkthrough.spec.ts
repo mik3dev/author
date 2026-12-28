@@ -61,7 +61,11 @@ test('everything survives down and up', async ({ page, context, compose, setupCo
   await expectSignedIn(page);
 });
 
-test('the console says so when the server gives no answer', async ({ page, compose, setupCode }) => {
+test('the console says so when the server gives no answer', async ({
+  page,
+  compose,
+  setupCode,
+}) => {
   await createAdministrator(page, setupCode);
   const message = page.getByRole('alert');
 

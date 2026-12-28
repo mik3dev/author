@@ -1,0 +1,8 @@
+# Written by pnpm.
+pnpm-lock.yaml
+# Not ours: the build copies it out of its package.
+apps/server/public/htmx.min.js
+# Prettier's parser for Handlebars rejects a condition inside a tag, which these pages use.
+*.hbs
+# The documents are wrapped and laid out by hand.
+*.md

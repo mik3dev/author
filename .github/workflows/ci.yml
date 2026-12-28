@@ -18,7 +18,7 @@ concurrency:
 # no action of a third party.
 jobs:
   check:
-    name: Lint, types, build, unit tests
+    name: Lint, format, types, build, unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -31,6 +31,7 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      - run: pnpm format:check
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test:unit
