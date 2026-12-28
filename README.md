@@ -159,12 +159,17 @@ The comments at the top of [compose.yaml](compose.yaml) say what to change. In s
   address that the limits see.
 - **Your own KEK** (key encryption key). It seals the signing keys and the secret behind the password
   hashes. Make it before the first start, because it cannot be changed later, and keep it outside of
-  this folder. The server runs as the user with id 1000, who has to be able to read it. Then mount the
-  file and point `KEK_FILE` to it:
+  this folder. Then mount the file and point `KEK_FILE` to it:
 
   ```sh
   (umask 077; openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' > ~/author-kek)
-  sudo chown 1000 ~/author-kek   # on Linux; Docker Desktop does not need it
+  ```
+
+  Only on Linux, give the file to the user with id 1000, which the server runs as. Do not do this with
+  Docker Desktop on a Mac: the server can read the file as it is, and you would lose access to it.
+
+  ```sh
+  sudo chown 1000 ~/author-kek
   ```
 
 - **Back up the KEK and the database together.** Neither is of use alone, and the server does not start
@@ -239,17 +244,28 @@ You need Node 24 (`.nvmrc`) and Docker. Corepack, which comes with Node, brings 
 ```sh
 corepack enable && pnpm install
 pnpm lint && pnpm typecheck && pnpm build
-pnpm test:unit          # needs no database
-
-pnpm db:test            # starts a Postgres for the tests, in the container author-test-pg
-export TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55433/postgres
-pnpm test               # all tests; pnpm test:coverage fails under 80%
-
-pnpm exec playwright install chromium firefox
-pnpm e2e                # the walkthrough, on a stack of its own that it removes; same ports
-
-docker compose up --build   # runs the code as you have changed it
+pnpm test:unit
 ```
+
+The unit tests need no database. For all the tests, the first command here starts a Postgres in the
+container `author-test-pg`. In place of the last one, `pnpm test:coverage` also fails when less than
+80% is covered:
+
+```sh
+pnpm db:test
+export TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55433/postgres
+pnpm test
+```
+
+The end-to-end tests are the walkthrough above. They need the ports 3000 and 3001 free, and use a
+stack of their own that they remove:
+
+```sh
+pnpm exec playwright install chromium firefox
+pnpm e2e
+```
+
+To run the code as you have changed it, use `docker compose up --build`.
 
 ## Report a vulnerability
 

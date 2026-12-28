@@ -31,7 +31,7 @@ import { NestFactory } from '@nestjs/core';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 
-// Each test pins what the library does today. One that turns red after an upgrade means the
+// Each test pins what the installed version does. One that turns red after an upgrade means the
 // workaround marked GAP(Gn) can go (docs/library-gaps.md).
 
 const pem = (key: ReturnType<typeof generateKeyPairSync>['privateKey']): string =>
