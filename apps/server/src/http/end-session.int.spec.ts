@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { signJwt, StaticKeyStore } from '@mik3dev/auth-crypto';
 import { Logger } from '@nestjs/common';
 import * as oidc from 'openid-client';
 import request from 'supertest';
@@ -13,6 +14,7 @@ import {
   newCode,
   newScene,
   newService,
+  partsOf,
   refresh,
   refreshFamiliesOf,
   type Scene,
@@ -97,6 +99,26 @@ async function oldHint({ grant }: Scene, agoMs: number, changes: { sid?: string 
   } finally {
     vi.useRealTimers();
   }
+}
+
+/** The same token with other claims under the old signature. */
+function withClaims(token: string, changes: Record<string, unknown>): string {
+  const claims = JSON.stringify({ ...partsOf(token).claims, ...changes });
+  return token.split('.').with(1, Buffer.from(claims).toString('base64url')).join('.');
+}
+
+/** The live hint of the scene, right in everything but the key that signed it. */
+async function strangersHint({ hint }: SignedIn): Promise<string> {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 3072 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const store = await StaticKeyStore.create([{ privateKey: pem }]);
+  const { iss, aud, iat, exp, ...claims } = partsOf(hint).claims;
+  return signJwt(await store.getActiveSigningKey(), claims, {
+    issuer: String(iss),
+    audience: String(aud),
+    expiresIn: Number(exp) - Number(iat),
+    typ: 'JWT',
+  });
 }
 
 describe('/end-session with a hint for this session', () => {
@@ -302,6 +324,7 @@ describe('/end-session that has to ask', () => {
       { post_logout_redirect_uri: 'https://other.example/' },
       { client_id: other.clientId },
       { client_id: null },
+      { client_id: null, id_token_hint: scene.hint }, // the question names the app by itself
     ];
     for (const changes of forged) {
       const refused = await logout(scene.cookieValue, { ...fields, ...changes }).expect(400);
@@ -317,6 +340,151 @@ describe('/end-session that has to ask', () => {
     await expectEnded(scene);
     const { userId, clientId } = scene.grant;
     expect(lines().map(line => JSON.parse(line))).toEqual([{ event: 'logout', userId, clientId }]);
+  });
+});
+
+// What `oidc-client-ts` sends from the second day on: a refresh gives an app no new ID token. The
+// app of such a hint is worth as much as a `client_id`, which anybody can write, and no more.
+describe('/end-session with a hint that does not verify, and no client_id', () => {
+  it('asks after an expired hint, and then ends the session and returns to the app', async () => {
+    const { lines } = captureLogs();
+    const scene = await signIn();
+    const id_token_hint = await oldHint(scene, 13 * HOUR);
+    const params = { id_token_hint, post_logout_redirect_uri: OUT, state: 'a&b' };
+    const page = await endSession(scene.cookieValue, params).expect(200);
+    expect(page.text).toContain(`<strong>${await emailOf(scene)}</strong>`);
+    expect(page.text).toContain('<strong>Notes</strong>');
+    expect(page.headers).not.toHaveProperty('set-cookie');
+    const fields = hiddenFields(page);
+    expect(fields).toEqual({
+      client_id: scene.app.clientId,
+      post_logout_redirect_uri: OUT,
+      state: 'a&b',
+    });
+    await expectOpen(scene);
+    expect(lines()).toEqual([]);
+
+    const res = await logout(scene.cookieValue, fields).expect(200);
+    expect(continuation(res)).toBe(`${OUT}?state=a%26b`);
+    expect(res.headers['set-cookie']).toEqual(CLEARED);
+    await expectEnded(scene);
+    await refresh(server, scene, scene.refreshToken).expect(400);
+    const { userId, clientId } = scene.grant;
+    expect(lines().map(line => JSON.parse(line))).toEqual([{ event: 'logout', userId, clientId }]);
+  });
+
+  it('returns to the app at once when nobody is signed in', async () => {
+    const { lines } = captureLogs();
+    const scene = await signIn();
+    const id_token_hint = await oldHint(scene, 13 * HOUR);
+    const params = { id_token_hint, post_logout_redirect_uri: OUT, state: 's' };
+    for (const cookie of [undefined, newOpaque()]) {
+      const res = await endSession(cookie, params).expect(303);
+      expect(res.headers.location).toBe(`${OUT}?state=s`);
+      expect(res.headers['set-cookie']).toEqual(CLEARED);
+      await endSession(cookie, { id_token_hint }).expect(200, /You are signed out/);
+    }
+    await expectOpen(scene);
+    expect(lines()).toEqual([]);
+  });
+
+  it('asks about an expired session, and does not say whose it was', async () => {
+    const scene = await signIn();
+    await server.pool.query(EXPIRE, [scene.session.sid]);
+    const id_token_hint = await oldHint(scene, 13 * HOUR);
+    const params = { id_token_hint, post_logout_redirect_uri: OUT };
+    const res = await endSession(scene.cookieValue, params).expect(200);
+    expect(res.text).toContain('Your session here has expired');
+    expect(res.text).toContain('<strong>Notes</strong>');
+    expect(res.text).not.toContain(await emailOf(scene));
+    expect(res.headers).not.toHaveProperty('set-cookie');
+    expect(await refreshFamiliesOf(server, scene)).toEqual({ all: 1, revoked: 0 });
+    await logout(scene.cookieValue, hiddenFields(res)).expect(200);
+    await expectEnded(scene);
+  });
+
+  // Each names this very session, which a hint of ours would end at once.
+  it.each<[string, (scene: SignedIn) => Promise<string> | string]>([
+    ['signed by somebody else', strangersHint],
+    ['with a signature of another token', ({ hint }) => withClaims(hint, { sub: 'somebody' })],
+    ['that is not signed', ({ hint }) => withClaims(hint, {}).split('.').with(2, '').join('.')],
+  ])('ends nothing on the word of a hint %s', async (_, hintOf) => {
+    const { lines } = captureLogs();
+    const scene = await signIn();
+    const id_token_hint = await hintOf(scene);
+    expect(partsOf(id_token_hint).claims).toMatchObject({
+      aud: scene.app.clientId,
+      sid: scene.session.sid,
+    });
+    for (const uri of [OUT, null]) {
+      const params = { id_token_hint, post_logout_redirect_uri: uri };
+      const res = await endSession(scene.cookieValue, params).expect(200);
+      expect(res.text).toContain('Sign out?');
+      expect(res.text).toContain('<strong>Notes</strong>');
+      expect(res.headers).not.toHaveProperty('set-cookie');
+    }
+    await expectOpen(scene);
+    expect(lines()).toEqual([]);
+  });
+
+  it('says and ends nothing of the user of the hint', async () => {
+    const [scene, other] = [await signIn(), await signIn({ name: 'Mail' })];
+    const id_token_hint = await oldHint(other, 13 * HOUR);
+    const res = await endSession(scene.cookieValue, { id_token_hint }).expect(200);
+    expect(res.text).toContain(`<strong>${await emailOf(scene)}</strong>`);
+    expect(res.text).toContain('<strong>Mail</strong>');
+    for (const secret of [await emailOf(other), other.grant.userId, other.session.sid]) {
+      expect(res.text).not.toContain(secret);
+    }
+    await logout(scene.cookieValue, hiddenFields(res)).expect(200);
+    await expectEnded(scene);
+    await expectOpen(other);
+  });
+
+  it('goes by the client_id when there is one', async () => {
+    const [scene, other] = [await signIn(), await signIn({ name: 'Mail' })];
+    const params = {
+      id_token_hint: await oldHint(scene, 13 * HOUR),
+      client_id: other.app.clientId,
+    };
+    const res = await endSession(scene.cookieValue, params).expect(200);
+    expect(res.text).toContain('<strong>Mail</strong>');
+    expect(res.text).not.toContain('Notes');
+    expect(hiddenFields(res)).toEqual({ client_id: other.app.clientId });
+  });
+
+  it.each<[string, (scene: SignedIn) => Promise<string> | string]>([
+    ['an unknown app', ({ hint }) => withClaims(hint, { aud: randomUUID() })],
+    ['a text that is no client_id', ({ hint }) => withClaims(hint, { aud: 'x\0' })],
+    ['a list', ({ hint, app }) => withClaims(hint, { aud: [app.clientId] })],
+    [
+      'a service',
+      async ({ hint }) => withClaims(hint, { aud: (await newService(server)).app.clientId }),
+    ],
+    [
+      'a disabled app',
+      async scene => {
+        await server.app.get(AppsService).setDisabled(scene.app.clientId, true);
+        return oldHint(scene, 13 * HOUR);
+      },
+    ],
+    ['nothing that can be read', () => 'x'],
+  ])('is no hint when its audience is %s', async (_, hintOf) => {
+    const scene = await signIn();
+    const id_token_hint = await hintOf(scene);
+    const page = await endSession(scene.cookieValue, { id_token_hint }).expect(200);
+    expect(page.text).toContain('Sign out?');
+    expect(page.text).not.toContain('Notes');
+    expect(hiddenFields(page)).toEqual({});
+    await endSession(undefined, { id_token_hint }).expect(200, /You are signed out/);
+    const params = { id_token_hint, post_logout_redirect_uri: OUT };
+    for (const cookie of [scene.cookieValue, undefined]) {
+      const res = await endSession(cookie, params).expect(400);
+      expect(res.text).toContain('needs a client_id, or an id_token_hint of a known application');
+      expect(res.headers).not.toHaveProperty('location');
+      expect(res.headers).not.toHaveProperty('set-cookie');
+    }
+    expect(await sso.find(scene.cookieValue)).toEqual(scene.session);
   });
 });
 
@@ -357,8 +525,29 @@ describe('a request that is not right', () => {
     ],
     ['repeated hint', ({ hint }) => ({ id_token_hint: [hint, hint] })],
     [
-      'a URI with only an expired hint',
-      async scene => ({ id_token_hint: await oldHint(scene, 13 * HOUR), client_id: null }),
+      'repeated hint that has expired',
+      async scene => {
+        const old = await oldHint(scene, 13 * HOUR);
+        return { id_token_hint: [old, old], client_id: null };
+      },
+    ],
+    [
+      'a URI of another app than the one of an expired hint',
+      async scene => {
+        await addApp(server, { postLogoutRedirectUris: ['https://other.example/'] });
+        return {
+          id_token_hint: await oldHint(scene, 13 * HOUR),
+          client_id: null,
+          post_logout_redirect_uri: 'https://other.example/',
+        };
+      },
+    ],
+    [
+      'unknown client_id, whatever an expired hint says',
+      async scene => ({
+        id_token_hint: await oldHint(scene, 13 * HOUR),
+        client_id: randomUUID(),
+      }),
     ],
   ];
   const paramsWith = async (scene: SignedIn, changes: Params): Promise<ParamChanges> => ({
@@ -392,12 +581,8 @@ describe('a request that is not right', () => {
 
   it('says what a URI without an app lacks', async () => {
     const scene = await signIn();
-    const params = {
-      id_token_hint: await oldHint(scene, 13 * HOUR),
-      post_logout_redirect_uri: OUT,
-    };
-    const res = await endSession(scene.cookieValue, params).expect(400);
-    expect(res.text).toContain('needs a client_id, or an id_token_hint that has not expired');
+    const res = await endSession(scene.cookieValue, { post_logout_redirect_uri: OUT }).expect(400);
+    expect(res.text).toContain('needs a client_id, or an id_token_hint of a known application');
   });
 
   it('is a failure of ours when the keys cannot be read, and not a bad hint', async () => {

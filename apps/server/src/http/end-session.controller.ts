@@ -10,7 +10,7 @@ import { sentOnce } from '../oauth/params.js';
 import { withParams } from '../oauth/redirect-uri.js';
 import { clearSsoCookie, readSsoCookie } from '../sso/cookie.js';
 import { type EndedSession, SsoService } from '../sso/sso.service.js';
-import { verifyForKnownAudience } from '../tokens/known-audience.js';
+import { claimedAudience, verifyForKnownAudience } from '../tokens/known-audience.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { CrossSite } from './csrf.guard.js';
 import { PageException } from './error-pages.filter.js';
@@ -66,7 +66,7 @@ export class EndSessionController {
   async endSession(@Req() req: Request, @Res() res: Response): Promise<void> {
     const params = readParams(req);
     const hint = await this.readHint(params.get('id_token_hint'));
-    const request = await this.check(params, hint?.app);
+    const request = await this.check(params, hint?.app ?? (await this.claimedApp(params)));
     const cookie = readSsoCookie(req, this.config);
     const ended = hint && (await this.sso.endHinted(cookie, hint.sid));
     if (ended === undefined) {
@@ -120,7 +120,19 @@ export class EndSessionController {
     return app && { app, sid: claims.sid };
   }
 
-  /** Throws the page of a request that nothing is done for. `hinted` is the app of a valid hint. */
+  /**
+   * The app that a hint names without proof, when there is no `client_id`: a refresh gives an app no
+   * new ID token, so an expired one may be all it has. Anybody can write it, like a `client_id`, and
+   * it is worth the same: never enough to end a session. So nothing else of the hint is read.
+   */
+  private async claimedApp(params: URLSearchParams): Promise<AppRecord | undefined> {
+    const token = params.get('id_token_hint');
+    if (token === null || params.has('client_id')) return undefined;
+    const audience = claimedAudience(token);
+    return audience === undefined ? undefined : this.apps.findForSignIn(audience);
+  }
+
+  /** Throws the page of a request that nothing is done for. `hinted` is the app of the hint. */
   private async check(params: URLSearchParams, hinted?: AppRecord): Promise<LogoutRequest> {
     const clientId = params.get('client_id');
     if (hinted !== undefined && clientId !== null && clientId !== hinted.clientId) {
@@ -131,7 +143,7 @@ export class EndSessionController {
     const redirectUri = params.get('post_logout_redirect_uri') ?? undefined;
     if (redirectUri !== undefined && app === undefined) {
       throw refused(
-        'A post_logout_redirect_uri needs a client_id, or an id_token_hint that has not expired.',
+        'A post_logout_redirect_uri needs a client_id, or an id_token_hint of a known application.',
       );
     }
     if (redirectUri !== undefined && !app?.postLogoutRedirectUris.includes(redirectUri)) {

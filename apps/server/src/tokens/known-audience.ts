@@ -22,8 +22,8 @@ interface KnownAudienceOptions {
   isKnown: (aud: string) => Promise<boolean>;
 }
 
-/** What a token says its audience is. Nobody has verified it yet. */
-function claimedAudience(token: string): string | undefined {
+/** What a token says its audience is. Nobody has verified it: anybody can write it. */
+export function claimedAudience(token: string): string | undefined {
   try {
     const payload = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8');
     const aud = (JSON.parse(payload) as { aud?: unknown } | null)?.aud;
