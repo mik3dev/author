@@ -65,12 +65,18 @@ export class LoginThrottlerGuard extends ThrottlerGuard {
     const key = this.generateKey(context, tracker, name); // hashes it
     const record = await this.storageService.increment(key, ttl, limit, ttl, name);
     if (!record.isBlocked) return;
-    if (this.isNewBlock(key, ttl, record.timeToBlockExpire)) {
-      const request = context.switchToHttp().getRequest<Request>();
-      const userId = await this.userIdOf(await this.accountOf(request));
-      logEvent('login.failed', { reason: 'throttled', limit: name, userId, ip: request.ip });
-    }
+    if (this.isNewBlock(key, ttl, record.timeToBlockExpire)) await this.logBlock(context, name);
     throw new ThrottlerException();
+  }
+
+  private async logBlock(context: ExecutionContext, limit: Limit['name']): Promise<void> {
+    const request = context.switchToHttp().getRequest<Request>();
+    // Without the user when the database fails: this is the only event of the block, and the request
+    // is refused all the same.
+    const userId = await this.accountOf(request)
+      .then(account => this.userIdOf(account))
+      .catch(() => undefined);
+    logEvent('login.failed', { reason: 'throttled', limit, userId, ip: request.ip });
   }
 
   /** For one event per block, not per refused request: the storage does not say which one began it. */

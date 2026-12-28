@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { addAccount, changePassword, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { captureEvents } from '../../test/logs.js';
+import { newOpaque } from '../opaque.js';
 import { UsersRepository } from '../users/users.repository.js';
 
 const MINUTE = 60_000;
@@ -148,6 +149,9 @@ describe('login limits', () => {
   });
 });
 
+/** Of a session that does not exist, but has to be looked up to know that. */
+const COOKIE = `author=${newOpaque()}`;
+
 describe('the log of the login limits', () => {
   let ips = 0;
   let ip: string; // another one in each test
@@ -206,6 +210,22 @@ describe('the log of the login limits', () => {
     await attempts(200, 400, change);
     await attempts(3, 429, () => from(change(200)));
     expect(throttled()).toEqual([{ ...event, limit: 'account', userId }]);
+  });
+
+  it.each<[string, string, (email: string) => Test]>([
+    ['a login', 'users', email => login(open(), wrong(email))],
+    ['a password change', 'sso_sessions', () => changePassword(open(), 'x').set('cookie', COOKIE)],
+  ])('has the block of %s also when the user cannot be looked up', async (_, table, attempt) => {
+    const { email } = await addAccount(server);
+    await attempts(30, 303, () => from(changePassword(open(), 'x'))); // no session: nothing to look up
+    await attempts(30, 401, i => from(login(open(), wrong(`nobody-${i}@example.com`))));
+    await server.pool.query(`ALTER TABLE ${table} RENAME TO elsewhere`);
+    try {
+      await attempts(3, 429, () => from(attempt(email)));
+    } finally {
+      await server.pool.query(`ALTER TABLE elsewhere RENAME TO ${table}`);
+    }
+    expect(throttled()).toEqual([{ ...event, limit: 'address' }]);
   });
 
   it('never has what was typed as the email', async () => {
