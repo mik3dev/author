@@ -1,0 +1,45 @@
+# Keeps the pins moving: packages, actions and images. Weekly, in groups, and only releases that are
+# 7 days old, as `minimumReleaseAge` of pnpm-workspace.yaml asks. Security updates do not wait.
+version: 2
+
+updates:
+  - package-ecosystem: npm # reads pnpm's lock file and workspace
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      # A major version may break something: it gets a pull request of its own.
+      minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # The authentication libraries are pinned on purpose, and move by hand.
+      - dependency-name: '@mik3dev/*'
+      # Follows the major version of Node.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: docker # the Dockerfile
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    ignore:
+      # A new major of Node goes together with .nvmrc and `engines`.
+      - dependency-name: node
+        update-types: ['version-update:semver-major']
+
+  - package-ecosystem: docker-compose # compose.yaml
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    ignore:
+      # A new major of Postgres does not open the data of the one before it.
+      - dependency-name: postgres
+        update-types: ['version-update:semver-major']
