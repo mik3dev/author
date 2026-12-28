@@ -10,6 +10,7 @@ CREATE TABLE users (
   is_admin             boolean NOT NULL DEFAULT false,
   disabled             boolean NOT NULL DEFAULT false,
   must_change_password boolean NOT NULL DEFAULT false,
+  temporary_until      double precision, -- until when a temporary password is good; null: no limit
   created_at           timestamptz NOT NULL DEFAULT now()
 );
 

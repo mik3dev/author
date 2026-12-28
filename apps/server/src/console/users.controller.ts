@@ -193,14 +193,14 @@ export class UsersController {
         ? { sid: req.adminSid, cookieValue: req.adminCookie, newCookieValue: newOpaque() }
         : undefined;
     const end = this.endAll(user, kept);
-    if (!(await this.users.resetPassword(user.id, user.passwordHash, passwordHash, end))) {
+    const changed = await this.users.resetPassword(user.id, user.passwordHash, passwordHash, end);
+    if (changed === undefined) {
       const current = await this.existing(user.id);
       const refusal = `The password of ${current.name} was changed meanwhile, so nothing was done. Try again.`;
       return detailPage(res.status(409), req, current, { refusal });
     }
     if (kept !== undefined) setSsoCookie(res, this.config, kept.newCookieValue);
     audit(req, 'user.reset-password', user.id);
-    const changed = { ...user, mustChangePassword: true };
     detailPage(stay, req, changed, { title: 'Temporary password', password });
   }
 

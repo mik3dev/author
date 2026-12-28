@@ -27,7 +27,7 @@ import {
   SsoService,
 } from '../sso/sso.service.js';
 import { passwordProblem } from '../users/passwords.js';
-import { type User, UsersRepository } from '../users/users.repository.js';
+import { temporaryPasswordExpired, type User, UsersRepository } from '../users/users.repository.js';
 import {
   AuthorizationFlow,
   type PendingRequest,
@@ -210,6 +210,7 @@ export class LoginController {
     const result = await this.passwords.verifyAndRehash(user.passwordHash, password);
     if (!result.ok) return refuse(req, 'wrong_password', user.id);
     if (user.disabled) return refuse(req, 'disabled', user.id);
+    if (temporaryPasswordExpired(user)) return refuse(req, 'temporary_expired', user.id);
     const { newHash } = result;
     // Not stored: the hash that was verified is not the current one, and no session will start.
     const upgraded =

@@ -324,6 +324,49 @@ describe('a login that races a change of the account', () => {
   );
 });
 
+describe('a temporary password', () => {
+  const WEEK = 7 * 24 * 3_600_000;
+  const later = (ms: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ms });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('works for 7 days, and then gets what a wrong one gets', async () => {
+    const account = await addAccount(server, { mustChangePassword: true });
+    later(WEEK - 1000);
+    await login(open(), account).expect(303).expect('location', '/login/password');
+    later(1000);
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    const checked = vi.spyOn(passwords, 'verifyAndRehash');
+    const wrong = await login(open(), { ...account, password: 'wrong password' }).expect(401);
+    const expired = await login(open(), account).expect(401);
+    expect(expired.text).toBe(wrong.text);
+    expect(Object.keys(expired.headers)).toEqual(Object.keys(wrong.headers));
+    expect(checked).toHaveBeenCalledTimes(2); // the same work for both
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      { event: 'login.failed', reason: 'wrong_password', userId: account.id },
+      { event: 'login.failed', reason: 'temporary_expired', userId: account.id },
+    ]);
+  });
+
+  it('does not limit the password that the user chose with it', async () => {
+    const { account, browser } = await withTemporaryPassword();
+    await changePassword(browser, NEW_PASSWORD).expect(303);
+    later(WEEK);
+    await login(open(), { ...account, password: NEW_PASSWORD }).expect(303);
+  });
+
+  // Somebody may write `must_change_password` by hand, in a recovery.
+  it('does not expire without a time', async () => {
+    const account = await addAccount(server);
+    await server.pool.query('UPDATE users SET must_change_password = true WHERE id = $1', [
+      account.id,
+    ]);
+    later(100 * WEEK);
+    await login(open(), account).expect(303).expect('location', '/login/password');
+  });
+});
+
 describe('/login/password', () => {
   it('makes a user with a temporary password change it before anything else', async () => {
     const { account, browser } = await withTemporaryPassword();

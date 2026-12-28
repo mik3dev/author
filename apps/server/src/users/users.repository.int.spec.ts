@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setPassword } from '../../test/passwords.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { sha256Hex } from '../opaque.js';
@@ -58,8 +58,27 @@ describe('UsersRepository', () => {
       isAdmin: false,
       disabled: false,
       mustChangePassword: false,
+      temporaryUntil: null,
       createdAt: expect.any(Date),
     });
+  });
+
+  it('gives a temporary password 7 days, and the own one no limit', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1000 });
+    try {
+      const until = 1000 + 7 * 24 * 3_600_000;
+      const user = await users.create({ ...input('ada@example.com'), mustChangePassword: true });
+      expect(user).toMatchObject({ temporaryUntil: until });
+      const { id } = user as User;
+      await users.replaceTemporaryPassword(id, sha256Hex('hash'), 'own');
+      expect(await users.findById(id)).toMatchObject({ temporaryUntil: null });
+      vi.setSystemTime(2000);
+      const reset = await users.resetPassword(id, 'own', 'second temporary');
+      expect(reset).toMatchObject({ mustChangePassword: true, temporaryUntil: until + 1000 });
+      expect(await users.findById(id)).toEqual(reset);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses a second user with the same normalized email', async () => {

@@ -191,6 +191,26 @@ describe('the detail page', () => {
     expect(own).toMatch(/<dt>Administrator<\/dt>\s*<dd>Yes<\/dd>/);
   });
 
+  it('says until when a temporary password is good, or that it has expired', async () => {
+    const account = await addAccount(server, { mustChangePassword: true });
+    const passwordOf = async (id: string) =>
+      /<dt>Password<\/dt>\s*<dd>(.*)<\/dd>/.exec(
+        (await admin.get(`/console/users/${id}`).expect(200)).text,
+      )![1];
+    const until = async (sql: string) =>
+      server.pool.query(`UPDATE users SET temporary_until = ${sql} WHERE id = $1`, [account.id]);
+    const soon = Date.now() + 60_000;
+    await until(String(soon));
+    expect(await passwordOf(account.id)).toMatch(
+      `Temporary, good until <time datetime="${new Date(soon).toISOString()}">`,
+    );
+    await until('1');
+    expect(await passwordOf(account.id)).toMatch(/^Temporary, and it has expired/);
+    await until('NULL');
+    expect(await passwordOf(account.id)).toMatch(/^Temporary: a new one/);
+    expect(await passwordOf(ada.id)).toBe('Chosen by the user');
+  });
+
   it.each([UNKNOWN, 'nope', '%00'])('answers 404 for the id %s', async id => {
     await admin.get(`/console/users/${id}`).expect(404, /User not found/);
     for (const action of ACTIONS) {

@@ -24,7 +24,7 @@
     <dt>Status</dt>
     <dd>{{#if user.disabled}}Disabled{{else}}Enabled{{/if}}</dd>
     <dt>Password</dt>
-    <dd>{{#if user.mustChangePassword}}Temporary: a new one is chosen at the next sign-in{{else}}Chosen by the user{{/if}}</dd>
+    <dd>{{#if user.mustChangePassword}}{{#if user.expired}}Temporary, and it has expired: reset it to make another{{else if user.until}}Temporary, good until <time datetime="{{user.until.iso}}">{{user.until.text}}</time>: a new one is chosen at the next sign-in{{else}}Temporary: a new one is chosen at the next sign-in{{/if}}{{else}}Chosen by the user{{/if}}</dd>
     <dt>Created</dt>
     <dd><time datetime="{{user.created.iso}}">{{user.created.text}}</time></dd>
   </dl>

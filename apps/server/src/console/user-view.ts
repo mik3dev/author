@@ -1,6 +1,6 @@
 import { formField } from '../http/params.js';
 import { parseName } from '../users/parse-name.js';
-import { parseEmail, type User } from '../users/users.repository.js';
+import { parseEmail, temporaryPasswordExpired, type User } from '../users/users.repository.js';
 import { timeView } from './page.js';
 
 /** What the inputs of the user form hold. */
@@ -46,5 +46,7 @@ export const userProblems = (errors: UserErrors) =>
 export const userView = (user: User) => {
   const { id, name, email, isAdmin, disabled, mustChangePassword, createdAt } = user;
   const created = timeView(createdAt);
-  return { id, name, email, isAdmin, disabled, mustChangePassword, created };
+  const expired = temporaryPasswordExpired(user);
+  const until = user.temporaryUntil === null ? undefined : timeView(new Date(user.temporaryUntil));
+  return { id, name, email, isAdmin, disabled, mustChangePassword, expired, until, created };
 };

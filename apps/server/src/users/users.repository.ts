@@ -13,6 +13,8 @@ export interface User {
   isAdmin: boolean;
   disabled: boolean;
   mustChangePassword: boolean;
+  /** Until when a temporary password is good. Null: no limit, or not a temporary one. */
+  temporaryUntil: number | null;
   createdAt: Date;
 }
 
@@ -22,12 +24,18 @@ type NewUser = Pick<User, 'email' | 'name' | 'passwordHash' | 'isAdmin' | 'mustC
 export type WithChange = (client: PoolClient) => Promise<void>;
 
 const COLUMNS = `id, email, name, password_hash AS "passwordHash", is_admin AS "isAdmin",
-  disabled, must_change_password AS "mustChangePassword", created_at AS "createdAt"`;
+  disabled, must_change_password AS "mustChangePassword", temporary_until AS "temporaryUntil",
+  created_at AS "createdAt"`;
+// It travels by chat or email, and stays there.
+const TEMPORARY_PASSWORD_MS = 7 * 24 * 3_600_000;
 const UNIQUE_VIOLATION = '23505';
 // The id column is a uuid: anything else would be a query error instead of "no such user".
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^@\s\p{Cc}]+@[^@\s\p{Cc}]+$/u;
 const EMAIL_MAX = 254;
+
+export const temporaryPasswordExpired = ({ mustChangePassword, temporaryUntil }: User): boolean =>
+  mustChangePassword && temporaryUntil !== null && temporaryUntil <= Date.now();
 
 export const normalizeEmail = (email: string): string =>
   email.trim().toLowerCase().normalize('NFC');
@@ -40,8 +48,9 @@ export function parseEmail(value: string | undefined): string | undefined {
 
 async function insert(db: Pool | PoolClient, user: NewUser): Promise<User> {
   const { rows } = await db.query<User>(
-    `INSERT INTO users (id, email, name, password_hash, is_admin, must_change_password)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLUMNS}`,
+    `INSERT INTO users
+       (id, email, name, password_hash, is_admin, must_change_password, temporary_until)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${COLUMNS}`,
     [
       randomUUID(),
       normalizeEmail(user.email),
@@ -49,6 +58,7 @@ async function insert(db: Pool | PoolClient, user: NewUser): Promise<User> {
       user.passwordHash,
       user.isAdmin,
       user.mustChangePassword,
+      user.mustChangePassword ? Date.now() + TEMPORARY_PASSWORD_MS : null,
     ],
   );
   return rows[0] as User;
@@ -112,25 +122,24 @@ export class UsersRepository {
 
   /**
    * Stores a temporary password in place of the one of `previousHash`, and runs `also` with it.
-   * False, with nothing done, when that password is not the current one any more: so of two resets
-   * at once, only the one that stays is shown.
+   * Returns the user as they are then. Undefined, with nothing done, when that password is not the
+   * current one any more: so of two resets at once, only the one that stays is shown.
    */
   async resetPassword(
     id: string,
     previousHash: string,
     hash: string,
     also?: WithChange,
-  ): Promise<boolean> {
-    if (!UUID.test(id)) return false;
+  ): Promise<User | undefined> {
+    if (!UUID.test(id)) return undefined;
     return inTransaction(this.pool, async client => {
-      const { rowCount } = await client.query(
-        `UPDATE users SET password_hash = $3, must_change_password = true
-          WHERE id = $1 AND password_hash = $2`,
-        [id, previousHash, hash],
+      const { rows } = await client.query<User>(
+        `UPDATE users SET password_hash = $3, must_change_password = true, temporary_until = $4
+          WHERE id = $1 AND password_hash = $2 RETURNING ${COLUMNS}`,
+        [id, previousHash, hash, Date.now() + TEMPORARY_PASSWORD_MS],
       );
-      if (rowCount !== 1) return false;
-      await also?.(client);
-      return true;
+      if (rows.length > 0) await also?.(client);
+      return rows[0];
     });
   }
 
@@ -154,7 +163,7 @@ export class UsersRepository {
     hash: string,
   ): Promise<boolean> {
     const { rowCount } = await this.pool.query(
-      `UPDATE users SET password_hash = $3, must_change_password = false
+      `UPDATE users SET password_hash = $3, must_change_password = false, temporary_until = NULL
        WHERE id = $1 AND must_change_password
          AND encode(sha256(convert_to(password_hash, 'UTF8')), 'hex') = $2`,
       [id, credentialHash, hash],

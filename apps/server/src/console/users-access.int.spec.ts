@@ -225,7 +225,11 @@ describe('resetting a password', () => {
     const password = TEMPORARY.exec(res.text)![1]!;
     expect(res.text.split(password)).toHaveLength(2);
     expect(res.headers['hx-push-url']).toBe(pathOf(account));
-    expect((await users.findById(account.id))?.mustChangePassword).toBe(true);
+    const { mustChangePassword, temporaryUntil } = (await users.findById(account.id))!;
+    expect(mustChangePassword).toBe(true);
+    expect(res.text).toContain(
+      `good until <time datetime="${new Date(temporaryUntil!).toISOString()}"`,
+    );
     expect((await admin.get(pathOf(account))).text).not.toContain(password);
     expect(log.events()).toEqual([event('reset-password', account)]);
     expect(log.lines().join()).not.toContain(password);
