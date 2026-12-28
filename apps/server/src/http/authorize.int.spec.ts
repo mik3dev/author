@@ -265,6 +265,19 @@ describe('/authorize', () => {
     await open().get(authorizeUrl(app)).expect(303); // another address
   });
 
+  it('counts what a page of another site embeds apart from the logins', async () => {
+    const browser = open();
+    const from = (dest: string) => browser.get(authorizeUrl(app)).set('sec-fetch-dest', dest);
+    for (let i = 0; i < 30; i++) {
+      await from('image').expect(303);
+      await from('iframe').expect(303);
+    }
+    await from('empty').expect(429);
+    await from('document').expect(303);
+    for (let i = 0; i < 59; i++) await browser.get(authorizeUrl(app)).expect(303);
+    await from('document').expect(429);
+  });
+
   it('counts the addresses of one IPv6 /56, which is what a home gets, as one', async () => {
     const from = (address: string) =>
       open().get(authorizeUrl(app)).set('x-forwarded-for', address).redirects(0);
