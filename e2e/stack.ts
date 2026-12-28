@@ -1,4 +1,5 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { type ChildProcess, execFile, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -12,15 +13,29 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 // that everybody has, without a developer's compose.override.yaml.
 const COMPOSE = ['compose', '-p', 'author-e2e', '-f', 'compose.yaml'];
 
+const running = new Set<ChildProcess>();
+
 /** The output of `docker compose ...`. When it fails, the error says what Docker said. */
 export async function compose(...args: string[]): Promise<string> {
   const options = { cwd: ROOT, maxBuffer: 64 * 1024 * 1024 };
-  return (await promisify(execFile)('docker', [...COMPOSE, ...args], options)).stdout;
+  const run = promisify(execFile)('docker', [...COMPOSE, ...args], options);
+  running.add(run.child);
+  try {
+    return (await run).stdout;
+  } finally {
+    running.delete(run.child);
+  }
 }
 
-/** Shows its progress: the first time takes minutes. */
-export function build(): void {
-  execFileSync('docker', [...COMPOSE, 'build'], { cwd: ROOT, stdio: 'inherit' });
+/**
+ * Builds and downloads every image, so that no test spends its time limit on it. Shows the
+ * progress: the first time takes minutes.
+ */
+export function prepareImages(): void {
+  const options = { cwd: ROOT, stdio: 'inherit' } as const;
+  execFileSync('docker', [...COMPOSE, 'build'], options);
+  // `build` leaves out the image that has nothing to build.
+  execFileSync('docker', [...COMPOSE, 'pull', '--policy', 'missing', 'postgres'], options);
 }
 
 async function readSetupCode(): Promise<string> {
@@ -30,22 +45,26 @@ async function readSetupCode(): Promise<string> {
 }
 
 /** `setupCode` starts a new, empty stack for the test, and is the code that its log shows. */
-export const test = base.extend<{ setupCode: string }>({
+export const test = base.extend<{ compose: typeof compose; setupCode: string }>({
+  // Playwright does not wait for a fixture or a test that passes its time limit or is interrupted,
+  // and an `up` that lived on could create the stack after the last `down -v`. This fixture ends
+  // after them, and stops what they left running.
+  // eslint-disable-next-line no-empty-pattern -- Playwright reads here which fixtures it needs
+  compose: async ({}, use, testInfo) => {
+    await use(compose);
+    for (const child of running) {
+      child.kill();
+      await once(child, 'close'); // not `exit`: Compose is a child of `docker`, with the same output
+    }
+    if (testInfo.status !== testInfo.expectedStatus) {
+      await writeFile(testInfo.outputPath('compose.log'), await compose('logs', '--no-color'));
+    }
+  },
   setupCode: [
-    // eslint-disable-next-line no-empty-pattern -- Playwright reads here which fixtures it needs
-    async ({}, use, testInfo) => {
+    async ({ compose }, use) => {
       await compose('down', '-v'); // of the test before, or of a run that was killed
-      let started = false;
-      try {
-        await compose('up', '--wait');
-        const code = await readSetupCode();
-        started = true;
-        await use(code);
-      } finally {
-        if (!started || testInfo.status !== testInfo.expectedStatus) {
-          await writeFile(testInfo.outputPath('compose.log'), await compose('logs', '--no-color'));
-        }
-      }
+      await compose('up', '--wait');
+      await use(await readSetupCode());
     },
     { timeout: 120_000 },
   ],

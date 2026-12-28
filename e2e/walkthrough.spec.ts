@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { AUTHOR, compose, test } from './stack.js';
+import { AUTHOR, test } from './stack.js';
 import {
   createAdministrator,
   expectSignedIn,
@@ -44,7 +44,7 @@ test('from nothing to a working login', async ({ page, setupCode }) => {
   await expectSignedIn(page);
 });
 
-test('everything survives down and up', async ({ page, context, setupCode }) => {
+test('everything survives down and up', async ({ page, context, compose, setupCode }) => {
   test.setTimeout(120_000); // starts the stack a second time
   await createAdministrator(page, setupCode);
   const app = await registerDemo(page);

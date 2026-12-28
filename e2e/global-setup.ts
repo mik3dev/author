@@ -1,5 +1,5 @@
 import { connect } from 'node:net';
-import { build, compose } from './stack.js';
+import { compose, prepareImages } from './stack.js';
 
 const answers = (host: string, port: number): Promise<boolean> =>
   new Promise(resolve => {
@@ -32,7 +32,7 @@ async function requireFree(port: number): Promise<void> {
 export default async function globalSetup(): Promise<() => Promise<void>> {
   await requireFree(3000);
   await requireFree(3001);
-  build();
+  prepareImages();
   return async () => {
     await compose('down', '-v');
   };
