@@ -226,7 +226,7 @@ Only users with the admin flag can enter. The flag is stored on the user and nev
 
 ### 7.7 First start
 
-- With no admin in the database, the server generates a setup code on every start, keeps it in memory and prints it to the log. `/setup` needs it. Once an admin exists, `/setup` answers 404.
+- With no admin in the database, the server generates a setup code on every start, keeps it in memory and prints it to the log. `/setup` needs it. Once an admin exists, `/setup` answers 404, and a form that is still sent to it leads to `/login`.
 - Signing keys and the password pepper are generated on the first start, sealed with the master key (KEK) and stored in Postgres.
 
 ## 8. Structure

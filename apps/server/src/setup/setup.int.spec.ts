@@ -45,7 +45,12 @@ describe('/setup', () => {
       .expect(303)
       .expect('location', '/login?notice=admin-created');
     await get('/setup').expect(404);
-    await post('/setup', { ...form, code }).expect(404);
+    // The form sent twice: the browser shows this answer, and not the one that did it.
+    for (const again of [code, 'wrong']) {
+      await post('/setup', { ...form, code: again })
+        .expect(303)
+        .expect('location', '/login');
+    }
 
     expect(await userRows()).toMatchObject([
       { email: 'ada@example.com', name: 'Ada', is_admin: true, must_change_password: false },
@@ -79,7 +84,11 @@ describe('/setup', () => {
     const code = server.setupCode;
     const submit = (email: string) => post('/setup', { ...form, email, code });
     const results = await Promise.all([submit('a@example.com'), submit('b@example.com')]);
-    expect(results.map(res => res.status).sort()).toEqual([303, 404]);
+    expect(results.map(res => res.status)).toEqual([303, 303]);
+    expect(results.map(res => res.headers.location).sort()).toEqual([
+      '/login',
+      '/login?notice=admin-created',
+    ]);
     expect(await userRows()).toHaveLength(1);
   });
 
