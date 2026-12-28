@@ -86,6 +86,32 @@ describe('pages', () => {
     expect(res.text).not.toContain('xxxx');
   });
 
+  // No endpoint takes JSON, so nothing reads it: right, broken or too large, it is a missing form.
+  it.each([
+    ['/setup', 400, 'text/html', '<h1>Set up author</h1>'],
+    ['/login', 401, 'text/html', '<h1>Sign in</h1>'],
+    ['/authorize', 400, 'text/html', '<h1>This app cannot sign you in</h1>'],
+    ['/token', 400, 'application/json', '{"error":"invalid_request","error_description":"The body'],
+    [
+      '/revoke',
+      400,
+      'application/json',
+      '{"error":"invalid_request","error_description":"The body',
+    ],
+  ])('answers a JSON body to %s as one without a form', async (path, status, type, text) => {
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    for (const body of ['{"email":["secret"]}', '{"secret', `"${'secret'.repeat(3000)}"`]) {
+      const res = await request(server.address)
+        .post(path)
+        .set({ accept: 'text/html', origin: server.url, 'content-type': 'application/json' })
+        .send(body);
+      expect([res.status, res.type]).toEqual([status, type]);
+      expect(res.text).toContain(text);
+      expect(res.text).not.toContain('"secret');
+    }
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it('logs an unexpected error and never shows it', async () => {
     const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     vi.spyOn(server.app.get(UsersRepository), 'hasAdmin').mockRejectedValue(

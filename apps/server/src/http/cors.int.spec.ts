@@ -151,14 +151,13 @@ describe('CORS', () => {
 });
 
 describe('errors of the endpoints that apps call', () => {
-  const JSON_TYPE = { 'content-type': 'application/json' };
-
   type Case = [string, () => PromiseLike<request.Response>, number, string];
   const html = () => ({ origin: spa, accept: 'text/html' });
   it.each<Case>([
     [
       'a body that cannot be parsed',
-      () => send('POST', '/token', { ...html(), ...JSON_TYPE }).send('{"secret'),
+      () =>
+        send('POST', '/token', { ...html(), ...FORM, 'content-encoding': 'gzip' }).send('secret'),
       400,
       'invalid_request',
     ],

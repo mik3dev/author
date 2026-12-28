@@ -16,9 +16,8 @@ describe('formField', () => {
 });
 
 describe('paramsOf', () => {
-  const FORM = 'application/x-www-form-urlencoded';
-  const request = (method: string, url: string, body?: unknown, type = FORM) =>
-    ({ method, originalUrl: url, body, is: (t: string) => (t === type ? t : false) }) as Request;
+  const request = (method: string, url: string, body?: unknown) =>
+    ({ method, originalUrl: url, body }) as Request;
   const pairsOf = (req: Request) => [...paramsOf(req)];
 
   it('reads the raw query of a GET, with repeated values', () => {
@@ -45,6 +44,5 @@ describe('paramsOf', () => {
       ['b', 'x'],
     ]);
     expect(pairsOf(request('POST', '/authorize?a=query'))).toEqual([]);
-    expect(pairsOf(request('POST', '/authorize', { a: 'x' }, 'application/json'))).toEqual([]);
   });
 });

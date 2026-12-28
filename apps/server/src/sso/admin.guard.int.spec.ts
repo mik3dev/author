@@ -39,7 +39,6 @@ const LAYERS = [
   '', // the files of public/
   'markBoosted', // only reads a header
   'urlencodedParser',
-  'jsonParser',
   '', // Nest's 404
   '', // Nest's error handler
 ];

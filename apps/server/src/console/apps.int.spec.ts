@@ -193,6 +193,15 @@ describe('creating an app', () => {
     expect(res.headers['hx-push-url']).toBe('/console/apps/new');
   });
 
+  it('shows the form again for a body that is not a form', async () => {
+    for (const path of ['/console/apps', '/console/users']) {
+      for (const body of [JSON.stringify(demoForm), '{"broken']) {
+        const res = await admin.post(path).type('application/json').send(body).expect(400);
+        expect(res.text).toMatch(/name="name"[^>]*aria-invalid="true"/);
+      }
+    }
+  });
+
   it('marks a missing type and an empty name', async () => {
     const res = await post('/console/apps', { ...demoForm, type: 'x', name: '' }).expect(400);
     expect(res.text).toContain('id="type-error"');

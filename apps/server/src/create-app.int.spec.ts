@@ -28,14 +28,11 @@ describe('createApp', () => {
     expect(res.headers['x-powered-by']).toBeUndefined();
   });
 
-  it.each([
-    ['application/json', JSON.stringify({ pad: 'secret'.repeat(2000) })],
-    ['application/x-www-form-urlencoded', `pad=${'secret'.repeat(2000)}`],
-  ])('refuses a body over 10 KB without echoing it (%s)', async (type, body) => {
+  it('refuses a form over 10 KB without echoing it', async () => {
     const res = await request(app.getHttpServer())
       .post('/healthz')
-      .set('content-type', type)
-      .send(body);
+      .type('form')
+      .send(`pad=${'secret'.repeat(2000)}`);
     expect(res.status).toBe(413);
     expect(res.body).toEqual({ message: 'invalid request' });
   });
@@ -43,9 +40,9 @@ describe('createApp', () => {
   it('answers any body-parser error with the same constant body', async () => {
     const res = await request(app.getHttpServer())
       .post('/healthz')
-      .set('content-type', 'application/json')
+      .type('form')
       .set('content-encoding', 'br-x')
-      .send('{}');
+      .send('a=1');
     expect(res.status).toBe(415);
     expect(res.body).toEqual({ message: 'invalid request' });
   });

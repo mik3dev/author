@@ -14,10 +14,18 @@ export function formField(body: unknown, name: string): string | undefined {
  * repeated, so that the protocol rules can refuse them.
  */
 export function paramsOf(req: Request): URLSearchParams {
-  if (req.method === 'POST') return new URLSearchParams(formEntries(req));
-  // The raw query: Express's parser would merge or rename some names.
-  const start = req.originalUrl.indexOf('?');
-  return new URLSearchParams(start === -1 ? '' : req.originalUrl.slice(start + 1));
+  if (req.method !== 'POST') {
+    // The raw query: Express's parser would merge or rename some names.
+    const start = req.originalUrl.indexOf('?');
+    return new URLSearchParams(start === -1 ? '' : req.originalUrl.slice(start + 1));
+  }
+  // The parser makes a string of each value, or an array when the name is repeated. Forms are all
+  // that it reads: for any other body there is nothing here.
+  const form = (req.body ?? {}) as Record<string, string | string[]>;
+  const entries = Object.entries(form).flatMap(([name, value]) =>
+    [value].flat().map((item): [string, string] => [name, item]),
+  );
+  return new URLSearchParams(entries);
 }
 
 /** The parameters of an endpoint that apps post a form to, each of them once. */
@@ -26,13 +34,4 @@ export function formParams(req: Request): URLSearchParams {
     throw new OAuthError('invalid_request', 'The body must be form-encoded.');
   }
   return sentOnce(paramsOf(req));
-}
-
-function formEntries(req: Request): [string, string][] {
-  if (!req.is('application/x-www-form-urlencoded')) return []; // JSON has a parser too
-  // The parser makes a string of each value, or an array when the name is repeated.
-  const body = (req.body ?? {}) as Record<string, string | string[]>;
-  return Object.entries(body).flatMap(([name, value]) =>
-    [value].flat().map((item): [string, string] => [name, item]),
-  );
 }

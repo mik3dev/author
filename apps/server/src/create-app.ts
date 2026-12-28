@@ -45,7 +45,6 @@ function configure(app: NestExpressApplication, config: ServerConfig): void {
   // Errors that reach Express itself never show a stack, whatever NODE_ENV says.
   app.set('env', 'production');
   app.useBodyParser('urlencoded', { extended: false, limit: BODY_LIMIT });
-  app.useBodyParser('json', { limit: BODY_LIMIT });
   app.set('trust proxy', config.trustProxyHops);
   app.disable('x-powered-by');
   app.useGlobalFilters(new ErrorPagesFilter());
@@ -63,7 +62,7 @@ export async function createApp(
     app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(config, pool), {
       ...options,
       abortOnError: false, // boot errors reject instead of aborting the process
-      bodyParser: false, // Nest's defaults allow 100 kb: only the capped parsers below
+      bodyParser: false, // Nest's defaults allow 100 kb: only the capped parser below
     });
   } catch (error) {
     await pool.end();
