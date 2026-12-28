@@ -1,9 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import { connect } from 'node:net';
+import type { Server } from 'node:http';
+import { connect, type Socket } from 'node:net';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { Logger } from '@nestjs/common';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import { addAccount, changePassword, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { captureEvents } from '../../test/logs.js';
@@ -24,14 +34,25 @@ const open = () => openBrowser(server);
 /** Another one each time: 200 attempts would block the account. */
 const nobody = () => ({ email: `${randomUUID()}@example.com`, password: 'wrong password' });
 
-/** Logins for unknown users that wait for their hash until `release`. */
-async function hold(count: number) {
+/** Makes every hash for an unknown user wait until `release`. */
+function holdHashes() {
   const gate = Promise.withResolvers<false>();
-  let waiting = 0;
+  onTestFinished(() => gate.resolve(false)); // a test that fails must not hold up the next ones
+  const state = { waiting: 0 };
   const hash = vi.spyOn(passwords, 'verifyDummy').mockImplementation(() => {
-    waiting += 1;
+    state.waiting += 1;
     return gate.promise;
   });
+  const release = () => {
+    gate.resolve(false);
+    hash.mockRestore();
+  };
+  return { state, release };
+}
+
+/** Logins for unknown users that wait for their hash until `release`. */
+async function hold(count: number) {
+  const { state, release } = holdHashes();
   const statuses: number[] = [];
   const answers = Promise.all(
     Array.from({ length: count }, async () => {
@@ -39,15 +60,45 @@ async function hold(count: number) {
     }),
   );
   // An answer before the release is one that found no place.
-  await vi.waitFor(() => expect({ waiting, statuses }).toEqual({ waiting: count, statuses: [] }), {
+  await vi.waitFor(() => expect({ ...state, statuses }).toEqual({ waiting: count, statuses: [] }), {
     timeout: 10_000,
   });
-  const release = async () => {
-    gate.resolve(false);
-    await answers;
-    hash.mockRestore();
-    return statuses;
+  return {
+    release: async () => {
+      release();
+      await answers;
+      return statuses;
+    },
   };
+}
+
+/** Logins whose clients close the connection while the server hashes, until `release`. */
+async function holdWithoutClients(count: number) {
+  const { state, release } = holdHashes();
+  const { hostname, port } = new URL(server.address);
+  const http: Server = server.app.getHttpServer();
+  const closed: Promise<void>[] = [];
+  const watch = (socket: Socket) =>
+    void closed.push(new Promise(resolve => socket.once('close', () => resolve())));
+  http.on('connection', watch);
+  const sockets = Array.from({ length: count }, (_, i) => {
+    const body = new URLSearchParams(nobody()).toString();
+    const head = [
+      'POST /login HTTP/1.1',
+      `Host: ${hostname}`,
+      `Origin: ${server.url}`,
+      `X-Forwarded-For: 10.5.0.${i}`,
+      'Content-Type: application/x-www-form-urlencoded',
+      `Content-Length: ${body.length}`,
+    ];
+    const socket = connect(Number(port), hostname);
+    socket.write(`${head.join('\r\n')}\r\n\r\n${body}`);
+    return socket;
+  });
+  await vi.waitFor(() => expect(state.waiting).toBe(count), { timeout: 10_000 });
+  http.off('connection', watch);
+  for (const socket of sockets) socket.destroy();
+  await Promise.all(closed); // the server's side: it knows
   return { release };
 }
 
@@ -81,27 +132,12 @@ describe('logins that wait for a password hash', () => {
     await changePassword(browser, 'a new password of mine').expect(303);
   });
 
-  /** Sends a login, and closes the connection while the server hashes. */
-  async function leave(): Promise<void> {
-    const { promise, resolve } = Promise.withResolvers<false>();
-    const hash = vi.spyOn(passwords, 'verifyDummy').mockReturnValue(promise);
-    const { hostname, port } = new URL(server.address);
-    const socket = connect(Number(port), hostname);
-    const body = new URLSearchParams(nobody()).toString();
-    const head = [
-      'POST /login HTTP/1.1',
-      `Host: ${hostname}`,
-      `Origin: ${server.url}`,
-      'Content-Type: application/x-www-form-urlencoded',
-      `Content-Length: ${body.length}`,
-    ];
-    socket.write(`${head.join('\r\n')}\r\n\r\n${body}`);
-    await vi.waitFor(() => expect(hash).toHaveBeenCalled());
-    socket.destroy();
-    await once(socket, 'close');
-    resolve(false);
-    hash.mockRestore();
-  }
+  it('keep their place when their clients have gone: the hash still runs', async () => {
+    const { release } = await holdWithoutClients(50);
+    await login(open(), nobody()).expect(503);
+    release();
+    await login(open(), nobody()).expect(401);
+  });
 
   it.each<[string, () => Promise<unknown>]>([
     ['the right password', async () => login(open(), await addAccount(server)).expect(303)],
@@ -114,7 +150,7 @@ describe('logins that wait for a password hash', () => {
         await login(open(), nobody()).expect(500);
       },
     ],
-    ['a client that has gone', leave],
+    ['a client that has gone', async () => (await holdWithoutClients(1)).release()],
     ['a new password', async () => changePassword(await withTemporaryPassword(), 'a'.repeat(15))],
     ['a password too short', async () => changePassword(await withTemporaryPassword(), 'short')],
   ])('leave their place after %s', async (_, wayOut) => {
