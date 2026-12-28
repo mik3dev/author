@@ -384,45 +384,71 @@ describe('the cost of prune', () => {
 
 describe('Pruner', () => {
   const config = testConfig('postgres://unused');
-  const client = clientOf(async () => undefined);
-  /** A database that lets the next one in, once for each table, when the test says so. */
+  const EVERY_TABLE = DUE.map(([table]) => table).sort();
+  /** A database that answers when the test says so, and what it was asked to delete from. */
   function slowPool() {
+    const asked: string[] = [];
     const waiting: (() => void)[] = [];
-    const connect = vi.fn(() => new Promise(resolve => waiting.push(() => resolve(client))));
-    const answer = async (times = DUE.length) => {
+    const client = clientOf(async statement => {
+      if (typeof statement === 'string') return; // BEGIN and the like
+      asked.push(/DELETE FROM (\w+)/.exec(statement.text)![1]!);
+      await new Promise<void>(resolve => waiting.push(resolve));
+    });
+    /** Answers `times` deletions: what they were from. */
+    const answer = async (times: number) => {
       for (let i = 0; i < times; i++) {
         while (waiting.length === 0) await sleep(1); // not vi.waitFor: it moves the fake clock
         waiting.shift()!();
       }
-      await sleep(0);
+      await sleep(1); // for the next one, if there is one
+      return asked.splice(0).sort();
     };
-    return { connect, answer, pool: { connect } as unknown as Pool };
+    return { answer, pool: { connect: async () => client } as unknown as Pool };
   }
 
-  it('prunes at the start and every hour, one at a time', async () => {
+  /** A pruner whose first run is over. */
+  async function started() {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    const { connect, answer, pool: slow } = slowPool();
+    const { answer, pool: slow } = slowPool();
     const pruner = new Pruner(slow, config);
     pruner.onApplicationBootstrap();
-    expect(connect).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(2 * HOUR); // the first one is still running
-    expect(connect).toHaveBeenCalledTimes(1);
-    await answer();
-    expect(connect).toHaveBeenCalledTimes(DUE.length);
-    vi.advanceTimersByTime(HOUR - 1);
-    expect(connect).toHaveBeenCalledTimes(DUE.length);
-    vi.advanceTimersByTime(1);
-    expect(connect).toHaveBeenCalledTimes(DUE.length + 1);
-    await answer();
+    expect(await answer(DUE.length)).toEqual(EVERY_TABLE);
+    return { pruner, answer };
+  }
+
+  it('prunes at the start, the authorization requests every 5 minutes, and the rest every hour', async () => {
+    const { pruner, answer } = await started();
+    for (let hour = 0; hour < 2; hour++) {
+      for (let run = 1; run < 12; run++) {
+        vi.advanceTimersByTime(FIVE_MINUTES - 1);
+        expect(await answer(0)).toEqual([]);
+        vi.advanceTimersByTime(1);
+        expect(await answer(1)).toEqual(['authorization_requests']);
+      }
+      vi.advanceTimersByTime(FIVE_MINUTES);
+      expect(await answer(DUE.length)).toEqual(EVERY_TABLE);
+    }
     await pruner.onModuleDestroy();
     vi.advanceTimersByTime(3 * HOUR);
-    expect(connect).toHaveBeenCalledTimes(2 * DUE.length);
+    expect(await answer(0)).toEqual([]);
     expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('runs one at a time, and makes up for the hour that a slow one took', async () => {
+    const { pruner, answer } = await started();
+    vi.advanceTimersByTime(HOUR - FIVE_MINUTES); // the first of these runs is still going on
+    vi.advanceTimersByTime(FIVE_MINUTES); // and at the hour too
+    expect(await answer(1)).toEqual(['authorization_requests']);
+    vi.advanceTimersByTime(FIVE_MINUTES);
+    expect(await answer(DUE.length)).toEqual(EVERY_TABLE);
+    vi.advanceTimersByTime(FIVE_MINUTES);
+    expect(await answer(1)).toEqual(['authorization_requests']);
+    await pruner.onModuleDestroy();
   });
 
   it('does not keep the process alive', async () => {
     const timer = vi.spyOn(globalThis, 'setInterval');
-    const connect = async () => client;
+    const connect = async () => clientOf(async () => undefined);
     const pruner = new Pruner({ connect } as unknown as Pool, config);
     pruner.onApplicationBootstrap();
     expect((timer.mock.results[0]!.value as NodeJS.Timeout).hasRef()).toBe(false);

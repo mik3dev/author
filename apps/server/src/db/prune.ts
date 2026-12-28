@@ -9,13 +9,17 @@ import type { Pool } from 'pg';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { inTransaction, limited, PG_POOL, REPLY_MS } from './pool.js';
 
-const EVERY_MS = 60 * 60_000;
+const EVERY_MS = 5 * 60_000;
+// The one table that anybody can fill, with rows that live 10 minutes: it is pruned in every run.
+const EVERY_RUN = 'authorization_requests';
+// The others in one run of so many, which is every hour.
+const RUNS_PER_FULL = 12;
 // For what a request has used and is still working with. A refresh stores its new token right after
 // it used the old one: until then the old one, expired or not, is how a logout or "disable user"
 // finds the family. An exchange uses the code first, and links its tokens to it at the end.
 const UNDER_WAY_MS = 5 * 60_000;
 // No request waits for it, and the first run after a long stop has much to delete. All the tables
-// together stay below the hour, so that a run is over when the next one is due.
+// together stay below the hour, so that a full run is over when the next one is due.
 const DELETE_LIMIT_MS = 5 * 60_000;
 
 const logger = new Logger('Prune');
@@ -92,9 +96,18 @@ const codeOf = (error: unknown): string => {
   return typeof code === 'string' ? code : 'no code';
 };
 
-/** Deletes old rows, each table on its own. Never throws: a failure is logged, for the next run. */
-export async function prune(pool: Pool, nowMs: number, refreshMaxSec: number): Promise<void> {
-  for (const rule of rules(nowMs, refreshMaxSec)) {
+/**
+ * Deletes old rows, each table on its own, or only those of one table. Never throws: a failure is
+ * logged, for the next run.
+ */
+export async function prune(
+  pool: Pool,
+  nowMs: number,
+  refreshMaxSec: number,
+  only?: string,
+): Promise<void> {
+  const due = rules(nowMs, refreshMaxSec);
+  for (const rule of only === undefined ? due : due.filter(({ table }) => table === only)) {
     try {
       await deleteDue(pool, rule);
     } catch (error) {
@@ -104,11 +117,16 @@ export async function prune(pool: Pool, nowMs: number, refreshMaxSec: number): P
   }
 }
 
-/** Prunes at every start, because a server may never run for an hour, and then every hour. */
+/**
+ * Prunes everything at every start, because a server may never run for an hour, and then every hour;
+ * the authorization requests every 5 minutes. One timer for both, so that no two runs overlap.
+ */
 @Injectable()
 export class Pruner implements OnApplicationBootstrap, OnModuleDestroy {
   private timer: NodeJS.Timeout | undefined;
   private running: Promise<void> | undefined;
+  private ticks = 0;
+  private fullDue = false;
 
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
@@ -117,8 +135,8 @@ export class Pruner implements OnApplicationBootstrap, OnModuleDestroy {
 
   /** Returns at once: the start does not wait for it. */
   onApplicationBootstrap(): void {
-    this.run();
-    this.timer = setInterval(() => this.run(), EVERY_MS).unref();
+    this.tick();
+    this.timer = setInterval(() => this.tick(), EVERY_MS).unref();
   }
 
   /** Before the pool ends, which is in the last of the shutdown hooks (`DbModule`). */
@@ -127,8 +145,14 @@ export class Pruner implements OnApplicationBootstrap, OnModuleDestroy {
     await this.running;
   }
 
-  private run(): void {
-    this.running ??= prune(this.pool, Date.now(), this.config.ttl.refreshMaxSec).finally(() => {
+  /** Starts a run, unless one is under way. A full one that was due then is the next. */
+  private tick(): void {
+    if (this.ticks++ % RUNS_PER_FULL === 0) this.fullDue = true;
+    if (this.running !== undefined) return;
+    const only = this.fullDue ? undefined : EVERY_RUN;
+    this.fullDue = false;
+    const { refreshMaxSec } = this.config.ttl;
+    this.running = prune(this.pool, Date.now(), refreshMaxSec, only).finally(() => {
       this.running = undefined;
     });
   }
