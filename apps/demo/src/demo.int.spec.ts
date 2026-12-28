@@ -103,8 +103,36 @@ describe('the start page', () => {
   });
 
   it('wants a client ID', async () => {
-    const res = await openBrowser(demo).post('/login').type('form').send({}).expect(400);
+    const res = await openBrowser(demo).post('/login').type('form').send({ client_id: '' });
+    expect(res.status).toBe(400);
     expect(res.text).toContain('Enter the client ID');
+  });
+});
+
+describe('a button for a login that the demo has forgotten', () => {
+  const FORGOTTEN = 'The demo has forgotten this login';
+
+  it.each([
+    ['"Refresh token"', 'post', '/refresh'],
+    ['"Call API"', 'get', '/call-api'],
+    ['"Test login again"', 'post', '/login'],
+  ] as const)('%s leads to a start page that says so', async (_, method, path) => {
+    const [browser, author] = [openBrowser(demo), openBrowser(server)];
+    const app = await register();
+    const cookie = pairOf((await logIn(browser, author, app)).res);
+    // As after its hour, or a restart: the page is still open, and the session is gone.
+    demo.app.get(Sessions).remove(cookie.split('=')[1]);
+    const res = await browser[method](path).expect(303);
+    const home = await browser.get(res.headers.location as string).expect(200);
+    expect(home.text).toContain(FORGOTTEN);
+    expect(home.text).toContain('Sign in again');
+    // Also when the browser has dropped the cookie itself.
+    const bare = await openBrowser(demo)[method](path).expect(303);
+    expect(bare.headers.location).toBe(res.headers.location);
+  });
+
+  it('says nothing of the kind to whoever just opens the demo', async () => {
+    expect((await openBrowser(demo).get('/').expect(200)).text).not.toContain(FORGOTTEN);
   });
 });
 
@@ -402,7 +430,7 @@ describe('a login', () => {
     const home = (await browser.get('/')).text;
     expect(home).not.toContain('Hello,');
     expect(home).not.toContain(app.clientId);
-    await browser.post('/login').type('form').send({}).expect(400);
+    await browser.post('/login').type('form').send({}).expect('location', '/?forgotten');
   });
 
   it.each(['/login', '/start-over'])('refuses %s from another site', async path => {

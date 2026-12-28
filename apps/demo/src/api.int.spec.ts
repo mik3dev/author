@@ -180,7 +180,7 @@ describe('"Call API"', () => {
   });
 
   it('leads to the start page without a login', async () => {
-    await openBrowser(demo).get('/call-api').expect(303).expect('location', '/');
+    await openBrowser(demo).get('/call-api').expect(303).expect('location', '/?forgotten');
   });
 
   it('keeps working after a key rotation in author', async () => {

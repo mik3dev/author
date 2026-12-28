@@ -101,7 +101,7 @@ describe('"Refresh token"', () => {
   });
 
   it('leads to the start page without a login', async () => {
-    await openBrowser(demo).post('/refresh').expect(303).expect('location', '/');
+    await openBrowser(demo).post('/refresh').expect(303).expect('location', '/?forgotten');
   });
 
   it('drops the tokens when the session has ended in author, and keeps the credentials', async () => {

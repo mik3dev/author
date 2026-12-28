@@ -46,6 +46,9 @@ const signedIn = (login: LoginResult, answer?: ApiAnswer) => ({
 
 type Refreshable = LoginResult & { refreshToken: string };
 
+/** The start page, for a button whose session the demo no longer has. */
+const FORGOTTEN = '/?forgotten';
+
 const canRefresh = (login: LoginResult | undefined): login is Refreshable =>
   login?.refreshToken !== undefined;
 
@@ -80,6 +83,7 @@ export class PagesController {
       newAppUrl: `${issuer}/console/apps/new`,
       clientId: session?.credentials.clientId,
       loggedOut: !session && req.query.state === LOGGED_OUT,
+      forgotten: !session && req.query.forgotten !== undefined,
     });
   }
 
@@ -87,6 +91,10 @@ export class PagesController {
   @Post('login')
   async login(@Req() req: Request, @Res() res: Response): Promise<void> {
     const current = readCookie(req, this.config);
+    // "Test login again" sends no fields: it needs the session that it was made for.
+    if (field(req, 'client_id') === undefined && this.isForgotten(current)) {
+      return res.redirect(303, FORGOTTEN);
+    }
     const session = this.sessions.get(current);
     const credentials = this.credentialsOf(req, session);
     if (!credentials) {
@@ -204,8 +212,9 @@ export class PagesController {
   // that changes something needs a POST, which `CsrfGuard` protects.
   @Get('call-api')
   async callApi(@Req() req: Request, @Res() res: Response): Promise<void> {
-    const login = this.sessions.get(readCookie(req, this.config))?.result;
-    if (!login) return res.redirect(303, '/');
+    const id = readCookie(req, this.config);
+    const login = this.sessions.get(id)?.result;
+    if (!login) return this.toStart(res, id);
     res.render('signed-in', signedIn(login, await callApi(this.config, login)));
   }
 
@@ -219,7 +228,7 @@ export class PagesController {
   async refresh(@Req() req: Request, @Res() res: Response): Promise<void> {
     const id = readCookie(req, this.config);
     const login = this.sessions.get(id)?.result;
-    if (id === undefined || !canRefresh(login)) return res.redirect(303, '/'); // from an old page
+    if (id === undefined || !canRefresh(login)) return this.toStart(res, id); // from an old page
     const running = this.refreshes.get(id) ?? this.refreshNow(id, login);
     this.refreshes.set(id, running);
     const failure = await running;
@@ -289,6 +298,18 @@ export class PagesController {
       clearCookie(res, this.config);
     }
     res.redirect(303, exit ?? `${this.config.issuer}/end-session`);
+  }
+
+  /**
+   * Whether the demo holds nothing for this browser, not even the way out of a "Log out": after an
+   * hour, after a restart, or when too many came after it.
+   */
+  private isForgotten(id: string | undefined): boolean {
+    return !this.sessions.get(id) && this.sessions.exitOf(id) === undefined;
+  }
+
+  private toStart(res: Response, id: string | undefined): void {
+    res.redirect(303, this.isForgotten(id) ? FORGOTTEN : '/');
   }
 
   /** Gives the tokens of a login back that is over, without making anybody wait for author. */

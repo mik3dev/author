@@ -2,6 +2,9 @@
 {{#if loggedOut}}
 <p role="status">You are logged out.</p>
 {{/if}}
+{{#if forgotten}}
+<p role="status">The demo has forgotten this login. Sign in again below.</p>
+{{/if}}
 <p>This is a separate app that asks author who you are.</p>
 <section class="panel" aria-labelledby="register-title">
   <h2 id="register-title">1. Register this app in author</h2>
