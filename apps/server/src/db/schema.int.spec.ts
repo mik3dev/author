@@ -73,8 +73,8 @@ describe('schema', () => {
       [userId],
     );
     await pool.query(
-      `INSERT INTO sso_sessions (sid, cookie_hash, user_id, auth_time_ms, amr, expires_at)
-       VALUES ($1, 'c', $2, 1, '{pwd}', 2)`,
+      `INSERT INTO sso_sessions (sid, browser_id, cookie_hash, user_id, auth_time_ms, amr, expires_at)
+       VALUES ($1, $1, 'c', $2, 1, '{pwd}', 2)`,
       [randomUUID(), userId],
     );
     const addCode = async (hash: string): Promise<string> => {
@@ -108,7 +108,7 @@ describe('schema', () => {
          JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
         WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind = 'r'
           AND (a.attname IN ('expires_at', 'family_id', 'user_id', 'client_id', 'sid', 'subject',
-                             'revoked_at')
+                             'revoked_at', 'browser_id', 'previous_cookie_hash')
                OR EXISTS (SELECT 1 FROM pg_constraint f
                            WHERE f.conrelid = c.oid AND f.contype = 'f' AND a.attnum = ANY (f.conkey)))
           AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indkey[0] = a.attnum)`,

@@ -58,10 +58,13 @@ function rules(nowMs: number, refreshMaxSec: number): Rule[] {
     },
     // An expired session still ends something: a logout after the same user signs in again, and the
     // login of another user in that browser, find the refresh tokens of the day before through it.
+    // Also those of another session of the same browser, which may only have the cookie of this one.
     {
       table: 'sso_sessions',
       key: 'sid',
-      due: 'expires_at <= $1 AND NOT EXISTS (SELECT FROM refresh_tokens r WHERE r.sid = t.sid)',
+      due: `expires_at <= $1 AND NOT EXISTS
+              (SELECT FROM sso_sessions s JOIN refresh_tokens r ON r.sid = s.sid
+                WHERE s.browser_id = t.browser_id)`,
       values: [nowMs],
     },
     {

@@ -118,7 +118,8 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
     return this.revokeWhere('subject', subject, db);
   }
 
-  revokeBySid(sid: string, db?: Pool | PoolClient): Promise<void> {
+  /** Of one session, or of several that end together. */
+  revokeBySid(sid: string | string[], db?: Pool | PoolClient): Promise<void> {
     return this.revokeWhere('sid', sid, db);
   }
 
@@ -128,16 +129,16 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
 
   private async revokeWhere(
     column: 'subject' | 'sid' | 'client_id',
-    value: string,
+    value: string | string[],
     db: Pool | PoolClient = this.pool,
   ): Promise<void> {
     // In order, so that two of these with families in common cannot deadlock.
     await db.query(
       `INSERT INTO revoked_families (family_id, revoked_at)
        SELECT DISTINCT family_id, $2::double precision FROM refresh_tokens
-        WHERE ${column} = $1 ORDER BY family_id
+        WHERE ${column} = ANY($1) ORDER BY family_id
        ON CONFLICT DO NOTHING`,
-      [value, Date.now()],
+      [[value].flat(), Date.now()],
     );
   }
 

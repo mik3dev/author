@@ -21,6 +21,14 @@ export interface RestrictedSession extends SsoSession {
   credentialHash: string;
 }
 
+/** What else the row of a session has. */
+interface StoredWith {
+  browserId: string;
+  cookieHash: string;
+  previousCookieHash: string | null;
+  credentialHash: string | null;
+}
+
 /** Whose session it was. */
 export interface EndedSession {
   userId: string;
@@ -31,6 +39,18 @@ interface StartOptions {
   passwordHash: string;
   previous?: string;
   restricted?: boolean;
+}
+
+/**
+ * The sessions of one browser. A login form sent twice makes two, both with a cookie that works,
+ * because nobody knows which one the browser keeps.
+ */
+interface BrowserSessions {
+  id: string;
+  userId: string;
+  sids: string[];
+  /** The one that the cookie opens. None when a login replaced that cookie. */
+  currentSid: string | undefined;
 }
 
 /** The user was disabled, or their password replaced, since the login read them. */
@@ -53,18 +73,54 @@ const COLUMNS = `s.sid, s.user_id AS "userId", s.auth_time_ms AS "authTimeMs", s
 async function endWhere(
   client: PoolClient,
   column: 'sid' | 'user_id',
-  id: string,
+  ids: string[],
   revokeRefreshTokens: () => Promise<void>,
   keptSid: string | null = null,
 ): Promise<void> {
-  await client.query(`DELETE FROM sso_sessions WHERE ${column} = $1 AND sid IS DISTINCT FROM $2`, [
-    id,
-    keptSid,
-  ]);
+  await client.query(
+    `DELETE FROM sso_sessions WHERE ${column} = ANY($1) AND sid IS DISTINCT FROM $2`,
+    [ids, keptSid],
+  );
   await revokeRefreshTokens();
-  await client.query(`DELETE FROM authorization_codes WHERE ${column} = $1 AND used_at IS NULL`, [
-    id,
+  await client.query(
+    `DELETE FROM authorization_codes WHERE ${column} = ANY($1) AND used_at IS NULL`,
+    [ids],
+  );
+}
+
+/**
+ * The sessions of the browser that sent the cookie, also when a login replaced that cookie in the
+ * meantime. As they are once nobody else is changing them, and locked. With them, their user and
+ * `userId`.
+ *
+ * The users first, like everybody, and here both in one order. Whoever adds, renews or ends sessions
+ * holds their user like this, so that none can be added to those of a browser while they end.
+ */
+async function lockBrowser(
+  client: PoolClient,
+  cookieValue: string | undefined,
+  userId?: string,
+): Promise<BrowserSessions | undefined> {
+  const cookieHash = cookieValue === undefined ? null : sha256Hex(cookieValue);
+  const found = await client.query<Pick<BrowserSessions, 'id' | 'userId'>>(
+    `SELECT browser_id AS id, user_id AS "userId" FROM sso_sessions
+      WHERE cookie_hash = $1 OR previous_cookie_hash = $1 LIMIT 1`,
+    [cookieHash],
+  );
+  const [browser] = found.rows;
+  await client.query('SELECT FROM users WHERE id IN ($1, $2) ORDER BY id FOR NO KEY UPDATE', [
+    userId,
+    browser?.userId,
   ]);
+  if (browser === undefined) return undefined;
+  const { rows } = await client.query<{ sid: string; current: boolean }>(
+    `SELECT sid, cookie_hash = $2 AS current FROM sso_sessions
+      WHERE browser_id = $1 ORDER BY sid FOR UPDATE`,
+    [browser.id, cookieHash],
+  );
+  if (rows.length === 0) return undefined; // ended meanwhile
+  const currentSid = rows.find(({ current }) => current)?.sid;
+  return { ...browser, sids: rows.map(({ sid }) => sid), currentSid };
 }
 
 /**
@@ -100,11 +156,16 @@ export class SsoService {
     return this.lookUp<SsoSession>(cookieValue, false, COLUMNS);
   }
 
-  /** Nobody is signed in with it, but what was issued under it may be alive, and it leads there. */
+  /**
+   * Nobody is signed in with it, but it leads to what was issued under a session and may be alive:
+   * the session has expired, or a login just gave it another cookie.
+   */
   async hasExpired(cookieValue: string | undefined): Promise<boolean> {
     if (cookieValue === undefined) return false;
     const { rowCount } = await this.pool.query(
-      `SELECT FROM sso_sessions WHERE cookie_hash = $1 AND expires_at <= $2 AND NOT restricted`,
+      `SELECT FROM sso_sessions
+        WHERE (cookie_hash = $1 AND expires_at <= $2 OR previous_cookie_hash = $1)
+          AND NOT restricted LIMIT 1`,
       [sha256Hex(cookieValue), Date.now()],
     );
     return rowCount === 1;
@@ -117,7 +178,8 @@ export class SsoService {
   }
 
   /**
-   * Starts a session with a new cookie, in place of the one of the `previous` cookie.
+   * Starts a session with a new cookie, in place of the one of the `previous` cookie. When another
+   * login of the same user just did that, it starts one more next to it, for the same browser.
    * Throws `SessionRefused` for a disabled user, when `passwordHash` is not the stored one any more,
    * and when `restricted` does not match whether the password is temporary. The last one does not
    * notice a temporary password replaced by another temporary one: `passwordHash` does.
@@ -128,26 +190,30 @@ export class SsoService {
   ): Promise<{ cookieValue: string; session: SsoSession }> {
     const cookieValue = newOpaque();
     const session = await inTransaction(this.pool, async client => {
-      // The lock makes a racing "disable" or "reset password" wait for this session, and end it; or
-      // makes this wait for them, and then find no row.
+      // The lock on the user makes a racing "disable" or "reset password" wait for this session, and
+      // end it; or makes this wait for them, and then find no row.
+      const before = await lockBrowser(client, previous, userId);
       const { rowCount } = await client.query(
         `SELECT FROM users
-          WHERE id = $1 AND NOT disabled AND must_change_password = $2 AND password_hash = $3
-            FOR SHARE`,
+          WHERE id = $1 AND NOT disabled AND must_change_password = $2 AND password_hash = $3`,
         [userId, restricted, passwordHash],
       );
       if (rowCount === 0) return undefined;
-      const kept =
-        previous === undefined ? undefined : await this.endPrevious(client, userId, previous);
+      const same = before?.userId === userId ? before : undefined;
+      if (before !== undefined && same === undefined) await this.endBrowser(client, before);
       const started: SsoSession = {
-        sid: kept ?? randomUUID(),
+        // The same user's goes on, also an expired one: so a later logout still reaches what was
+        // issued under it.
+        sid: same?.currentSid ?? randomUUID(),
         userId,
         authTimeMs: Date.now(),
         amr: AMR,
         restricted,
       };
       await this.insert(client, started, {
+        browserId: same?.id ?? randomUUID(),
         cookieHash: sha256Hex(cookieValue),
+        previousCookieHash: same && previous !== undefined ? sha256Hex(previous) : null,
         credentialHash: restricted ? sha256Hex(passwordHash) : null,
       });
       return started;
@@ -178,16 +244,17 @@ export class SsoService {
   }
 
   /**
-   * Ends the session of the cookie, with every refresh token issued under it, in all apps. Also an
-   * expired or restricted one, because those tokens may live longer. Undefined when there is none.
+   * Ends the sessions of the browser that has the cookie, or had it until a login replaced it, with
+   * every refresh token issued under them, in all apps. Also expired or restricted ones, because
+   * those tokens may live longer. Undefined when there is none.
    */
   end(cookieValue: string | undefined): Promise<EndedSession | undefined> {
     return this.endIf(cookieValue, () => true);
   }
 
-  /** The same, for an app that knows the sid: only if it is still that of the session. */
+  /** The same, for an app that knows a sid: only if it is still that of one of those sessions. */
   endHinted(cookieValue: string | undefined, sid: string): Promise<EndedSession | undefined> {
-    return this.endIf(cookieValue, current => current === sid);
+    return this.endIf(cookieValue, sids => sids.includes(sid));
   }
 
   /**
@@ -201,73 +268,26 @@ export class SsoService {
       await client.query('SELECT FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
       const kept = keptSid === undefined ? null : await renewSid(client, userId, keptSid);
       const revoke = () => this.refreshTokens.revokeSubject(userId, client);
-      await endWhere(client, 'user_id', userId, revoke, kept);
+      await endWhere(client, 'user_id', [userId], revoke, kept);
     };
     return db === undefined ? inTransaction(this.pool, run) : run(db);
   }
 
   private async endIf(
     cookieValue: string | undefined,
-    condition: (sid: string) => boolean,
+    condition: (sids: string[]) => boolean,
   ): Promise<EndedSession | undefined> {
     if (cookieValue === undefined) return undefined;
     return inTransaction(this.pool, async client => {
-      const session = await this.lockByCookie(client, sha256Hex(cookieValue));
-      if (session === undefined || !condition(session.sid)) return undefined;
-      await this.endOne(client, session.sid);
-      return { userId: session.userId };
+      const browser = await lockBrowser(client, cookieValue);
+      if (browser === undefined || !condition(browser.sids)) return undefined;
+      await this.endBrowser(client, browser);
+      return { userId: browser.userId };
     });
   }
 
-  /**
-   * The session that the cookie opened when this was called, as it is once nobody else is changing
-   * it. Meanwhile a reset of the user's own password may have given it another sid, or a new login in
-   * the same browser another cookie: the one that is left finds it. With both changed, nothing does.
-   */
-  // ponytail: a cookie that a login replaced before this was called finds nothing either, so a logout
-  // sent from a second tab at that moment ends nothing. The way out: keep the hash of the previous
-  // cookie on the row, and look for it too.
-  private async lockByCookie(
-    client: PoolClient,
-    cookieHash: string,
-  ): Promise<Pick<SsoSession, 'sid' | 'userId'> | undefined> {
-    const before = await client.query<{ sid: string }>(
-      'SELECT sid FROM sso_sessions WHERE cookie_hash = $1',
-      [cookieHash],
-    );
-    if (before.rows[0] === undefined) return undefined;
-    const { rows } = await client.query<Pick<SsoSession, 'sid' | 'userId'>>(
-      `SELECT sid, user_id AS "userId"
-         FROM sso_sessions WHERE cookie_hash = $1 OR sid = $2
-          FOR UPDATE`,
-      [cookieHash, before.rows[0].sid],
-    );
-    return rows[0];
-  }
-
-  private endOne(client: PoolClient, sid: string): Promise<void> {
-    return endWhere(client, 'sid', sid, () => this.refreshTokens.revokeBySid(sid, client));
-  }
-
-  /**
-   * Ends the session of the browser's previous cookie, if it is another user's. Returns the sid of
-   * the same user's, locked for `insert` to write over: so a later logout still reaches what was
-   * issued under it. An expired session counts too.
-   */
-  private async endPrevious(
-    client: PoolClient,
-    userId: string,
-    cookieValue: string,
-  ): Promise<string | undefined> {
-    const { rows } = await client.query<{ sid: string; userId: string }>(
-      'SELECT sid, user_id AS "userId" FROM sso_sessions WHERE cookie_hash = $1 FOR UPDATE',
-      [sha256Hex(cookieValue)],
-    );
-    const [previous] = rows;
-    if (previous === undefined) return undefined;
-    if (previous.userId === userId) return previous.sid;
-    await this.endOne(client, previous.sid);
-    return undefined;
+  private endBrowser(client: PoolClient, { sids }: BrowserSessions): Promise<void> {
+    return endWhere(client, 'sid', sids, () => this.refreshTokens.revokeBySid(sids, client));
   }
 
   /**
@@ -277,15 +297,17 @@ export class SsoService {
   private async insert(
     client: PoolClient,
     { sid, userId, authTimeMs, amr, restricted }: SsoSession,
-    { cookieHash, credentialHash }: { cookieHash: string; credentialHash: string | null },
+    { browserId, cookieHash, previousCookieHash, credentialHash }: StoredWith,
   ): Promise<void> {
     const lifetimeMs = restricted ? RESTRICTED_MS : this.config.ttl.ssoSec * 1000;
     await client.query(
       `INSERT INTO sso_sessions
-         (sid, cookie_hash, user_id, auth_time_ms, amr, restricted, credential_hash, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         (sid, browser_id, cookie_hash, previous_cookie_hash, user_id, auth_time_ms, amr,
+          restricted, credential_hash, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        ON CONFLICT (sid) DO UPDATE SET
          cookie_hash = EXCLUDED.cookie_hash,
+         previous_cookie_hash = EXCLUDED.previous_cookie_hash,
          auth_time_ms = EXCLUDED.auth_time_ms,
          amr = EXCLUDED.amr,
          restricted = EXCLUDED.restricted,
@@ -293,7 +315,9 @@ export class SsoService {
          expires_at = EXCLUDED.expires_at`,
       [
         sid,
+        browserId,
         cookieHash,
+        previousCookieHash,
         userId,
         authTimeMs,
         amr,

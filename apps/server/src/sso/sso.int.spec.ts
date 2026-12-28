@@ -274,6 +274,153 @@ describe('SsoService.start', () => {
   });
 });
 
+describe('a login form sent more than once', () => {
+  /** A session with something issued under it, and the cookie that all the posts send. */
+  async function signedIn() {
+    const userId = await addUser();
+    const { cookieValue: previous, session } = await start(userId);
+    await addCode(userId, session.sid);
+    const token = await addRefreshToken(userId, session.sid);
+    return { userId, previous, sid: session.sid, token };
+  }
+  type SignedIn = Awaited<ReturnType<typeof signedIn>>;
+
+  /** The first login goes on with the session. The second one waits for it, or comes after it. */
+  async function twice({ userId, previous }: SignedIn, overlap = true) {
+    if (!overlap) {
+      const first = await start(userId, { previous });
+      return { first, second: await start(userId, { previous }) };
+    }
+    const login = await loginUntilWaitedFor(sso, pool, { userId, previous });
+    const [first, second] = await Promise.all([login.done, start(userId, { previous })]);
+    return { first, second };
+  }
+
+  async function expectAllEnded({ userId, token }: SignedIn): Promise<void> {
+    expect(await sessionsOf(userId)).toEqual([]);
+    expect(await codesOf(userId)).toEqual([]);
+    expect(await isAlive(token)).toBe(false);
+  }
+
+  // The browser keeps the cookie of one of the answers, and nobody knows of which.
+  it.each(['first', 'second'] as const)('ends all of it with the %s cookie', async kept => {
+    for (const [expired, overlap] of [
+      [false, false],
+      [false, true],
+      [true, false],
+      [true, true],
+    ]) {
+      const scene = await signedIn();
+      if (expired) later(13 * HOUR);
+      const logins = await twice(scene, overlap);
+      await addCode(scene.userId, logins.second.session.sid);
+      const another = await addRefreshToken(scene.userId, logins.second.session.sid);
+      expect(await sso.end(logins[kept].cookieValue)).toEqual({ userId: scene.userId });
+      await expectAllEnded(scene);
+      expect(await isAlive(another)).toBe(false);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['first', 'second'] as const)(
+    'ends all of it after one more login with the %s cookie',
+    async kept => {
+      const scene = await signedIn();
+      const logins = await twice(scene);
+      const last = await start(scene.userId, { previous: logins[kept].cookieValue });
+      expect(last.session.sid).toBe(logins[kept].session.sid);
+      expect(await sessionsOf(scene.userId)).toHaveLength(2);
+      expect(await sso.end(last.cookieValue)).toEqual({ userId: scene.userId });
+      await expectAllEnded(scene);
+    },
+  );
+
+  it('gives each of three a session, and ends the three with any of them', async () => {
+    for (const kept of [0, 1, 2]) {
+      const scene = await signedIn();
+      const { userId, previous } = scene;
+      const logins = await Promise.all([1, 2, 3].map(() => start(userId, { previous })));
+      const sids = logins.map(({ session }) => session.sid);
+      expect(new Set(sids).size).toBe(3);
+      expect(sids).toContain(scene.sid);
+      for (const { cookieValue, session } of logins) {
+        expect(await sso.find(cookieValue)).toEqual(session);
+      }
+      await sso.end(logins[kept]!.cookieValue);
+      await expectAllEnded(scene);
+    }
+  });
+
+  it('ends all of it with the replaced cookie, which signs nobody in', async () => {
+    const scene = await signedIn();
+    await twice(scene);
+    expect(await sso.find(scene.previous)).toBeUndefined();
+    expect(await sso.end(scene.previous)).toEqual({ userId: scene.userId });
+    await expectAllEnded(scene);
+  });
+
+  it('endHinted takes the sid of any of them, and of no other browser', async () => {
+    for (const hinted of ['first', 'second'] as const) {
+      const scene = await signedIn();
+      const elsewhere = await start(scene.userId);
+      const logins = await twice(scene);
+      const { cookieValue } = logins[hinted === 'first' ? 'second' : 'first'];
+      expect(await sso.endHinted(cookieValue, elsewhere.session.sid)).toBeUndefined();
+      expect(await sso.endHinted(cookieValue, logins[hinted].session.sid)).toEqual({
+        userId: scene.userId,
+      });
+      expect(await sessionsOf(scene.userId)).toMatchObject([{ sid: elsewhere.session.sid }]);
+      expect(await isAlive(scene.token)).toBe(false);
+    }
+  });
+
+  it.each(['first', 'second', 'replaced'] as const)(
+    'ends all of it when another user logs in with the %s cookie',
+    async kept => {
+      const scene = await signedIn();
+      const logins = await twice(scene);
+      const previous = kept === 'replaced' ? scene.previous : logins[kept].cookieValue;
+      const eve = await start(await addUser(), { previous });
+      await expectAllEnded(scene);
+      // The cookie of one user never leads to what another one has.
+      expect(await sso.end(previous)).toBeUndefined();
+      expect(await sso.find(eve.cookieValue)).toEqual(eve.session);
+    },
+  );
+
+  it('ends one that is just being added', async () => {
+    const scene = await signedIn();
+    const { userId, previous } = scene;
+    const { cookieValue } = await start(userId, { previous });
+    const login = await loginUntilWaitedFor(sso, pool, { userId, previous });
+    const [added] = await Promise.all([login.done, sso.end(cookieValue)]);
+    expect(await sso.find(added.cookieValue)).toBeUndefined();
+    await expectAllEnded(scene);
+  });
+
+  it('does not deadlock when everything comes at once', async () => {
+    for (let round = 0; round < 10; round++) {
+      const [ada, eve] = [await signedIn(), await signedIn()];
+      const logins = await Promise.all([
+        start(ada.userId, { previous: ada.previous }),
+        start(eve.userId, { previous: ada.previous }),
+        start(ada.userId, { previous: eve.previous }),
+        start(ada.userId, { previous: ada.previous }),
+        start(eve.userId, { previous: eve.previous }),
+      ]);
+      const cookies = [ada.previous, eve.previous, ...logins.map(login => login.cookieValue)];
+      await Promise.all([
+        ...cookies.map(cookie => sso.end(cookie)),
+        ...cookies.map(previous => start(ada.userId, { previous })),
+        sso.endAllForUser(ada.userId),
+      ]);
+      await Promise.all([ada, eve].map(({ userId }) => sso.endAllForUser(userId)));
+      await expectAllEnded(ada);
+      await expectAllEnded(eve);
+    }
+  });
+});
+
 describe('SsoService.find', () => {
   it('returns the session, and nothing for a missing or unknown cookie', async () => {
     const userId = await addUser();
@@ -469,7 +616,8 @@ describe('SsoService.end and endAllForUser', () => {
       async ({ cookieValue }: { cookieValue: string }) =>
         start(await addUser(), { previous: cookieValue }),
     ],
-  ] as const)('%s ends the session and its tokens together, or neither', async (_, method, end) => {
+  ] as const)('%s ends the session and its tokens together, or neither', async (_, name, end) => {
+    const method = name as 'revokeBySid'; // the one that takes more
     const userId = await addUser();
     const { cookieValue, session } = await start(userId);
     const code = await addCode(userId, session.sid);

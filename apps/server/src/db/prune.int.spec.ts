@@ -60,7 +60,14 @@ const TABLES: Record<string, { key: string; row: (key: string) => Row }> = {
   authorization_requests: { key: 'id', row: id => ({ id, request: '{}', created_at_ms: 1 }) },
   sso_sessions: {
     key: 'sid',
-    row: sid => ({ sid, cookie_hash: sid, user_id: USER, auth_time_ms: 1, amr: ['pwd'] }),
+    row: sid => ({
+      sid,
+      browser_id: sid,
+      cookie_hash: sid,
+      user_id: USER,
+      auth_time_ms: 1,
+      amr: ['pwd'],
+    }),
   },
   authorization_codes: {
     key: 'code_hash',
@@ -210,6 +217,20 @@ describe('prune and a session that expired', () => {
     expect(await refresh()).toBe('invalid');
   });
 
+  // The login form was sent twice: the browser may have the cookie of the other session.
+  it('keeps the other sessions of the same browser with it', async () => {
+    const { sso, previous, revoked } = await nextDay();
+    const both = [
+      await sso.start(USER, { passwordHash: 'h', previous }),
+      await sso.start(USER, { passwordHash: 'h', previous }),
+    ];
+    await pool.query('UPDATE sso_sessions SET expires_at = 1');
+    await run(Date.now());
+    await sso.end(both[1]!.cookieValue);
+    expect(await revoked()).toEqual(['f']);
+    expect(await keysOf('sso_sessions')).toEqual([]);
+  });
+
   it('keeps it while a refresh is between its two tokens', async () => {
     const { sid, refresh } = await nextDay();
     expect(await refresh()).toBe('ok'); // used, and the new one not stored yet
@@ -324,8 +345,9 @@ describe('the cost of prune', () => {
       ),
     sessions: (expiresAt: number) =>
       pool.query(
-        `INSERT INTO sso_sessions (sid, cookie_hash, user_id, auth_time_ms, amr, expires_at)
-         SELECT gen_random_uuid(), i, $1, 1, '{pwd}', $2 ${MANY}`,
+        `INSERT INTO sso_sessions
+           (sid, browser_id, cookie_hash, user_id, auth_time_ms, amr, expires_at)
+         SELECT gen_random_uuid(), gen_random_uuid(), i, $1, 1, '{pwd}', $2 ${MANY}`,
         [USER, expiresAt],
       ),
     /** One for each code and session. */

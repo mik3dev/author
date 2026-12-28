@@ -23,8 +23,8 @@ export async function untilBlockedBy(pool: Pool, holder: PoolClient): Promise<nu
 }
 
 /**
- * A login of the user in the browser of `previous`. Returns when it has written over the row of that
- * session; `done` when somebody waited for the row, and the login committed.
+ * A login of the user in the browser of `previous`. Returns when it has written its session; `done`
+ * when somebody waited for it, and the login committed.
  */
 export async function loginUntilWaitedFor(
   sso: SsoService,

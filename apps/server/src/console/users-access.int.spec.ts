@@ -148,8 +148,9 @@ describe('closing what a user has open', () => {
       const closed = act(account, 'end-sessions').then(({ status }) => status);
       await untilBlockedBy(server.pool, holder);
       await holder.query(
-        `INSERT INTO sso_sessions (sid, cookie_hash, user_id, auth_time_ms, amr, expires_at)
-         VALUES ($1, $2, $3, 1, '{pwd}', $4)`,
+        `INSERT INTO sso_sessions
+           (sid, browser_id, cookie_hash, user_id, auth_time_ms, amr, expires_at)
+         VALUES ($1, $1, $2, $3, 1, '{pwd}', $4)`,
         [randomUUID(), randomUUID(), account.id, Date.now() + 60_000],
       );
       await holder.query('COMMIT');
