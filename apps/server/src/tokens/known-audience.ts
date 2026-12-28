@@ -46,8 +46,9 @@ export async function verifyForKnownAudience(
   { issuer, typ, isKnown }: KnownAudienceOptions,
 ): Promise<JwtPayload | undefined> {
   const audience = claimedAudience(token);
+  // GAP(G18): with `undefined` as the audience to expect, `verifyJwt` accepts any token of ours.
   if (audience === undefined || !(await isKnown(audience))) return undefined;
-  // Not `keyStoreResolver`: `verifyJwt` would report a store that fails as a bad token.
+  // GAP(G19): no `keyStoreResolver`: `verifyJwt` would report a store that fails as a bad token.
   const resolver = localKeyResolver(await store.getVerificationKeys());
   try {
     return await verifyJwt(token, resolver, {
