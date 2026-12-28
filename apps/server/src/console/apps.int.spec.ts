@@ -202,6 +202,15 @@ describe('creating an app', () => {
     }
   });
 
+  it('says what a redirect URI can be, next to its field', async () => {
+    const { text } = await admin.get('/console/apps/new').expect(200);
+    expect(text).toMatch(/<textarea id="redirectUris"[^>]* aria-describedby="redirectUris-hint">/);
+    const hint = /<p class="hint" id="redirectUris-hint">([^<]*)<\/p>/.exec(text)?.[1];
+    expect(hint).toContain('https, or http on localhost, 127.0.0.1 or [::1]');
+    expect(hint).toContain('SPA / native apps may also use a private scheme with a period');
+    expect(hint).toContain('any port on 127.0.0.1 and [::1]');
+  });
+
   it('marks a missing type and an empty name', async () => {
     const res = await post('/console/apps', { ...demoForm, type: 'x', name: '' }).expect(400);
     expect(res.text).toContain('id="type-error"');

@@ -29,7 +29,7 @@
   <label for="redirectUris">Redirect URIs</label>
   <textarea id="redirectUris" name="redirectUris" rows="3" spellcheck="false" autocapitalize="off" {{#if errors.redirectUris}}aria-invalid="true" aria-describedby="redirectUris-error redirectUris-hint"{{else}}aria-describedby="redirectUris-hint"{{/if}}>{{values.redirectUris}}</textarea>
   {{#if errors.redirectUris}}<p class="error" id="redirectUris-error">{{errors.redirectUris}}</p>{{/if}}
-  <p class="hint" id="redirectUris-hint">One per line. Required for Web and SPA / native apps; service apps do not use it. Matched exactly: https, or http on a loopback host.</p>
+  <p class="hint" id="redirectUris-hint">One per line. Required for Web and SPA / native apps; service apps do not use it. Matched exactly: https, or http on localhost, 127.0.0.1 or [::1]. SPA / native apps may also use a private scheme with a period, such as com.example.app:/callback, and any port on 127.0.0.1 and [::1].</p>
 </div>
 <div class="field">
   <label for="postLogoutRedirectUris">Post-logout redirect URIs</label>
