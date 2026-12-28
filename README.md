@@ -154,15 +154,18 @@ The comments at the top of [compose.yaml](compose.yaml) say what to change. In s
 
 - **HTTPS.** Put a reverse proxy in front, and set `AUTHOR_ISSUER` to the public `https://` address.
   The server does not start with an `http` issuer, except on localhost.
+- **HSTS and health.** `author` does not send the HSTS header, so let the proxy do it. `/healthz`
+  answers 200 while Postgres answers, and 503 when it does not.
 - **`TRUST_PROXY_HOPS`** is the number of proxies in front. With 0 behind a proxy, all visitors share
   one address, and one limit of 10 logins a minute. With a number too high, a visitor can choose the
   address that the limits see.
 - **Your own KEK** (key encryption key). It seals the signing keys and the secret behind the password
   hashes. Make it before the first start, because it cannot be changed later, and keep it outside of
-  this folder. Then mount the file and point `KEK_FILE` to it:
+  this folder. The command below never overwrites a key that is there. Then mount the file and
+  point `KEK_FILE` to it:
 
   ```sh
-  (umask 077; openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' > ~/author-kek)
+  (umask 077; set -C; openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' > ~/author-kek)
   ```
 
   Only on Linux, give the file to the user with id 1000, which the server runs as. Do not do this with
@@ -202,6 +205,8 @@ The comments at the top of [compose.yaml](compose.yaml) say what to change. In s
   stolen token, and the person has to go through the login again.
 - An account takes 10 login attempts in 15 minutes. So somebody else can keep you from signing in for
   that time. Sessions that are open go on.
+- Everybody behind one address, such as an office, shares 10 logins a minute, right or wrong, and 60
+  requests a minute to `/authorize`: one for each time that an app asks for a login.
 - If the connection to Postgres is lost just when a key rotation is saved, the server signs nothing
   until it has read the keys again: up to 60 seconds after Postgres can be reached.
 - A temporary password does not expire. It has to be changed at the first login.
