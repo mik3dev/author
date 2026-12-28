@@ -5,7 +5,7 @@
 <form class="panel danger-zone" method="post" action="/console/users/{{user.id}}/reset-password" hx-sync="this:drop">
   {{#if self}}
   <p>This is your own account. You get a temporary password, shown to you once. Your current password stops working, your other sessions and your app sign-ins are closed.</p>
-  <p><strong>You stay signed in here until you say that you have copied it</strong>, and then sign in with it. If the page with the password is lost, reset it again.</p>
+  <p><strong>You stay signed in here until you say that you have copied it</strong>, and then sign in with it. If the page with the password is lost, reset it again within 5 minutes.</p>
   {{else}}
   <p><strong>{{user.name}}</strong> (<code>{{user.email}}</code>) gets a temporary password, shown to you once. The current password stops working, and every session and app sign-in of theirs is closed.</p>
   {{/if}}

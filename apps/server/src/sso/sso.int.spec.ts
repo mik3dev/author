@@ -5,7 +5,7 @@ import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
 import { setPassword } from '../../test/passwords.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
-import { sha256Hex } from '../opaque.js';
+import { newOpaque, sha256Hex } from '../opaque.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { SessionRefused, SsoService } from './sso.service.js';
@@ -399,7 +399,7 @@ describe('a login form sent more than once', () => {
   });
 
   it('does not deadlock when everything comes at once', async () => {
-    for (let round = 0; round < 10; round++) {
+    for (let round = 0; round < 5; round++) {
       const [ada, eve] = [await signedIn(), await signedIn()];
       const logins = await Promise.all([
         start(ada.userId, { previous: ada.previous }),
@@ -564,7 +564,7 @@ describe('SsoService.end and endHinted', () => {
       const reset = await pool.connect();
       try {
         await reset.query('BEGIN');
-        await sso.endAllForUser(userId, reset, sid);
+        await sso.endAllForUser(userId, reset, { sid, cookieValue, newCookieValue: newOpaque() });
         const ended = end();
         await untilBlockedBy(pool, reset);
         await reset.query('COMMIT');

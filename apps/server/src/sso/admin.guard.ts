@@ -16,7 +16,7 @@ import { readSsoCookie } from './cookie.js';
 import { SsoService } from './sso.service.js';
 
 /** What a route behind `AdminGuard` receives. */
-export type AdminRequest = Request & { admin: User; adminSid: string };
+export type AdminRequest = Request & { admin: User; adminSid: string; adminCookie: string };
 
 /** Global: every route needs a signed-in admin, unless the library's `@Public()` marks it. */
 @Injectable()
@@ -40,14 +40,19 @@ export class AdminGuard implements CanActivate {
     if (!found.user.isAdmin) throw new ForbiddenException();
     request.admin = found.user;
     request.adminSid = found.sid;
+    request.adminCookie = found.cookie;
     return true;
   }
 
   /** Read on every request, so that a demotion or a block takes effect at once. */
-  private async signedIn(request: Request): Promise<{ user: User; sid: string } | undefined> {
-    const session = await this.sso.find(readSsoCookie(request, this.config));
+  private async signedIn(
+    request: Request,
+  ): Promise<{ user: User; sid: string; cookie: string } | undefined> {
+    const cookie = readSsoCookie(request, this.config);
+    if (cookie === undefined) return undefined;
+    const session = await this.sso.find(cookie);
     const user = session && (await this.users.findById(session.userId));
     if (session === undefined || user === undefined || user.disabled) return undefined;
-    return { user, sid: session.sid };
+    return { user, sid: session.sid, cookie };
   }
 }

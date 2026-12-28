@@ -12,6 +12,7 @@ import {
   refreshFamiliesOf,
   type Scene,
 } from '../../test/token-client.js';
+import { newOpaque } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
 import { CodeStore } from '../tokens/code-store.js';
 
@@ -50,7 +51,9 @@ async function duringOwnReset(scene: SignedIn, send: typeof asked | typeof confi
   const reset = await server.pool.connect();
   try {
     await reset.query('BEGIN');
-    await sso.endAllForUser(scene.grant.userId, reset, scene.session.sid);
+    const { cookieValue, session, grant } = scene;
+    const kept = { sid: session.sid, cookieValue, newCookieValue: newOpaque() };
+    await sso.endAllForUser(grant.userId, reset, kept);
     const answer = send(scene).then(res => res);
     await untilBlockedBy(server.pool, reset);
     await reset.query('COMMIT');

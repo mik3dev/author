@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Inject,
   Param,
   Post,
   Query,
@@ -12,11 +13,14 @@ import {
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import type { Response } from 'express';
 import type { PoolClient } from 'pg';
+import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { logEvent } from '../events.js';
 import { PageException } from '../http/error-pages.filter.js';
 import { formField } from '../http/params.js';
+import { newOpaque } from '../opaque.js';
 import type { AdminRequest } from '../sso/admin.guard.js';
-import { SsoService } from '../sso/sso.service.js';
+import { setSsoCookie } from '../sso/cookie.js';
+import { type KeptSession, SsoService } from '../sso/sso.service.js';
 import { type User, UsersRepository } from '../users/users.repository.js';
 import { consolePages, pushUrl } from './page.js';
 import {
@@ -85,6 +89,7 @@ export class UsersController {
     private readonly users: UsersRepository,
     private readonly sso: SsoService,
     private readonly passwords: PasswordService,
+    @Inject(SERVER_CONFIG) private readonly config: Pick<ServerConfig, 'secureCookies'>,
   ) {}
 
   @Get()
@@ -182,14 +187,18 @@ export class UsersController {
       return render(stay, 'user-reset', page);
     }
     const { password, passwordHash } = await this.temporaryPassword();
-    // One's own session stays: if this answer is lost, another reset repairs it.
-    const kept = user.id === req.admin.id ? req.adminSid : undefined;
+    // One's own session stays, with a new cookie: if this answer is lost, another reset repairs it.
+    const kept: KeptSession | undefined =
+      user.id === req.admin.id
+        ? { sid: req.adminSid, cookieValue: req.adminCookie, newCookieValue: newOpaque() }
+        : undefined;
     const end = this.endAll(user, kept);
     if (!(await this.users.resetPassword(user.id, user.passwordHash, passwordHash, end))) {
       const current = await this.existing(user.id);
       const refusal = `The password of ${current.name} was changed meanwhile, so nothing was done. Try again.`;
       return detailPage(res.status(409), req, current, { refusal });
     }
+    if (kept !== undefined) setSsoCookie(res, this.config, kept.newCookieValue);
     audit(req, 'user.reset-password', user.id);
     const changed = { ...user, mustChangePassword: true };
     detailPage(stay, req, changed, { title: 'Temporary password', password });
@@ -234,9 +243,9 @@ export class UsersController {
     });
   }
 
-  /** Every session but `keptSid`, refresh token and unused code, in the transaction of the change. */
-  private endAll({ id }: User, keptSid?: string): (client: PoolClient) => Promise<void> {
-    return client => this.sso.endAllForUser(id, client, keptSid);
+  /** Every session but `kept`, refresh token and unused code, in the transaction of the change. */
+  private endAll({ id }: User, kept?: KeptSession): (client: PoolClient) => Promise<void> {
+    return client => this.sso.endAllForUser(id, client, kept);
   }
 
   private async temporaryPassword(): Promise<{ password: string; passwordHash: string }> {

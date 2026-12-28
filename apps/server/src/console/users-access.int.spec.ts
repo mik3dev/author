@@ -260,6 +260,79 @@ describe('resetting a password', () => {
     await users.setAdmin(account.id, false);
   });
 
+  describe('and the cookie of the session that asked', () => {
+    const MINUTES = 60_000;
+    const later = (ms: number) => vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + ms });
+    afterEach(async () => {
+      vi.useRealTimers();
+      await server.pool.query('UPDATE users SET is_admin = false WHERE id <> $1', [ada.id]);
+    });
+    const cookieOf = (res: { headers: Record<string, unknown> }): string =>
+      /^author=[^;]+/.exec(String(res.headers['set-cookie']))![0];
+
+    /** An administrator, as somebody who only has the cookie. */
+    async function withCookie() {
+      const account = await addAccount(server, { isAdmin: true });
+      const cookie = cookieOf(await login(openBrowser(server), account).expect(303));
+      const send = (value: string, form: object) =>
+        act(account, 'reset-password', form, openBrowser(server).set('cookie', value));
+      const reset = async (value: string) =>
+        cookieOf(await send(value, { confirm: 'yes' }).expect(200, TEMPORARY));
+      const opens = async (value: string) =>
+        (await openBrowser(server).get(pathOf(account)).set('cookie', value)).status === 200;
+      return { account, cookie, reset, opens };
+    }
+
+    it('replaces it, and the old one opens the session for 5 minutes', async () => {
+      const { cookie, reset, opens } = await withCookie();
+      const next = await reset(cookie);
+      expect(next).not.toBe(cookie);
+      expect(await opens(next)).toBe(true);
+      later(5 * MINUTES - 1000);
+      expect(await opens(cookie)).toBe(true);
+      later(1000);
+      expect(await opens(cookie)).toBe(false);
+      expect(await opens(next)).toBe(true);
+    });
+
+    it('lets who lost the answer reset again with the old one, which gets no more time', async () => {
+      const { cookie, reset, opens } = await withCookie();
+      const lost = await reset(cookie);
+      later(3 * MINUTES);
+      const next = await reset(cookie);
+      expect(await opens(lost)).toBe(false);
+      expect(await opens(next)).toBe(true);
+      expect(await opens(cookie)).toBe(true);
+      later(2 * MINUTES);
+      expect(await opens(cookie)).toBe(false);
+      expect(await opens(next)).toBe(true);
+    });
+
+    it('forgets the old one when the new one comes back', async () => {
+      const { cookie, reset, opens } = await withCookie();
+      const next = await reset(cookie);
+      const last = await reset(next);
+      expect(await opens(cookie)).toBe(false);
+      expect(await opens(next)).toBe(true);
+      expect(await opens(last)).toBe(true);
+    });
+
+    it('lets the old one end the session, also after that time', async () => {
+      const { cookie, reset, opens } = await withCookie();
+      const next = await reset(cookie);
+      later(6 * MINUTES);
+      await openBrowser(server).post('/logout').set('cookie', cookie).expect(200);
+      expect(await opens(next)).toBe(false);
+    });
+
+    it('gives no time to a cookie that a login replaced', async () => {
+      const { account, cookie, opens } = await withCookie();
+      const next = cookieOf(await login(openBrowser(server).set('cookie', cookie), account));
+      expect(await opens(cookie)).toBe(false);
+      expect(await opens(next)).toBe(true);
+    });
+  });
+
   it('ends every session once the administrator says the password is copied', async () => {
     const { account, browser } = await signedIn({ isAdmin: true });
     const sidOf = async (): Promise<string[]> => {
@@ -269,8 +342,7 @@ describe('resetting a password', () => {
     const before = await sidOf();
     const res = await act(account, 'reset-password', { confirm: 'yes' }, browser).expect(200);
     const password = TEMPORARY.exec(res.text)![1]!;
-    // The same cookie, under a new sid: what was being issued under the old one is refused.
-    expect(res.headers['set-cookie']).toBeUndefined();
+    // Under a new sid: what was being issued under the old one is refused.
     expect(await sidOf()).toHaveLength(1);
     expect(await sidOf()).not.toEqual(before);
     expect(res.text).toMatch(

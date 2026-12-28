@@ -29,6 +29,14 @@ interface StoredWith {
   credentialHash: string | null;
 }
 
+/** The session of an administrator who resets their own password: it goes on with a new cookie. */
+export interface KeptSession {
+  sid: string;
+  /** The cookie that the request came with. */
+  cookieValue: string;
+  newCookieValue: string;
+}
+
 /** Whose session it was. */
 export interface EndedSession {
   userId: string;
@@ -56,13 +64,18 @@ interface BrowserSessions {
 /** The user was disabled, or their password replaced, since the login read them. */
 export class SessionRefused extends UnauthorizedException {}
 
-/** The session to keep was ended, renewed or restricted by another request, or has expired. */
+/** The session to keep was ended, changed or restricted by another request, or has expired. */
 export class SessionChanged extends ConflictException {}
 
 // Enough to choose a password; a temporary one is known to somebody else.
 const RESTRICTED_MS = 15 * 60_000;
+// Long enough to ask again when an answer did not arrive.
+const REPLACED_COOKIE_MS = 5 * 60_000;
 const AMR = ['pwd'];
 const COLUMNS = `s.sid, s.user_id AS "userId", s.auth_time_ms AS "authTimeMs", s.amr, s.restricted`;
+/** The cookie $1 opens the session at the time $2. */
+const OPENS = `(cookie_hash = $1 OR previous_cookie_hash = $1 AND previous_cookie_until > $2)
+  AND expires_at > $2`;
 
 /**
  * Ends sessions with what was issued under them, all or nothing. Used codes stay: they are how a
@@ -124,19 +137,38 @@ async function lockBrowser(
 }
 
 /**
- * A new sid for a session that goes on, with its cookie. So whatever is being issued under the old
- * one finds no session and is refused, like after a logout. Not DELETE and INSERT: see `insert`.
+ * A new sid and a new cookie for a session that goes on. So whatever is being issued under the old
+ * sid finds no session and is refused, like after a logout. Not DELETE and INSERT: see `insert`.
  * Throws when there is no such live, full session any more: going on would end every other session of
  * the user and keep nothing.
+ *
+ * Somebody else may have a copy of the old cookie, and that may be why the password is reset. It
+ * still opens the session for 5 minutes, because it is all that the administrator has when the answer
+ * is lost: with it they can reset again, which is what the session is kept for. Doing that gives it
+ * no more time.
  */
-async function renewSid(client: PoolClient, userId: string, sid: string): Promise<string> {
+async function renew(
+  client: PoolClient,
+  userId: string,
+  { sid, cookieValue, newCookieValue }: KeptSession,
+): Promise<string> {
   const renewed = randomUUID();
-  // Only one that still opens something: it may have expired, or a login in the same browser may
-  // have restricted it, while the new password was being hashed.
+  const now = Date.now();
+  // Only one that this cookie still opens: it may have expired, or a login in the same browser may
+  // have restricted it or replaced the cookie, while the new password was being hashed.
   const { rowCount } = await client.query(
-    `UPDATE sso_sessions SET sid = $3
-      WHERE sid = $1 AND user_id = $2 AND NOT restricted AND expires_at > $4`,
-    [sid, userId, renewed, Date.now()],
+    `UPDATE sso_sessions SET sid = $3, cookie_hash = $4, previous_cookie_hash = $1,
+            previous_cookie_until = CASE cookie_hash WHEN $1 THEN $5 ELSE previous_cookie_until END
+      WHERE ${OPENS} AND sid = $6 AND user_id = $7 AND NOT restricted`,
+    [
+      sha256Hex(cookieValue),
+      now,
+      renewed,
+      sha256Hex(newCookieValue),
+      now + REPLACED_COOKIE_MS,
+      sid,
+      userId,
+    ],
   );
   if (rowCount !== 1) throw new SessionChanged();
   return renewed;
@@ -259,16 +291,16 @@ export class SsoService {
 
   /**
    * With every refresh token of the user, also those that outlived their session, and every unused
-   * code. With `db`, as part of its transaction. The session `keptSid` stays, under a new sid, and
-   * nothing that was issued under it.
+   * code. With `db`, as part of its transaction. The session `kept` stays, under a new sid and with
+   * its new cookie, and nothing that was issued under it.
    */
-  endAllForUser(userId: string, db?: PoolClient, keptSid?: string): Promise<void> {
+  endAllForUser(userId: string, db?: PoolClient, kept?: KeptSession): Promise<void> {
     const run = async (client: PoolClient): Promise<void> => {
       // The user first, like `start`: a login that is starting commits, and its session ends too.
       await client.query('SELECT FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
-      const kept = keptSid === undefined ? null : await renewSid(client, userId, keptSid);
+      const keptSid = kept === undefined ? null : await renew(client, userId, kept);
       const revoke = () => this.refreshTokens.revokeSubject(userId, client);
-      await endWhere(client, 'user_id', [userId], revoke, kept);
+      await endWhere(client, 'user_id', [userId], revoke, keptSid);
     };
     return db === undefined ? inTransaction(this.pool, run) : run(db);
   }
@@ -308,6 +340,7 @@ export class SsoService {
        ON CONFLICT (sid) DO UPDATE SET
          cookie_hash = EXCLUDED.cookie_hash,
          previous_cookie_hash = EXCLUDED.previous_cookie_hash,
+         previous_cookie_until = NULL,
          auth_time_ms = EXCLUDED.auth_time_ms,
          amr = EXCLUDED.amr,
          restricted = EXCLUDED.restricted,
@@ -337,7 +370,7 @@ export class SsoService {
     const { rows } = await this.pool.query<T>(
       `SELECT ${columns}
          FROM sso_sessions s JOIN users u ON u.id = s.user_id
-        WHERE s.cookie_hash = $1 AND s.expires_at > $2 AND s.restricted = $3 AND NOT u.disabled`,
+        WHERE ${OPENS} AND s.restricted = $3 AND NOT u.disabled`,
       [sha256Hex(cookieValue), Date.now(), restricted],
     );
     return rows[0];

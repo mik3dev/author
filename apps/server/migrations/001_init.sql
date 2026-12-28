@@ -31,18 +31,20 @@ CREATE TABLE apps (
 );
 
 CREATE TABLE sso_sessions (
-  sid                  uuid PRIMARY KEY,
+  sid                   uuid PRIMARY KEY,
   -- A login form sent twice makes two sessions, and the browser keeps the cookie of one of them.
   -- They have the same browser_id, and end together.
-  browser_id           uuid NOT NULL,
-  cookie_hash          text NOT NULL UNIQUE,
-  previous_cookie_hash text, -- the cookie that a login replaced: it only leads to what has to end
-  user_id              uuid NOT NULL REFERENCES users ON DELETE CASCADE,
-  auth_time_ms         double precision NOT NULL,
-  amr                  text[] NOT NULL,
-  restricted           boolean NOT NULL DEFAULT false,
-  credential_hash      text, -- SHA-256 hex of the password_hash that opened a restricted session
-  expires_at           double precision NOT NULL,
+  browser_id            uuid NOT NULL,
+  cookie_hash           text NOT NULL UNIQUE,
+  previous_cookie_hash  text, -- the cookie that this one replaced: it leads to what has to end
+  -- Until then it also opens the session. Only after a reset of one's own password.
+  previous_cookie_until double precision,
+  user_id               uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+  auth_time_ms          double precision NOT NULL,
+  amr                   text[] NOT NULL,
+  restricted            boolean NOT NULL DEFAULT false,
+  credential_hash       text, -- SHA-256 hex of the password_hash that opened a restricted session
+  expires_at            double precision NOT NULL,
   CONSTRAINT sso_sessions_restricted_has_credential
     CHECK (restricted = (credential_hash IS NOT NULL))
 );

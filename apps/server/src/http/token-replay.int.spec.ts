@@ -14,7 +14,8 @@ import {
 } from '../../test/token-client.js';
 import { AppsService } from '../apps/apps.service.js';
 import { prune } from '../db/prune.js';
-import { SsoService } from '../sso/sso.service.js';
+import { newOpaque } from '../opaque.js';
+import { type KeptSession, SsoService } from '../sso/sso.service.js';
 import { CodeStore } from '../tokens/code-store.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import { PgTokenRevocationStore } from '../tokens/pg-token-revocation.store.js';
@@ -191,9 +192,9 @@ describe('a change that lands while the code is being exchanged', () => {
   const apps = () => server.app.get(AppsService);
   const users = () => server.app.get(UsersRepository);
   const endAll =
-    ({ userId }: Scene['grant'], keptSid?: string) =>
+    ({ userId }: Scene['grant'], kept?: KeptSession) =>
     (client: PoolClient) =>
-      server.app.get(SsoService).endAllForUser(userId, client, keptSid);
+      server.app.get(SsoService).endAllForUser(userId, client, kept);
   const edit =
     (changes: Partial<Scene['input']>): Change =>
     ({ app, input }) =>
@@ -208,8 +209,10 @@ describe('a change that lands while the code is being exchanged', () => {
     ],
     [
       "a reset of one's own password",
-      ({ grant }) =>
-        users().resetPassword(grant.userId, 'hash', 'temporary', endAll(grant, grant.sid)),
+      ({ grant, cookieValue }) => {
+        const kept = { sid: grant.sid, cookieValue, newCookieValue: newOpaque() };
+        return users().resetPassword(grant.userId, 'hash', 'temporary', endAll(grant, kept));
+      },
     ],
     ['a disabled app', ({ app }) => apps().setDisabled(app.clientId, true)],
     ['a deleted app', ({ app }) => apps().delete(app.clientId)],
