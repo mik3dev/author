@@ -1,0 +1,93 @@
+import { expect } from '@playwright/test';
+import { AUTHOR, compose, test } from './stack.js';
+import {
+  createAdministrator,
+  expectSignedIn,
+  press,
+  registerDemo,
+  signIn,
+  testLogin,
+  valueOf,
+} from './steps.js';
+
+test('from nothing to a working login', async ({ page, setupCode }) => {
+  await createAdministrator(page, setupCode);
+  const app = await registerDemo(page);
+  await testLogin(page, app); // asks for nothing: the console has signed this browser in
+  await expectSignedIn(page);
+
+  await press(page, 'Call API');
+  await expect(valueOf(page, 'Status')).toHaveText('200');
+
+  const accessToken = page
+    .locator('section')
+    .filter({ has: page.getByRole('heading', { name: 'Access token' }) });
+  const before = await accessToken.innerText();
+  await press(page, 'Refresh token');
+  await expect(page.getByRole('status')).toContainText('Refreshed at');
+  expect(await accessToken.innerText()).not.toBe(before);
+  await press(page, 'Call API');
+  await expect(valueOf(page, 'Status')).toHaveText('200');
+
+  const endSession = page.waitForRequest(request =>
+    request.url().startsWith(`${AUTHOR}/end-session?`),
+  );
+  await press(page, 'Log out');
+  await endSession;
+  await expect(page.getByRole('heading', { name: 'Test a login' })).toBeVisible();
+  await expect(page.getByRole('status')).toHaveText('You are logged out.');
+
+  // author has ended its session too: it asks for the password again.
+  await testLogin(page, app);
+  await expect(page.getByText('to continue to Demo')).toBeVisible();
+  await signIn(page);
+  await expectSignedIn(page);
+});
+
+test('everything survives down and up', async ({ page, context, setupCode }) => {
+  test.setTimeout(120_000); // starts the stack a second time
+  await createAdministrator(page, setupCode);
+  const app = await registerDemo(page);
+
+  await compose('down'); // without -v: the volumes stay
+  await compose('up', '--wait');
+
+  await page.goto(`${AUTHOR}/console`); // the session is still good
+  await expect(page.getByRole('row', { name: app.clientId })).toContainText('Demo');
+
+  await context.clearCookies();
+  await testLogin(page, app);
+  await signIn(page);
+  await expectSignedIn(page);
+});
+
+test.describe('without JavaScript', () => {
+  test.use({ javaScriptEnabled: false });
+
+  test('setup, the console and a login work', async ({ page, setupCode }) => {
+    await createAdministrator(page, setupCode);
+    const app = await registerDemo(page);
+    await page.goto(`${AUTHOR}/console`);
+    await press(page, 'Sign out');
+    await expect(page.getByRole('heading', { name: 'You are signed out' })).toBeVisible();
+    await testLogin(page, app);
+    await expect(page.getByText('to continue to Demo')).toBeVisible();
+
+    // The page after the form goes on by itself, also without JavaScript. That one time the browser
+    // gets a 204, which makes it stay, to see that the link works too.
+    let wentOn = false;
+    await page.route(
+      url => url.pathname === '/login' && url.searchParams.has('request'),
+      async route => {
+        await route.fulfill({ status: 204 });
+        wentOn = true;
+      },
+      { times: 1 },
+    );
+    await signIn(page);
+    await expect(page.getByRole('heading', { name: 'You are signed in' })).toBeVisible();
+    await expect.poll(() => wentOn, 'the page goes on by itself').toBe(true);
+    await page.getByRole('link', { name: 'Continue' }).click();
+    await expectSignedIn(page);
+  });
+});
