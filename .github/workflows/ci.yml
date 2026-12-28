@@ -8,10 +8,11 @@ on:
 permissions:
   contents: read
 
-# A new push replaces the run of the one before it.
+# In a pull request, a new push stops the run of the one before it. On main a run that has started
+# goes on to its end, and of the ones that wait for it only the newest stays.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # pnpm comes from the corepack of Node, as in the Dockerfile: the version of `packageManager`, and
 # no action of a third party.
