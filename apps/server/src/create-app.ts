@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { NestFactory } from '@nestjs/core';
-import type { NestExpressApplication } from '@nestjs/platform-express';
+import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module.js';
 import { AppsRepository } from './apps/apps.repository.js';
@@ -18,12 +18,28 @@ const BODY_LIMIT = '10kb';
 const VIEWS = join(import.meta.dirname, '..', 'views');
 const PUBLIC = join(import.meta.dirname, '..', 'public');
 
+// Docker kills the process 10 seconds after asking it to stop.
+const CLOSE_GRACE_MS = 5000;
+
 const PARTIALS = ['app-fields', 'error-summary'];
 
 /** hbs has no types: the instance that Express renders with, for its partials. */
 const hbs = createRequire(import.meta.url)('hbs') as {
   registerPartial(name: string, source: string): void;
 };
+
+/**
+ * Closing waits for the requests under way, and also for connections that never sent one, which may
+ * last for ever. After a time it closes whatever is still open. Nest's `forceCloseConnections` does
+ * not wait: it cuts the requests too.
+ */
+class GracefulAdapter extends ExpressAdapter {
+  override async close(): Promise<void> {
+    const timer = setTimeout(() => this.httpServer.closeAllConnections(), CLOSE_GRACE_MS);
+    await super.close();
+    clearTimeout(timer);
+  }
+}
 
 /** Tells the templates that htmx asked: what it swaps in has to take the focus itself. */
 function markBoosted(req: Request, res: Response, next: NextFunction): void {
@@ -59,7 +75,8 @@ export async function createApp(
   let app: NestExpressApplication;
   try {
     await migrate(pool);
-    app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(config, pool), {
+    const module = AppModule.forRoot(config, pool);
+    app = await NestFactory.create<NestExpressApplication>(module, new GracefulAdapter(), {
       ...options,
       abortOnError: false, // boot errors reject instead of aborting the process
       bodyParser: false, // Nest's defaults allow 100 kb: only the capped parser below

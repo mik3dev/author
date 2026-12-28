@@ -1,3 +1,6 @@
+import { once } from 'node:events';
+import { type AddressInfo, connect } from 'node:net';
+import { setTimeout } from 'node:timers/promises';
 import { keyStoreResolver, verifyJwt } from '@mik3dev/auth-crypto';
 import { generateKek } from '@mik3dev/auth-envelope';
 import { AuthenticationService } from '@mik3dev/nestjs-auth';
@@ -7,6 +10,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Pool } from 'pg';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { untilBlockedBy } from '../test/locks.js';
 import { testConfig } from '../test/test-config.js';
 import { usePgTestDb } from '../test/test-db.js';
 import type { ServerConfig } from './config.js';
@@ -165,6 +169,52 @@ describe('createApp and the library modules', () => {
     await expect(boot({ ...config, kek: generateKek('aes-kw').key })).rejects.toThrow(
       'the KEK does not open the keys stored in the database',
     );
+  });
+});
+
+describe('closing the app', () => {
+  it('lets a request under way end, and does not wait for a connection that says nothing', async () => {
+    const url = await db.freshUrl();
+    const app = await createApp(testConfig(url), { logger: false });
+    await app.listen(0, '127.0.0.1');
+    const { port } = app.getHttpServer().address() as AddressInfo;
+    const other = new Pool({ connectionString: url });
+    const holder = await other.connect();
+    const silent = connect(port, '127.0.0.1');
+    const halfway = connect(port, '127.0.0.1');
+    try {
+      await Promise.all([once(silent, 'connect'), once(halfway, 'connect')]);
+      halfway.write('GET /healthz HTTP/1.1\r\n');
+      const cut = Promise.all([once(silent, 'close'), once(halfway, 'close')]);
+
+      await holder.query('BEGIN; LOCK TABLE users');
+      const answer = fetch(`http://127.0.0.1:${port}/login`, { redirect: 'manual' });
+      await untilBlockedBy(other, holder);
+      const start = Date.now();
+      const closed = app.close();
+      await setTimeout(1000);
+      await holder.query('COMMIT');
+
+      expect((await answer).headers.get('location')).toBe('/setup');
+      expect(silent.destroyed).toBe(false);
+      await Promise.all([closed, cut]);
+      expect(Date.now() - start).toBeLessThan(9000); // Docker kills it after 10 seconds
+    } finally {
+      silent.destroy();
+      halfway.destroy();
+      holder.release(true);
+      await other.end();
+    }
+  });
+
+  it('is immediate when nothing is open', async () => {
+    const app = await createApp(testConfig(await db.freshUrl()), { logger: false });
+    await app.listen(0, '127.0.0.1');
+    const { port } = app.getHttpServer().address() as AddressInfo;
+    await (await fetch(`http://127.0.0.1:${port}/healthz`)).text(); // leaves its connection idle
+    const start = Date.now();
+    await app.close();
+    expect(Date.now() - start).toBeLessThan(4000);
   });
 });
 
