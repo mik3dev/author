@@ -89,9 +89,14 @@ class HealthController {
 }
 
 // Per address. Applied only where a route asks for ThrottlerGuard; the login routes set their own
-// numbers. No rate-limit headers: they would tell which limit was hit.
+// numbers. No rate-limit headers: they would tell which limit was hit. A home connection commonly
+// gets an IPv6 /56, so that is one address: by the default /64 it would have 256 budgets.
 const throttlerModule = (): DynamicModule =>
-  ThrottlerModule.forRoot({ setHeaders: false, throttlers: [{ ttl: 60_000, limit: 5 }] });
+  ThrottlerModule.forRoot({
+    setHeaders: false,
+    ipv6SubnetPrefix: 56,
+    throttlers: [{ ttl: 60_000, limit: 5 }],
+  });
 
 // Global guards run in the order listed: a forged post is refused before the session is read.
 // Rate limits are route guards, which Nest runs later, but only public routes have them, and

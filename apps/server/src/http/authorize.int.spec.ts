@@ -265,15 +265,15 @@ describe('/authorize', () => {
     await open().get(authorizeUrl(app)).expect(303); // another address
   });
 
-  it('counts the addresses of one IPv6 /64 as one', async () => {
+  it('counts the addresses of one IPv6 /56, which is what a home gets, as one', async () => {
     const from = (address: string) =>
       open().get(authorizeUrl(app)).set('x-forwarded-for', address).redirects(0);
     for (let i = 0; i < 30; i++) {
-      await from('2001:db8:1:2::1').expect(303);
-      await from(`2001:db8:1:2:${i.toString(16)}:ffff:0:9`).expect(303);
+      await from('2001:db8:1:200::1').expect(303);
+      await from(`2001:db8:1:2${(i + 1).toString(16).padStart(2, '0')}:ffff::9`).expect(303);
     }
-    await from('2001:db8:1:2:abcd::').expect(429);
-    await from('2001:db8:1:3::1').expect(303);
+    await from('2001:db8:1:2ff:abcd::').expect(429);
+    await from('2001:db8:1:300::1').expect(303);
   });
 });
 
