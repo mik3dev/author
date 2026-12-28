@@ -4,8 +4,9 @@
 send people there to sign in. It speaks OAuth 2.1 and the core of OpenID Connect, for one
 organization.
 
-It was built to find the gaps in a library: [`@mik3dev/nestjs-auth`](https://github.com/mik3dev/nestjs-authentication-module), authentication for
-NestJS. Building it found 22, all written down in [docs/library-gaps.md](docs/library-gaps.md).
+It was built to find the gaps in [`@mik3dev/nestjs-auth`](https://github.com/mik3dev/nestjs-authentication-module), an
+authentication library for NestJS by the same person. It found 22, all written down in
+[docs/library-gaps.md](docs/library-gaps.md), and the library has [fixed most of them](#why-it-exists).
 
 It is not a finished product: nobody has audited it, certified it or used it in production.
 
@@ -30,7 +31,7 @@ The first start downloads two images and builds two more. `author` is ready when
    find it again, run this in the same folder, in another terminal:
 
    ```sh
-   docker compose logs author | grep 'Setup code'
+   docker compose logs author | grep 'Setup code' | tail -1
    ```
 
    For this test you can be `Ada Lovelace`, with the email `ada@example.com` and the password
@@ -60,11 +61,15 @@ The first start downloads two images and builds two more. `author` is ready when
    - **Refresh token** replaces the access token and the refresh token.
    - **Log out** ends the session in the demo and in `author`. The next login asks for the password.
 
-The first command stops it, and your data stays for the next `docker compose up`. The second one also
-**deletes everything**, with no way back: users, apps, keys and the generated secrets.
+To stop it, and keep your data for the next `docker compose up`:
 
 ```sh
 docker compose down
+```
+
+To **delete everything**, with no way back (users, apps, keys and the generated secrets):
+
+```sh
 docker compose down -v
 ```
 
@@ -74,19 +79,19 @@ The library signs, checks and rotates tokens, hashes passwords and seals keys. A
 something it was not designed for, so it is a good way to find what is missing or wrong. `author`
 installs the library from npm, like any other user.
 
-[The table of gaps](docs/library-gaps.md) has 22 rows, each with its evidence and its outcome. 18 are
-reported to the library, in the issues [#48](https://github.com/mik3dev/nestjs-authentication-module/issues/48) to [#55](https://github.com/mik3dev/nestjs-authentication-module/issues/55). One is fixed there already, two are not
-the library's job, and one would be a new package. Three examples:
+[The table of gaps](docs/library-gaps.md) has 22 rows, each with its evidence and its outcome. 18 were
+reported to the library, in the issues [#48](https://github.com/mik3dev/nestjs-authentication-module/issues/48) to [#55](https://github.com/mik3dev/nestjs-authentication-module/issues/55). By
+version `1.0.0-alpha.5`, on 28 December 2026, the library had fixed 13 of the 22, 2 more in part, and
+4 not. The other 3 are not its job, or would be a new package. Three examples:
 
-- **G3:** a refresh token is used up before anybody can check which app sent it.
-- **G5:** one key store cannot sign with Ed25519 and RS256, and OpenID Connect needs RS256.
-- **G18:** a token check without an audience accepts the tokens of any audience, with no error.
+- **G3**, fixed: a refresh token was used up before anybody could check which app sent it.
+- **G18**, fixed: a token check without an audience accepted the tokens of any audience, with no error.
+- **G5**, not fixed: one key store cannot sign with Ed25519 and RS256, and OpenID Connect needs RS256.
 
-The rule for workarounds: [a test](apps/server/test/library-gaps.spec.ts) pins what the library does
-today. The day the library changes, that test fails, and the workaround can go. 18 of the 22 rows have
-such a test. The other four have no library behavior to pin.
-
-`author` stays on version `1.0.0-alpha.3` for now: the next one breaks a workaround (G4).
+`author` itself still runs on `1.0.0-alpha.3`, with its workarounds. The next step is to upgrade it, and
+the tests will say what can go: for 18 of the rows, [a test](apps/server/test/library-gaps.spec.ts)
+pins what the code of the installed version does. When that changes, the test fails. The other four
+have no such code: G10, G11 and G13 are not in the library's scope, and G15 was in its examples.
 
 ## What it does
 
@@ -153,15 +158,18 @@ The comments at the top of [compose.yaml](compose.yaml) say what to change. In s
   one address, and one limit of 10 logins a minute. With a number too high, a visitor can choose the
   address that the limits see.
 - **Your own KEK** (key encryption key). It seals the signing keys and the secret behind the password
-  hashes. Make it before the first start, because it cannot be changed later. Mount the file, point
-  `KEK_FILE` to it, and let the user with id 1000 read it:
+  hashes. Make it before the first start, because it cannot be changed later, and keep it outside of
+  this folder. The server runs as the user with id 1000, who has to be able to read it. Then mount the
+  file and point `KEK_FILE` to it:
 
   ```sh
-  openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' > kek
+  (umask 077; openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' > ~/author-kek)
+  sudo chown 1000 ~/author-kek   # on Linux; Docker Desktop does not need it
   ```
 
-- **Back up the KEK and the database together.** With only one of them, no key or password works and the
-  server does not start. Keep the two copies apart, because whoever has both can sign tokens.
+- **Back up the KEK and the database together.** Neither is of use alone, and the server does not start
+  on a database without its KEK. Back up your own KEK, not the one that the `secrets` service still
+  makes. Keep the two copies apart, because whoever has both can sign tokens.
 - **Remove the `demo` service, and run one instance only.** The rate limits are in memory, and a second
   instance would not notice that the keys were rotated.
 - **Passwords** have 15 to 64 characters. No digits or symbols are asked for.
@@ -190,7 +198,7 @@ The comments at the top of [compose.yaml](compose.yaml) say what to change. In s
 - An account takes 10 login attempts in 15 minutes. So somebody else can keep you from signing in for
   that time. Sessions that are open go on.
 - If the connection to Postgres is lost just when a key rotation is saved, the server signs nothing
-  until it has read the keys again. That can take up to 60 seconds.
+  until it has read the keys again: up to 60 seconds after Postgres can be reached.
 - A temporary password does not expire. It has to be changed at the first login.
 - There is no OpenID conformance certification. The basic plan of the test suite sends no PKCE, and
   here PKCE is always mandatory ([more](docs/superpowers/specs/2026-12-26-author-v1-design.md#10-verification)).
@@ -214,6 +222,7 @@ password of the old one, in **Users**.
 docker compose exec postgres psql -U author -d author \
   -c "UPDATE users SET is_admin = false WHERE is_admin"
 docker compose restart author
+docker compose up -d --wait author
 docker compose logs author | grep 'Setup code' | tail -1
 ```
 
