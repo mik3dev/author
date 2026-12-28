@@ -10,6 +10,7 @@ import {
   verifyJwt,
   type VerifyOptions,
 } from '@mik3dev/auth-crypto';
+import { checkPassword, generatePassphrase } from '@mik3dev/auth-password';
 import {
   AuthenticationClientModule,
   AuthenticationModule,
@@ -17,6 +18,7 @@ import {
   type AuthModuleOptions,
   MemoryRefreshTokenStore,
 } from '@mik3dev/nestjs-auth';
+import { PasswordModule, PasswordService } from '@mik3dev/nestjs-auth/password';
 import {
   Controller,
   type DynamicModule,
@@ -124,6 +126,41 @@ describe('library gaps', () => {
     }
     expect(outage).toHaveProperty('cause', { name: 'KeyResolutionError' });
     expect(forged).not.toHaveProperty('cause.name', 'KeyResolutionError');
+  });
+
+  it('G21: a passphrase of 8 words can be refused by the default policy', async () => {
+    // With the library's list of 7776 words, 8 words and 7 separators are over 64 characters with
+    // probability 0.370. None of 100 is: 0.630^100, below 1e-20.
+    const made = Array.from({ length: 100 }, () => generatePassphrase({ words: 8 }));
+    const long = made.find(passphrase => passphrase.length > 64);
+    expect(long).toBeDefined();
+    expect(await checkPassword(long!)).toEqual({ ok: false, problems: ['too_long'] });
+  });
+
+  it('G22: nothing public says what the limits of the password policy are', async () => {
+    const app = await NestFactory.createApplicationContext(PasswordModule.register(), {
+      logger: false,
+    });
+    const passwords = app.get(PasswordService);
+    // The service keeps the policy private: no property, and only these methods.
+    expect(Object.keys(passwords)).toEqual([]);
+    expect(Object.getOwnPropertyNames(PasswordService.prototype).sort()).toEqual([
+      'check',
+      'constructor',
+      'generatePassphrase',
+      'generatePassword',
+      'hash',
+      'needsRehash',
+      'verify',
+      'verifyAndRehash',
+      'verifyDummy',
+    ]);
+    // A refusal names the problem, not the limit.
+    expect(await passwords.check('short')).toEqual({ ok: false, problems: ['too_short'] });
+    // And the package exports functions only, no constant or default options.
+    const exported = Object.values(await import('@mik3dev/auth-password'));
+    expect(exported.filter(value => typeof value !== 'function')).toEqual([]);
+    await app.close();
   });
 });
 
