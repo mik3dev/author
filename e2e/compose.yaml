@@ -1,0 +1,9 @@
+# Over compose.yaml, for the end-to-end tests: images of their own, so that a run on a branch does
+# not become the next `docker compose up` of the developer's stack, on the developer's data.
+services:
+  secrets:
+    image: author-e2e:local
+  author:
+    image: author-e2e:local
+  demo:
+    image: author-demo-e2e:local

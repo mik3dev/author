@@ -10,8 +10,9 @@ export const DEMO = 'http://localhost:3001';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 // A project of its own: a developer's data lives in the default one, `author`. And only the file
-// that everybody has, without a developer's compose.override.yaml.
-const COMPOSE = ['compose', '-p', 'author-e2e', '-f', 'compose.yaml'];
+// that everybody has, without a developer's compose.override.yaml. The second file gives its images
+// names of their own: the run does not replace those of that stack.
+const COMPOSE = ['compose', '-p', 'author-e2e', '-f', 'compose.yaml', '-f', 'e2e/compose.yaml'];
 
 const running = new Set<ChildProcess>();
 
