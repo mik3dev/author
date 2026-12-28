@@ -259,7 +259,7 @@ describe('/authorize', () => {
       await post().expect(303);
     }
     const before = await requestCount();
-    await browser.get(authorizeUrl(app)).expect(429, /Too many requests/);
+    await browser.get(authorizeUrl(app)).expect(429, /Wait 15 minutes, then try again\./);
     await post().expect(429);
     expect(await requestCount()).toBe(before);
     await open().get(authorizeUrl(app)).expect(303); // another address

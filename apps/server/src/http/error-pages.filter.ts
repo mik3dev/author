@@ -30,7 +30,8 @@ const TEXTS = new Map<number, PageText>([
   [409, { title: 'Nothing was done', text: 'Something changed meanwhile. Go back and try again.' }],
   [413, { title: 'Request too large', text: 'The data sent is too large.' }],
   [415, { title: 'Unsupported format', text: 'The server cannot read this kind of data.' }],
-  [429, { title: 'Too many requests', text: 'Try again later.' }],
+  // The longest that any limit blocks: how long this one does would tell which one was hit.
+  [429, { title: 'Too many requests', text: 'Wait 15 minutes, then try again.' }],
 ]);
 const UNEXPECTED: PageText = { title: 'Something went wrong', text: 'Try again in a moment.' };
 

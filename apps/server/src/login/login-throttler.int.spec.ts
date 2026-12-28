@@ -59,7 +59,7 @@ describe('login limits', () => {
     );
     const res = await login(attacker, account).expect(429);
     expect(res.text).toContain('Too many requests');
-    expect(res.text).toContain('Try again later');
+    expect(res.text).toContain('Wait 15 minutes, then try again.');
     expect(res.text).toContain('href="/assets/app.css"');
     await login(open(), account).expect(303);
     await login(attacker, await addAccount(server)).expect(303); // another account
