@@ -14,6 +14,7 @@ import {
 import { startServer, type TestServer } from '../../test/harness.js';
 import { captureLogs } from '../../test/logs.js';
 import { untilBlockedBy } from '../../test/locks.js';
+import { setPassword } from '../../test/passwords.js';
 import { sha256Hex } from '../opaque.js';
 import { CodeStore } from '../tokens/code-store.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
@@ -373,7 +374,7 @@ describe('resetting a password', () => {
     const passwords = server.app.get(PasswordService);
     const hash = passwords.hash.bind(passwords);
     vi.spyOn(passwords, 'hash').mockImplementationOnce(async password => {
-      await users.setPassword(account.id, 'changed meanwhile', false);
+      await setPassword(server.pool, account.id, 'changed meanwhile', false);
       return hash(password);
     });
     const log = captureLogs();

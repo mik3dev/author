@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
+import { setPassword } from '../../test/passwords.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { sha256Hex } from '../opaque.js';
@@ -161,7 +162,7 @@ describe('SsoService.start', () => {
   it('puts a restricted session in place of a full one, and the reverse', async () => {
     const userId = await addUser();
     const full = await start(userId);
-    await users.setPassword(userId, 'temporary', true);
+    await setPassword(pool, userId, 'temporary', true);
     const restricted = await start(userId, {
       passwordHash: 'temporary',
       restricted: true,
@@ -173,7 +174,7 @@ describe('SsoService.start', () => {
       ...restricted.session,
       credentialHash: sha256Hex('temporary'),
     });
-    await users.setPassword(userId, 'chosen', false);
+    await setPassword(pool, userId, 'chosen', false);
     const again = await start(userId, {
       passwordHash: 'chosen',
       previous: restricted.cookieValue,
@@ -217,7 +218,7 @@ describe('SsoService.start', () => {
     // Also from one temporary password to another: only the hash tells them apart.
     for (const restricted of [false, true]) {
       const userId = await addUser(restricted);
-      await users.setPassword(userId, 'other', restricted);
+      await setPassword(pool, userId, 'other', restricted);
       await expect(start(userId, { restricted })).rejects.toThrow(SessionRefused);
       expect(await sessionsOf(userId)).toEqual([]);
       await start(userId, { restricted, passwordHash: 'other' });
@@ -227,7 +228,7 @@ describe('SsoService.start', () => {
   it('binds a session that goes on to the new temporary password', async () => {
     const userId = await addUser(true);
     const first = await start(userId, { restricted: true });
-    await users.setPassword(userId, 'second temporary', true);
+    await setPassword(pool, userId, 'second temporary', true);
     const second = await start(userId, {
       restricted: true,
       passwordHash: 'second temporary',
@@ -361,7 +362,7 @@ describe('SsoService.end and endHinted', () => {
     [
       'restricted',
       async (userId, previous) => {
-        await users.setPassword(userId, 'temporary', true);
+        await setPassword(pool, userId, 'temporary', true);
         const options = { passwordHash: 'temporary', restricted: true, previous };
         return (await start(userId, options)).cookieValue;
       },
@@ -390,7 +391,7 @@ describe('SsoService.end and endHinted', () => {
     expect(await sso.hasExpired(cookieValue)).toBe(true);
     for (const cookie of [undefined, 'made up']) expect(await sso.hasExpired(cookie)).toBe(false);
     vi.useRealTimers();
-    await users.setPassword(userId, 'temporary', true);
+    await setPassword(pool, userId, 'temporary', true);
     const restricted = await start(userId, { passwordHash: 'temporary', restricted: true });
     later(13 * HOUR);
     expect(await sso.hasExpired(restricted.cookieValue)).toBe(false);

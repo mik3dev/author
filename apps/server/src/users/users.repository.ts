@@ -110,14 +110,6 @@ export class UsersRepository {
     return rows;
   }
 
-  async setPassword(id: string, hash: string, mustChange: boolean): Promise<void> {
-    if (!UUID.test(id)) return;
-    await this.pool.query(
-      'UPDATE users SET password_hash = $2, must_change_password = $3 WHERE id = $1',
-      [id, hash, mustChange],
-    );
-  }
-
   /**
    * Stores a temporary password in place of the one of `previousHash`, and runs `also` with it.
    * False, with nothing done, when that password is not the current one any more: so of two resets

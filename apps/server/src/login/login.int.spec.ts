@@ -12,6 +12,7 @@ import {
   openBrowser,
 } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { setPassword } from '../../test/passwords.js';
 import { newOpaque } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
 import { UsersRepository } from '../users/users.repository.js';
@@ -239,7 +240,7 @@ describe('a login that races a change of the account', () => {
 
   it('never restores the old password over a reset', async () => {
     const account = await addAccount(server);
-    during(() => users.setPassword(account.id, 'reset', true), 'upgraded');
+    during(() => setPassword(server.pool, account.id, 'reset', true), 'upgraded');
     await login(open(), account).expect(401);
     expect(await users.findById(account.id)).toMatchObject({
       passwordHash: 'reset',
@@ -253,7 +254,7 @@ describe('a login that races a change of the account', () => {
     const second = await passwords.hash('second temporary');
     const events = failures();
     during(async () => {
-      await users.setPassword(account.id, second, true);
+      await setPassword(server.pool, account.id, second, true);
       await server.app.get(SsoService).endAllForUser(account.id);
     });
     const res = await login(open(), account).expect(401);
@@ -279,8 +280,8 @@ describe('a login that races a change of the account', () => {
   it('checks again once, and gives up when the account changes again', async () => {
     const account = await addAccount(server);
     const events = failures();
-    during(() => users.setPassword(account.id, 'one', false));
-    during(() => users.setPassword(account.id, 'two', false));
+    during(() => setPassword(server.pool, account.id, 'one', false));
+    during(() => setPassword(server.pool, account.id, 'two', false));
     await login(open(), account).expect(401);
     expect(await sessionsOf(account)).toEqual([]);
     expect(events()).toEqual([
@@ -363,7 +364,8 @@ describe('/login/password', () => {
   // The minimum is for new passwords: one chosen before it was raised still opens the account.
   it('still signs in a user whose stored password is shorter than the minimum', async () => {
     const account = await addAccount(server);
-    await users.setPassword(
+    await setPassword(
+      server.pool,
       account.id,
       await server.app.get(PasswordService).hash('short one'),
       false,
@@ -431,7 +433,7 @@ describe('/login/password', () => {
     // No endAllForUser: the session must be worthless as soon as the password is another.
     const { account, browser } = await withTemporaryPassword();
     const second = await passwords.hash('second temporary');
-    await users.setPassword(account.id, second, true);
+    await setPassword(server.pool, account.id, second, true);
     await browser.get('/login/password').expect(303).expect('location', '/login');
     await changePassword(browser, NEW_PASSWORD).expect(303).expect('location', '/login');
     expect(await users.findById(account.id)).toMatchObject({
@@ -446,7 +448,7 @@ describe('/login/password', () => {
     const second = await passwords.hash('second temporary');
     const findById = users.findById.bind(users);
     vi.spyOn(users, 'findById').mockImplementationOnce(async id => {
-      await users.setPassword(id, second, true);
+      await setPassword(server.pool, id, second, true);
       return findById(id);
     });
     await changePassword(browser, 'second temporary').expect(303).expect('location', '/login');
@@ -466,7 +468,7 @@ describe('/login/password', () => {
   it('never overwrites a password that was reset meanwhile', async () => {
     const { account, browser } = await withTemporaryPassword();
     vi.spyOn(passwords, 'hash').mockImplementationOnce(async () => {
-      await users.setPassword(account.id, 'reset again', true);
+      await setPassword(server.pool, account.id, 'reset again', true);
       return 'chosen';
     });
     await changePassword(browser, NEW_PASSWORD).expect(303).expect('location', '/login');

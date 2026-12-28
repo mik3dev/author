@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { setPassword } from '../../test/passwords.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { sha256Hex } from '../opaque.js';
 import { parseEmail, type User, UsersRepository } from './users.repository.js';
@@ -74,18 +75,9 @@ describe('UsersRepository', () => {
     expect(await users.findById('nope')).toBeUndefined();
   });
 
-  it('sets a password and whether it must change', async () => {
-    const { id } = await add('ada@example.com');
-    await users.setPassword(id, 'other', true);
-    expect(await users.findById(id)).toMatchObject({
-      passwordHash: 'other',
-      mustChangePassword: true,
-    });
-  });
-
   it('upgrades a hash only while it is the one that was verified, and says so', async () => {
     const { id } = await add('ada@example.com');
-    await users.setPassword(id, 'old', true);
+    await setPassword(pool, id, 'old', true);
     expect(await users.upgradeHash(id, 'old', 'upgraded')).toBe(true);
     expect(await users.upgradeHash(id, 'old', 'upgraded again')).toBe(false);
     expect(await users.findById(id)).toMatchObject({
@@ -99,7 +91,7 @@ describe('UsersRepository', () => {
     const replace = (temporary: string) =>
       users.replaceTemporaryPassword(id, sha256Hex(temporary), 'own');
     expect(await replace('hash')).toBe(false); // not temporary
-    await users.setPassword(id, 'second temporáry', true);
+    await setPassword(pool, id, 'second temporáry', true);
     expect(await replace('first temporary')).toBe(false);
     expect(await users.findById(id)).toMatchObject({ passwordHash: 'second temporáry' });
     expect(await replace('second temporáry')).toBe(true);
