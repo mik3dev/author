@@ -52,7 +52,7 @@ describe('a lost reply to COMMIT', () => {
     expect(events()).toEqual([
       { event: 'keys.rotated', adminId: ADMIN, accessKid: next, idKid: idNext, unconfirmed: true },
     ]);
-  }, 20_000);
+  });
 
   it('signs nothing with the retired key while the database cannot be read', async () => {
     const { store, pool, next, idNext } = await opened();
@@ -170,7 +170,7 @@ describe('the published keys while a rotation is in doubt', () => {
     done.resolve();
     await holder;
     expect(await published(store.access)).toEqual(inDatabase);
-  }, 20_000);
+  });
 
   it.each(['access', 'id'] as const)(
     'are the loaded ones while the database cannot be read (%s store)',
@@ -237,5 +237,5 @@ describe('reading the keys again', () => {
     expect(warn).toHaveBeenCalledExactlyOnceWith('the signing keys could not be read again');
     expect(took).toBeGreaterThan(4_000);
     expect(took).toBeLessThan(8_000);
-  }, 20_000);
+  });
 });

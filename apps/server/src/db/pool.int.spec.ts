@@ -54,7 +54,9 @@ describe('the limit of a query', () => {
   ])('ends %s without a reply, and its connection', async (_, run) => {
     const pool = createPool(await db.freshUrl({ query_timeout: '200' }));
     const before = await pidOf(pool);
+    const started = Date.now();
     await expect(run(pool)).rejects.toThrow('Query read timeout');
+    expect(Date.now() - started).toBeLessThan(10_000); // the default, 11 s, gives the same error
     // It would still be busy, and give the next query the reply to this one.
     expect(pool.totalCount).toBe(0);
     expect(await pidOf(pool)).not.toBe(before);

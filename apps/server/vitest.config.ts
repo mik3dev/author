@@ -8,6 +8,10 @@ export default defineConfig({
     environment: 'node',
     globalSetup: './copy-assets.mjs',
     include: ['src/**/*.spec.ts', 'test/**/*.spec.ts'],
+    // Many tests start a server, hash passwords or make RSA keys: on a busy machine, or on the few
+    // cores of CI, that takes longer than the default 5 s. A test about time measures it itself.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'], // also the files no test imports

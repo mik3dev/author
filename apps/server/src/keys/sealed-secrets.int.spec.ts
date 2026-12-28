@@ -143,8 +143,11 @@ describe('withKeyLock', () => {
       const pool = await db.freshPool();
       silenceNextReply(pool, query);
       const limits = { lockMs: 100, idleMs: 60_000, queryMs: 100 };
+      const started = Date.now();
       const run = withKeyLock(pool, client => client.query('SELECT 1'), limits);
       await expect(run).rejects.toThrow('Query read timeout');
+      // The limit of the pool, 11 s, would end it with the same error.
+      expect(Date.now() - started).toBeLessThan(10_000);
     },
   );
 

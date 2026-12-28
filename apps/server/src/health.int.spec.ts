@@ -71,12 +71,14 @@ describe('/healthz', () => {
   it('answers 503 with a constant body when Postgres does not answer', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn');
     proxy.silence(true);
+    const started = Date.now();
     const res = await health();
+    expect(Date.now() - started).toBeLessThan(10_000); // with the limit of the pool: 11 s
     proxy.silence(false);
     expect(res.status).toBe(503);
     expect(res.body).toEqual({ ok: false });
     expect(warn.mock.calls).toEqual([['Postgres did not answer']]);
-  }, 15_000);
+  });
 
   // Last: it closes the proxy.
   it('logs the error code, and nothing else of the error, when Postgres is unreachable', async () => {
