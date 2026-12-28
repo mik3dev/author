@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addApp, authorizeUrl } from '../../test/apps.js';
 import { addAccount, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { MIN_PASSWORD_LENGTH } from '../users/passwords.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { SetupService } from './setup.service.js';
 
@@ -101,6 +102,22 @@ describe('/setup', () => {
     const passwords = server.app.get(PasswordService);
     expect(await passwords.verify(user!.passwordHash, password)).toBe(true);
     expect(await passwords.verify(user!.passwordHash, password.trim())).toBe(false);
+  });
+
+  it('says how long the password must be', async () => {
+    await open();
+    const page = await get('/setup').expect(200);
+    expect(page.text).toContain(`${MIN_PASSWORD_LENGTH} to 64 characters.`);
+  });
+
+  it('refuses a password of 14 characters and accepts one of 15', async () => {
+    await open();
+    const submit = (password: string) =>
+      post('/setup', { ...form, password, code: server.setupCode });
+    const short = await submit('fourteen chars').expect(400);
+    expect(short.text).toContain('at least 15 characters');
+    expect(await userRows()).toEqual([]);
+    await submit('fifteen letters').expect(303);
   });
 
   it('keeps the name and the email on an error, never the password or the code', async () => {

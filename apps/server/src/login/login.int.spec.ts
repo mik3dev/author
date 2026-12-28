@@ -15,6 +15,7 @@ import { startServer, type TestServer } from '../../test/harness.js';
 import { newOpaque } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
 import { UsersRepository } from '../users/users.repository.js';
+import { MIN_PASSWORD_LENGTH } from '../users/passwords.js';
 
 const NEW_PASSWORD = 'a brand new passphrase';
 const START_AGAIN = /Start again from your app/;
@@ -343,6 +344,31 @@ describe('/login/password', () => {
     expect(await sessionsOf(account)).toHaveLength(1);
     await changePassword(other, 'yet another passphrase').expect(303).expect('location', '/login');
     await login(open(), { ...account, password: NEW_PASSWORD }).expect(303);
+  });
+
+  it('says how long the password must be', async () => {
+    const { browser } = await withTemporaryPassword();
+    const page = await browser.get('/login/password').expect(200);
+    expect(page.text).toContain(`${MIN_PASSWORD_LENGTH} to 64 characters.`);
+  });
+
+  it('refuses a new password of 14 characters and accepts one of 15', async () => {
+    const { account, browser } = await withTemporaryPassword();
+    const short = await changePassword(browser, 'fourteen chars').expect(400);
+    expect(short.text).toContain('at least 15 characters');
+    expect(await users.findById(account.id)).toMatchObject({ mustChangePassword: true });
+    await changePassword(browser, 'fifteen letters').expect(303);
+  });
+
+  // The minimum is for new passwords: one chosen before it was raised still opens the account.
+  it('still signs in a user whose stored password is shorter than the minimum', async () => {
+    const account = await addAccount(server);
+    await users.setPassword(
+      account.id,
+      await server.app.get(PasswordService).hash('short one'),
+      false,
+    );
+    await login(open(), { ...account, password: 'short one' }).expect(303);
   });
 
   it('refuses the temporary password as the new one', async () => {

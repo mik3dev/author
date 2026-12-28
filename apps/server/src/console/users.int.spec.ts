@@ -125,7 +125,7 @@ describe('creating a user', () => {
     expect((await users.findById(user!.id))?.mustChangePassword).toBe(false);
   });
 
-  it('generates passwords that the server itself accepts, even the longest one', async () => {
+  it('generates passwords that the server itself accepts, the longest and the shortest', async () => {
     const passwords = server.app.get(PasswordService);
     const email = newEmail();
     const first = passwordIn((await post('/console/users', { name: 'A', email })).text);
@@ -135,10 +135,13 @@ describe('creating a user', () => {
     const main = createRequire(import.meta.url).resolve('@mik3dev/auth-password');
     const source = readFileSync(join(dirname(main), 'index.mjs'), 'utf8');
     const list = /EFF_LARGE_WORDLIST = Object\.freeze\(`([^`]+)`/.exec(source)![1]!.trim();
-    const longest = Math.max(...list.split(/\s+/).map(word => word.length));
-    const worst = Array(6).fill('a'.repeat(longest)).join('-');
-    expect(list.split(/\s+/)).toHaveLength(7776);
-    expect((await passwords.check(worst)).problems).toEqual([]);
+    const lengths = list.split(/\s+/).map(word => word.length);
+    expect(lengths).toHaveLength(7776);
+    // Six words of the longest length, and six of the shortest: both limits of the policy.
+    for (const length of [Math.max(...lengths), Math.min(...lengths)]) {
+      const extreme = Array(6).fill('a'.repeat(length)).join('-');
+      expect((await passwords.check(extreme)).problems).toEqual([]);
+    }
   });
 
   it('says when the email is already used', async () => {

@@ -51,6 +51,7 @@ import {
   issuerOptions,
   TokenIssuer,
 } from './tokens/token-issuer.js';
+import { MIN_PASSWORD_LENGTH } from './users/passwords.js';
 import { UsersRepository } from './users/users.repository.js';
 
 const PING = limited('SELECT 1', 2000);
@@ -153,6 +154,7 @@ const passwordModule = (config: ServerConfig): DynamicModule =>
           },
         ],
       },
+      policy: { minLength: MIN_PASSWORD_LENGTH },
       breachCheck: config.hibp ? {} : false,
     }),
   });
