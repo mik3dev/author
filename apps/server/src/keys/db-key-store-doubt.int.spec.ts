@@ -46,7 +46,9 @@ describe('a lost reply to COMMIT', () => {
     silenceNextReply(pool, 'COMMIT');
     const started = Date.now();
     await expect(store.rotate(ADMIN)).rejects.toThrow('Query read timeout');
-    expect(Date.now() - started).toBeGreaterThan(4_000);
+    const waited = Date.now() - started;
+    expect(waited).toBeGreaterThan(4_000);
+    expect(waited).toBeLessThan(10_000); // the pool's own limit, 11 s, gives the same error
     expect(await activeKid(store.access)).toBe(next);
     expect(await activeKid(store.id)).toBe(idNext);
     expect(events()).toEqual([
