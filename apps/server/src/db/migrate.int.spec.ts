@@ -103,6 +103,16 @@ describe('migrate', () => {
     }
   });
 
+  // Otherwise the next start runs it again, on tables that are already there.
+  it('leaves nothing of a migration that cannot be noted as applied', async () => {
+    const dir = await migrationsDir({
+      '001_half.sql': 'CREATE TABLE half (id int); INSERT INTO schema_migrations VALUES (1);',
+    });
+    await expect(migrateFrom(pool, dir)).rejects.toThrow('duplicate key');
+    expect(await tableNames(pool)).toEqual(['schema_migrations']);
+    expect(await versions(pool)).toEqual([]);
+  });
+
   it('applies files in numeric order, not in name order', async () => {
     await migrateFrom(
       pool,

@@ -185,6 +185,22 @@ describe('PgRefreshTokenStore', () => {
     expect(await isRevoked(saved)).toBe(false);
   });
 
+  // The order that two of them must share, or they can deadlock.
+  it('writes the families in order', async () => {
+    const sid = randomUUID();
+    await Promise.all(Array.from({ length: 200 }, () => save({ sid })));
+    // As autovacuum does. Without statistics, Postgres happens to sort them for the DISTINCT.
+    await pool.query('ANALYZE refresh_tokens');
+    await store.revokeBySid(sid);
+    const { rows } = await pool.query(
+      `SELECT array_agg(family_id ORDER BY r.ctid) = array_agg(family_id ORDER BY family_id) AS sorted,
+              count(*)::int
+         FROM revoked_families r JOIN refresh_tokens USING (family_id) WHERE sid = $1`,
+      [sid],
+    );
+    expect(rows).toEqual([{ sorted: true, count: 200 }]);
+  });
+
   it('revokes overlapping sets of families at the same time without a deadlock', async () => {
     const [clientId, sid] = [randomUUID(), randomUUID()];
     const saved = await Promise.all(Array.from({ length: 50 }, () => save({ clientId, sid })));
