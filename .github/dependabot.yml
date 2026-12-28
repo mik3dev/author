@@ -1,5 +1,9 @@
-# Keeps the pins moving: packages, actions and images. Weekly, in groups, and only releases that are
-# 7 days old, as `minimumReleaseAge` of pnpm-workspace.yaml asks. Security updates do not wait.
+# Keeps the pins moving: packages, actions, and the images of the Dockerfile and compose.yaml. Not
+# the Postgres digest in .github/workflows/ci.yml, nor the Postgres of `db:test` in package.json:
+# those follow compose.yaml by hand.
+# Weekly, in groups, and only releases that are 7 days old, as `minimumReleaseAge` of
+# pnpm-workspace.yaml asks. This cooldown does not hold back security updates, but pnpm may still
+# refuse to install a release that is younger than that.
 version: 2
 
 updates:
