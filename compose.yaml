@@ -70,7 +70,10 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
-    init: true # forwards SIGTERM: stopping takes up to 5 seconds when a connection is still open
+    init: true # forwards SIGTERM
+    # The server closes what is still open after 5 seconds, and a query may take 10. Some versions of
+    # Docker wait less than that before they kill it.
+    stop_grace_period: 15s
     read_only: true
     tmpfs: [/tmp]
     security_opt: ['no-new-privileges:true']
