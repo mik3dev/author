@@ -4,6 +4,7 @@ import { checkResource, sentOnce } from './params.js';
 import { isS256Challenge } from './pkce.js';
 import { matchesRedirectUri, withParams } from './redirect-uri.js';
 import { allowedScopes, resolveScope } from './scope.js';
+import { unverifiedClaims } from './unverified-claims.js';
 
 export interface AuthorizationRequest {
   clientId: string;
@@ -215,21 +216,11 @@ function storable(params: URLSearchParams, name: string): string | undefined {
 function readHintedSubject(params: URLSearchParams): string | undefined {
   const hint = params.get('id_token_hint');
   if (hint === null) return undefined;
-  const sub = unverifiedSubject(hint);
+  const { sub } = unverifiedClaims(hint);
   if (typeof sub !== 'string' || !isStorable(sub)) {
     throw new OAuthError('invalid_request', 'The id_token_hint is not an ID token.');
   }
   return sub;
-}
-
-function unverifiedSubject(token: string): unknown {
-  try {
-    const payload = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8');
-    return (JSON.parse(payload) as { sub?: unknown } | null)?.sub;
-  } catch (error) {
-    if (error instanceof SyntaxError) return undefined;
-    throw error;
-  }
 }
 
 /** How recent the user's login must be, from `prompt` and `max_age`. */

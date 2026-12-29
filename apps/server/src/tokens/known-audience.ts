@@ -8,6 +8,7 @@ import {
 import type { JwtPayload } from '@mik3dev/nestjs-auth';
 import { Inject, Injectable } from '@nestjs/common';
 import { AppsRepository } from '../apps/apps.repository.js';
+import { unverifiedClaims } from '../oauth/unverified-claims.js';
 import { ISSUER_OPTIONS, type IssuerOptions } from './token-issuer.js';
 
 /** The two kinds of token that this server signs, and the key line of each. */
@@ -22,16 +23,10 @@ interface KnownAudienceOptions {
   isKnown: (aud: string) => Promise<boolean>;
 }
 
-/** What a token says its audience is. Nobody has verified it: anybody can write it. */
+/** What a token says its audience is, before anybody has verified it. */
 export function claimedAudience(token: string): string | undefined {
-  try {
-    const payload = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8');
-    const aud = (JSON.parse(payload) as { aud?: unknown } | null)?.aud;
-    return typeof aud === 'string' ? aud : undefined; // we never sign a list
-  } catch (error) {
-    if (error instanceof SyntaxError) return undefined;
-    throw error;
-  }
+  const { aud } = unverifiedClaims(token);
+  return typeof aud === 'string' ? aud : undefined; // we never sign a list
 }
 
 /**

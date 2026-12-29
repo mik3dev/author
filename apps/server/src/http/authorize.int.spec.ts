@@ -439,7 +439,13 @@ describe('a login for an app', () => {
     const request = requestOf(location);
     const next = `/login/password?request=${request}`;
     await login(browser, eve, location).expect(303).expect('location', next);
-    await browser.get(next).expect(200);
+    // Somebody else knows that password: with it, nobody has agreed to anything yet.
+    const { rows } = await server.pool.query<{ sid: string | null }>(
+      'SELECT confirmed_sid AS sid FROM authorization_requests WHERE id = $1',
+      [request],
+    );
+    expect(rows).toEqual([{ sid: null }]);
+    await browser.get(next).expect(200, /to continue to <strong>[^<]+<\/strong>/);
     await changePassword(browser, 'short', { request }).expect(400);
     const changed = await changePassword(browser, NEW_PASSWORD, { request }).expect(200);
     expect(received(await follow(browser, changed))).toEqual({

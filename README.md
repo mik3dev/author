@@ -102,6 +102,11 @@ have no such code: G10, G11 and G13 are not in the library's scope, and G15 was 
 | SPA / native | Authorization code with PKCE, refresh token | No secret, only PKCE |
 | Service | Client credentials | Client secret |
 
+A native app gets its answer on a private scheme or on a loopback address, which any program on the
+same computer can use. So `author` asks a person who is already signed in, “Continue to … as …?”,
+before it answers such an app. With `prompt=none` the app gets `interaction_required`. A SPA in
+development on `http://localhost` sees the same page; with `https` there is no question.
+
 It follows [`draft-ietf-oauth-v2-1-18`](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-v2-1-18). That is a draft and not an RFC, and it can still
 change. PKCE with `S256` is mandatory for every app that signs people in.
 
@@ -121,7 +126,10 @@ change. PKCE with `S256` is mandatory for every app that signs people in.
 | Session in `author` | Cookie | 12 hours |
 
 When a refresh token is used twice, it may have been stolen: every refresh token that came from the
-same login of that app stops working. The console manages apps, users and signing keys:
+same login of that app stops working. That also holds when it comes back after it has expired, for as
+long as that login can still be refreshed.
+
+The console manages apps, users and signing keys:
 
 <img src="docs/images/keys.png" width="760" alt="The page Signing keys of the console: an active and a next key for access tokens (Ed25519) and for ID tokens (RS256), and the button Rotate keys.">
 
