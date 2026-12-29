@@ -1,4 +1,12 @@
-import { Controller, HttpCode, Post, Req, UseFilters, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  type ExecutionContext,
+  HttpCode,
+  Post,
+  Req,
+  UseFilters,
+  UseGuards,
+} from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { Public } from '@mik3dev/nestjs-auth';
 import type { Request } from 'express';
@@ -13,6 +21,7 @@ import { verifyPkce } from '../oauth/pkce.js';
 import { resolveScope } from '../oauth/scope.js';
 import { type CodeGrant, CodeStore, type LinkedTokens } from '../tokens/code-store.js';
 import { type IssuedTokens, TokenIssuer, type UserGrant } from '../tokens/token-issuer.js';
+import { isForeignPage } from './cors.js';
 import { CrossSite } from './csrf.guard.js';
 import { OAuthErrorFilter } from './oauth-error.filter.js';
 import { formParams } from './params.js';
@@ -28,8 +37,17 @@ interface TokenResponse {
   id_token?: string;
 }
 
-// Per address: the backend of an app sends the refreshes of all its users from one.
-export const TOKEN_LIMIT = { default: { limit: 1200, ttl: 60_000 } };
+// Per address and endpoint: the backend of an app sends the refreshes of all its users from one. And
+// one budget more for the pages of all other sites, which can send requests without being allowed to
+// read the answers: any of them would keep the apps of its reader from getting tokens.
+export const TOKEN_LIMIT = {
+  default: {
+    limit: 1200,
+    ttl: 60_000,
+    generateKey: (context: ExecutionContext, address: string) =>
+      `${context.getClass().name}-${isForeignPage(context) ? 'foreign-' : ''}${address}`,
+  },
+};
 
 /** One answer for every code that is no good, so that it tells nothing about the code. */
 const invalidGrant = (): OAuthError =>

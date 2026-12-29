@@ -355,6 +355,28 @@ describe('/token with a request that is not good', () => {
     await postToken(server, {}, from).expect(429);
     await postToken(server, {}).expect(401); // another address
   });
+
+  // Any page can send these without being allowed to read the answers.
+  it.each(['/token', '/revoke'])('%s counts the pages of other sites apart', async path => {
+    const { app } = await newScene(server, {
+      type: 'public',
+      redirectUris: ['https://spa.example/cb'],
+    });
+    const address = path === '/token' ? '10.3.0.3' : '10.3.0.4';
+    const from = async (origin?: string) => {
+      const headers = { 'x-forwarded-for': address, ...(origin !== undefined && { origin }) };
+      return (await postToken(server, { client_id: app.clientId }, headers, path)).status;
+    };
+    for (let sent = 0; sent < 1200; sent += 100) {
+      // Each with a name of its own, or none, as a page without a referrer sends it.
+      const names = Array.from({ length: 100 }, (_, i) => `https://s${sent + i}.example`);
+      expect(await Promise.all(names.map(from))).not.toContain(429);
+    }
+    expect(await from('https://evil.example')).toBe(429);
+    expect(await from('null')).toBe(429);
+    expect(await from('https://spa.example')).toBe(400);
+    expect(await from()).toBe(400);
+  });
 });
 
 describe('/token when issuing fails', () => {

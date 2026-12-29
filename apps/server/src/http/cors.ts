@@ -1,3 +1,4 @@
+import type { ExecutionContext } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
 import type { AppsRepository } from '../apps/apps.repository.js';
 
@@ -56,4 +57,16 @@ export function corsFor(apps: Pick<AppsRepository, 'isPublicOrigin'>): Middlewar
     }
     res.status(204).end();
   };
+}
+
+/**
+ * Whether the page of a site that is no public app asks, by what `corsFor` has answered. Clients that
+ * are no browser send no `Origin`.
+ */
+export function isForeignPage(context: ExecutionContext): boolean {
+  const http = context.switchToHttp();
+  const { origin } = http.getRequest<Request>().headers;
+  return (
+    origin !== undefined && !http.getResponse<Response>().hasHeader('Access-Control-Allow-Origin')
+  );
 }
