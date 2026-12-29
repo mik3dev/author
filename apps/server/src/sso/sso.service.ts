@@ -50,8 +50,8 @@ interface StartOptions {
 }
 
 /**
- * The sessions of one browser. A login form sent twice makes two, both with a cookie that works,
- * because nobody knows which one the browser keeps.
+ * The sessions of one browser. A login form sent twice over a session of the same user makes two,
+ * both with a cookie that works, because nobody knows which one the browser keeps.
  */
 interface BrowserSessions {
   id: string;
@@ -108,6 +108,9 @@ async function endWhere(
  *
  * The users first, like everybody, and here both in one order. Whoever adds, renews or ends sessions
  * holds their user like this, so that none can be added to those of a browser while they end.
+ *
+ * Only the last replaced cookie is remembered: a post that is still under way while the browser logs
+ * in once more is not found by its cookie.
  */
 async function lockBrowser(
   client: PoolClient,

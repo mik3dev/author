@@ -33,8 +33,8 @@ CREATE TABLE apps (
 
 CREATE TABLE sso_sessions (
   sid                   uuid PRIMARY KEY,
-  -- A login form sent twice makes two sessions, and the browser keeps the cookie of one of them.
-  -- They have the same browser_id, and end together.
+  -- A login form sent twice over a session of the same user makes two, and the browser keeps the
+  -- cookie of one of them. They have the same browser_id, and end together.
   browser_id            uuid NOT NULL,
   cookie_hash           text NOT NULL UNIQUE,
   previous_cookie_hash  text, -- the cookie that this one replaced: it leads to what has to end
