@@ -99,15 +99,16 @@ export class LoginController {
   ): Promise<void> {
     const pending = await this.pendingOf(body); // before the password: it may be no use any more
     const email = formField(body, 'email');
-    const user = await this.signIn(req, res, email, formField(body, 'password') ?? '');
-    if (user === undefined) {
+    const signedIn = await this.signIn(req, res, email, formField(body, 'password') ?? '');
+    if (signedIn === undefined) {
       return this.formPage(res.status(401), 'login', pending, { email, failed: true });
     }
+    const { user, session } = signedIn;
     logEvent('login.succeeded', { userId: user.id, ip: req.ip });
     if (user.mustChangePassword) {
       return res.redirect(303, withRequest('/login/password', pending?.id));
     }
-    this.finish(res, pending, user);
+    await this.finish(res, pending, session, user.isAdmin);
   }
 
   /** Yes to a native app, from a user who is signed in. No password, so no limits of a login. */
@@ -119,10 +120,9 @@ export class LoginController {
   ): Promise<void> {
     const pending = await this.pendingOf(body);
     const session = await this.sso.find(readSsoCookie(req, this.config));
-    if (pending !== undefined && session !== undefined) {
-      await this.flow.confirm(pending.id, session);
-    }
-    this.finish(res, pending);
+    // The page named the user of one session. Who signed in since, in another tab, was not asked.
+    const asked = session?.sid === formField(body, 'sid');
+    await this.finish(res, pending, asked ? session : undefined);
   }
 
   @Get('password')
@@ -155,8 +155,8 @@ export class LoginController {
       const { email } = user;
       return this.formPage(res.status(400), 'change-password', pending, { email, error });
     }
-    const replaced = await this.replacePassword(req, res, session, password);
-    this.finish(res, pending, replaced ? user : undefined);
+    const opened = await this.replacePassword(req, res, session, password);
+    await this.finish(res, pending, opened, user.isAdmin);
   }
 
   /** The request that the page or form names. Throws the "Start again" page when it is not valid. */
@@ -182,10 +182,10 @@ export class LoginController {
     if (step === 'login_required' || step === 'interaction_required') {
       return res.redirect(303, await this.flow.refuse(id, step));
     }
-    const user = step === 'confirm' && session && (await this.users.findById(session.userId));
+    const user = session && step === 'confirm' && (await this.users.findById(session.userId));
     if (user) {
       const title = `Continue to ${app.name} as ${user.email}?`;
-      return res.render('confirm', { title, request: id, appName: app.name });
+      return res.render('confirm', { title, request: id, sid: session.sid, appName: app.name });
     }
     this.formPage(res, 'login', pending, { email: request.loginHint });
   }
@@ -206,16 +206,17 @@ export class LoginController {
     res: Response,
     email: string | undefined,
     password: string,
-  ): Promise<User | undefined> {
+  ): Promise<{ user: User; session: SsoSession } | undefined> {
     const first = await this.authenticate(req, email, password);
     if (first === undefined) return undefined;
-    if (await this.startSession(req, res, first)) return first;
+    const started = await this.startSession(req, res, first);
+    if (started !== undefined) return { user: first, session: started };
     // The account changed after its password was checked. It may be harmless (another login of the
     // same user upgraded the hash), so everything is checked again, once, as it is now.
     const second = await this.authenticate(req, email, password);
     if (second === undefined) return undefined;
-    const started = await this.startSession(req, res, second);
-    return started ? second : refuse(req, 'account_changed', second.id);
+    const session = await this.startSession(req, res, second);
+    return session ? { user: second, session } : refuse(req, 'account_changed', second.id);
   }
 
   /** The user, when the password is theirs. Every failure costs about the same time. */
@@ -240,22 +241,22 @@ export class LoginController {
     return upgraded ? { ...user, passwordHash: newHash } : user;
   }
 
-  /** False when the account is not as `user` says any more. */
+  /** Undefined when the account is not as `user` says any more. */
   private async startSession(
     req: Request,
     res: Response,
     user: Pick<User, 'id' | 'passwordHash' | 'mustChangePassword'>,
-  ): Promise<boolean> {
+  ): Promise<SsoSession | undefined> {
     try {
-      const { cookieValue } = await this.sso.start(user.id, {
+      const { cookieValue, session } = await this.sso.start(user.id, {
         passwordHash: user.passwordHash,
         previous: readSsoCookie(req, this.config),
         restricted: user.mustChangePassword,
       });
       setSsoCookie(res, this.config, cookieValue);
-      return true;
+      return session;
     } catch (error) {
-      if (error instanceof SessionRefused) return false;
+      if (error instanceof SessionRefused) return undefined;
       throw error;
     }
   }
@@ -280,18 +281,18 @@ export class LoginController {
   }
 
   /**
-   * Also ends every session of the user, and starts a full one. False when the temporary password
-   * was replaced in the meantime.
+   * Also ends every session of the user, and starts a full one. Undefined when the temporary
+   * password was replaced in the meantime.
    */
   private async replacePassword(
     req: Request,
     res: Response,
     { userId, credentialHash }: RestrictedSession,
     password: string,
-  ): Promise<boolean> {
+  ): Promise<SsoSession | undefined> {
     const passwordHash = await this.passwords.hash(password);
     if (!(await this.users.replaceTemporaryPassword(userId, credentialHash, passwordHash))) {
-      return false;
+      return undefined;
     }
     logEvent('password.changed', { userId });
     await this.sso.endAllForUser(userId);
@@ -299,15 +300,23 @@ export class LoginController {
   }
 
   /**
-   * Where a form leads: `user` just signed in, or without one nobody did with this form. With a
-   * request, never a redirect to /login: that may go on to the app, and browsers hold every redirect
-   * after a form to `form-action`. A page of ours goes there instead. The request stays until then,
-   * so a form sent twice gets there too.
+   * Where a form leads. `session` is what its user opened, or confirmed, with it; without one the
+   * form was no use any more. With a request, never a redirect to /login: that may go on to the app,
+   * and browsers hold every redirect after a form to `form-action`. A page of ours goes there
+   * instead. The request stays until then, so a form sent twice gets there too.
    */
-  private finish(res: Response, pending: Pending | undefined, user?: User): void {
-    if (pending === undefined) return res.redirect(303, user?.isAdmin ? '/console' : '/login');
+  private async finish(
+    res: Response,
+    pending: Pending | undefined,
+    session?: SsoSession,
+    isAdmin = false,
+  ): Promise<void> {
+    if (pending === undefined) {
+      return res.redirect(303, session !== undefined && isAdmin ? '/console' : '/login');
+    }
+    if (session !== undefined) await this.flow.confirm(pending.id, session);
     const next = withRequest('/login', pending.id); // an id that `REQUEST_ID` accepted
-    const words = user
+    const words = session
       ? { title: 'You are signed in', text: 'Taking you back to your app.' }
       : { title: 'Continue', text: 'Continue to sign in.' }; // the browser may have a session or not
     const link = { href: next, label: 'Continue' };

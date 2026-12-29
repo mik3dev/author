@@ -60,7 +60,7 @@ CREATE TABLE authorization_requests (
   request       jsonb NOT NULL,
   created_at_ms double precision NOT NULL,
   expires_at    double precision NOT NULL,
-  confirmed_sid uuid -- the session whose user said yes to a native app; no FK: it may end first
+  confirmed_sid uuid -- the session opened for it, or in which its user said yes; no FK: it may end
 );
 CREATE INDEX authorization_requests_expires_idx ON authorization_requests (expires_at);
 

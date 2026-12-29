@@ -25,7 +25,7 @@ export interface StoredRequest {
   request: AuthorizationRequest;
   createdAtMs: number;
   app: Pick<OAuthClient, 'type'>;
-  /** The session whose user said yes to the app, for this request. */
+  /** The session that its user opened for this request, or said yes to the app with. */
   confirmedSid: string | null;
 }
 
@@ -86,10 +86,12 @@ export const authorizationResponseUrl = (
 ): string => withParams(redirectUri, { ...params, iss: issuer });
 
 /**
- * A login made after the request was created was made for it, so it satisfies `prompt=login` and any
- * `max_age`, however long ago it is by now: asking again would never end with a small one.
+ * A login newer than the request satisfies `prompt=login` and any `max_age`, however long ago it is
+ * by now: asking again would never end with a small one. It says no more than that: a program can
+ * make a request by itself, and open it once somebody has signed in to another app. What the user
+ * did for this request is only what `confirmedSid` says.
  *
- * The session of somebody other than the hinted user is no session. When it was made for this
+ * The session of somebody other than the hinted user is no session. When they signed in for this
  * request, that is the answer to the app (OIDC Core 3.1.2.1), and not a reason to ask again.
  */
 export function nextStep(
@@ -98,17 +100,18 @@ export function nextStep(
   nowMs: number,
 ): 'issue' | 'login' | 'login_required' | 'confirm' | 'interaction_required' {
   const { prompt, maxAgeSec = Infinity, hintedSubject, redirectUri } = request;
-  const madeForIt = session !== undefined && session.authTimeMs >= createdAtMs;
+  const silent = prompt === 'none';
+  if (session === undefined) return silent ? 'login_required' : 'login';
+  const { sid, userId, authTimeMs } = session;
+  const confirmed = sid === confirmedSid;
+  if (hintedSubject !== undefined && userId !== hintedSubject) {
+    return silent || confirmed ? 'login_required' : 'login';
+  }
   const recent =
-    session !== undefined && prompt !== 'login' && nowMs - session.authTimeMs <= maxAgeSec * 1000;
-  const expected = hintedSubject === undefined || session?.userId === hintedSubject;
-  if (!expected || !(madeForIt || recent)) {
-    return prompt === 'none' || madeForIt ? 'login_required' : 'login';
-  }
-  if (madeForIt || session?.sid === confirmedSid || !canBeAnyProgram(app, redirectUri)) {
-    return 'issue';
-  }
-  return prompt === 'none' ? 'interaction_required' : 'confirm';
+    authTimeMs >= createdAtMs || (prompt !== 'login' && nowMs - authTimeMs <= maxAgeSec * 1000);
+  if (!recent) return silent ? 'login_required' : 'login';
+  if (confirmed || !canBeAnyProgram(app, redirectUri)) return 'issue';
+  return silent ? 'interaction_required' : 'confirm';
 }
 
 /**

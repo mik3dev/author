@@ -528,20 +528,17 @@ describe('a native app', () => {
     expect(page.text).toContain(`<h1>Continue to Notes &lt;b&gt; as ${email}?</h1>`);
     expect(page.text.match(/<button/g)).toHaveLength(1);
     expect(page.text).not.toMatch(/http-equiv="refresh"|<script/);
-    expect(hiddenFields(page)).toEqual({ request: requestOf(location) });
+    expect(hiddenFields(page)).toEqual({ request: requestOf(location), sid: expect.any(String) });
     return page;
   }
-  const confirm = (browser: Browser, location: string) =>
-    browser
-      .post('/login/confirm')
-      .type('form')
-      .send({ request: requestOf(location) });
+  const sendForm = (browser: Browser, question: Page) =>
+    browser.post('/login/confirm').type('form').send(hiddenFields(question));
 
   it.each([NATIVE, SCHEME])('gets no code before a signed-in user says yes: %s', async uri => {
     const browser = await signedIn();
     const location = await beginNative(browser, { redirect_uri: uri });
     const question = await asked(browser, location);
-    const page = await confirm(browser, location).expect(200);
+    const page = await sendForm(browser, question).expect(200);
     expect([question, page].map(formAction)).toEqual(["'self'", "'self'"]);
     // Never to the app itself: `form-action` would stop it there.
     expect(page.headers).not.toHaveProperty('location');
@@ -557,11 +554,12 @@ describe('a native app', () => {
   it('gets one code when the form is sent many times, and none of them counts as a login', async () => {
     const browser = await signedIn();
     const location = await beginNative(browser);
-    const pages = await Promise.all(Array.from({ length: 12 }, () => confirm(browser, location)));
+    const question = await asked(browser, location);
+    const pages = await Promise.all(Array.from({ length: 12 }, () => sendForm(browser, question)));
     for (const page of pages) expect(continuation(page)).toBe(location);
     expect(received(await browser.get(location), NATIVE)).toMatchObject({ code });
     expect(await codesOf(native)).toHaveLength(1);
-    await confirm(browser, location).expect(400, START_AGAIN);
+    await sendForm(browser, question).expect(400, START_AGAIN);
     await postLogin(browser, ada).expect(303); // an address has 10 of these a minute
   });
 
@@ -578,10 +576,56 @@ describe('a native app', () => {
     expect(await codesOf(native)).toEqual([]);
   });
 
-  it('asks nothing more of a user who signed in for it', async () => {
-    const browser = await signedIn();
-    const location = await beginNative(browser, { prompt: 'login' });
-    expect(received(await loginAndFollow(browser, ada, location), NATIVE)).toMatchObject({ code });
+  it('gets nothing out of a login for another app, however new that is', async () => {
+    // A program makes the requests by itself, and waits for somebody to sign in to anything.
+    const program = open();
+    const location = await beginNative(program);
+    const silent = await beginNative(program, { prompt: 'none' });
+    const browser = open();
+    const other = await begin(browser);
+    expect(received(await loginAndFollow(browser, ada, other))).toMatchObject({ code });
+    await asked(browser, location);
+    expect(received(await browser.get(silent), NATIVE)).toMatchObject({
+      error: 'interaction_required',
+    });
+    expect(await codesOf(native)).toEqual([]);
+  });
+
+  it.each([{}, { prompt: 'login' }])(
+    'asks nothing more of a user who signed in for it, %o',
+    async changes => {
+      const browser = open();
+      const location = await beginNative(browser, changes);
+      const res = await loginAndFollow(browser, ada, location);
+      expect(received(res, NATIVE)).toMatchObject({ code });
+    },
+  );
+
+  it('asks nothing more of a user who chose a new password for it', async () => {
+    const eve = await addAccount(server, { mustChangePassword: true });
+    const browser = open();
+    const location = await beginNative(browser);
+    await login(browser, eve, location).expect(303);
+    const request = requestOf(location);
+    const changed = await changePassword(browser, NEW_PASSWORD, { request }).expect(200);
+    expect(received(await follow(browser, changed), NATIVE)).toMatchObject({ code });
+  });
+
+  it('gets one code when the login form is sent twice, whichever cookie the browser keeps', async () => {
+    const browser = open();
+    const location = await beginNative(browser);
+    // Two sessions, like after a double click: each answer has the cookie of its own.
+    const [first, second] = [browser, open()];
+    for (const one of [first, second]) await login(one, ada, location).expect(200);
+    // The second is the one on the request, so the first is asked, and gets there all the same.
+    const page = await sendForm(first, await asked(first, location)).expect(200);
+    expect(received(await follow(first, page), NATIVE)).toMatchObject({ code });
+    // With the cookie of the first, the second goes on with its session.
+    const again = await beginNative(browser);
+    await login(browser, ada, again).expect(200);
+    await login(browser, ada, again).expect(200);
+    expect(received(await browser.get(again), NATIVE)).toMatchObject({ code });
+    expect(await codesOf(native)).toHaveLength(2);
   });
 
   it('is not asked about at an https address, which only its owner has', async () => {
@@ -593,7 +637,7 @@ describe('a native app', () => {
     const bob = await addAccount(server);
     const [browser, other] = [await signedIn(), await signedIn(bob)];
     const location = await beginNative(browser);
-    await confirm(browser, location).expect(200);
+    await sendForm(browser, await asked(browser, location)).expect(200);
     await asked(other, location, bob);
     // What a reset of one's own password does to the session that goes on.
     const newSid = 'UPDATE sso_sessions SET sid = gen_random_uuid() WHERE user_id = $1';
@@ -602,13 +646,30 @@ describe('a native app', () => {
     expect(await codesOf(native)).toEqual([]);
   });
 
+  it('has the yes of the user that the page named, and not of who signed in since', async () => {
+    const bob = await addAccount(server);
+    const browser = await signedIn();
+    const location = await beginNative(browser);
+    const question = await asked(browser, location);
+    await postLogin(browser, bob).expect(303); // in another tab
+    const page = await sendForm(browser, question).expect(200);
+    expect(continuation(page)).toBe(location);
+    await asked(browser, location, bob);
+    // Nor of who signed in after a yes.
+    await sendForm(browser, await asked(browser, location, bob)).expect(200);
+    await postLogin(browser, ada).expect(303);
+    await asked(browser, location);
+    expect(await codesOf(native)).toEqual([]);
+  });
+
   it('takes no yes from another site, nor from nobody', async () => {
     const browser = await signedIn();
     const location = await beginNative(browser);
-    await confirm(browser, location).set('origin', 'https://evil.example').expect(403);
+    const question = await asked(browser, location);
+    await sendForm(browser, question).set('origin', 'https://evil.example').expect(403);
     await asked(browser, location);
     const nobody = open();
-    expect(continuation(await confirm(nobody, location).expect(200))).toBe(location);
+    expect(continuation(await sendForm(nobody, question).expect(200))).toBe(location);
     await nobody.get(location).expect(200, /name="password"/);
     await asked(browser, location);
     await nobody.post('/login/confirm').expect(303).expect('location', '/login'); // no request

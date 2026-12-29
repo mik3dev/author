@@ -2,5 +2,6 @@
 <p>Continue only if you have just opened <strong>{{appName}}</strong>. If not, close this page.</p>
 <form method="post" action="/login/confirm">
   <input type="hidden" name="request" value="{{request}}">
+  <input type="hidden" name="sid" value="{{sid}}">
   <button type="submit">Continue</button>
 </form>

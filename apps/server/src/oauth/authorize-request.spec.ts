@@ -304,18 +304,22 @@ describe('nextStep', () => {
 
   // The hint is about Ada.
   it.each([
-    [{}, 'ada', 500, 'issue'],
-    [{ prompt: 'login' }, 'ada', 500, 'login'],
-    [{ prompt: 'login' }, 'ada', 1000, 'issue'],
-    [{}, 'bob', 500, 'login'],
-    [{ prompt: 'none' }, 'bob', 500, 'login_required'],
-    [{}, 'bob', 1000, 'login_required'], // signed in for this request
-    [{ prompt: 'login' }, 'bob', 1000, 'login_required'],
-  ] as const)('%o with a hint, and %s signed in at %s: %s', (change, userId, authTimeMs, step) => {
-    const hinted = { ...request, ...change, hintedSubject: 'ada' };
-    const session = { userId, authTimeMs, sid: 's' };
-    expect(nextStep({ ...waiting, request: hinted }, session, 1000)).toBe(step);
-  });
+    [{}, 'ada', 500, null, 'issue'],
+    [{ prompt: 'login' }, 'ada', 500, null, 'login'],
+    [{ prompt: 'login' }, 'ada', 1000, null, 'issue'],
+    [{}, 'bob', 500, null, 'login'],
+    [{ prompt: 'none' }, 'bob', 500, null, 'login_required'],
+    [{}, 'bob', 1000, null, 'login'], // after the request was made, but for something else
+    [{}, 'bob', 1000, 's', 'login_required'],
+    [{ prompt: 'login' }, 'bob', 1000, 's', 'login_required'],
+  ] as const)(
+    '%o with a hint, and %s signed in at %s, for the request in %s: %s',
+    (change, userId, authTimeMs, confirmedSid, step) => {
+      const hinted = { ...request, ...change, hintedSubject: 'ada' };
+      const session = { userId, authTimeMs, sid: 's' };
+      expect(nextStep({ ...waiting, confirmedSid, request: hinted }, session, 1000)).toBe(step);
+    },
+  );
 
   // RFC 8252 8.6: any program on the computer can take the place of such an app.
   it.each([
@@ -324,14 +328,18 @@ describe('nextStep', () => {
     ['public', 'http://localhost:5173/cb', {}, 500, null, 'confirm'],
     ['public', 'com.example.app:/cb', {}, 500, 's', 'issue'],
     ['public', 'com.example.app:/cb', {}, 500, 'of another session', 'confirm'],
-    ['public', 'com.example.app:/cb', {}, 1000, null, 'issue'], // signed in for this request
+    // After the request was made, but for something else: a program can keep a request ready.
+    ['public', 'com.example.app:/cb', {}, 1000, null, 'confirm'],
+    ['public', 'com.example.app:/cb', { prompt: 'login' }, 1000, null, 'confirm'],
+    ['public', 'com.example.app:/cb', { prompt: 'login' }, 1000, 's', 'issue'],
     ['public', 'com.example.app:/cb', { prompt: 'none' }, 500, null, 'interaction_required'],
-    ['public', 'com.example.app:/cb', { prompt: 'none' }, 1000, null, 'issue'],
+    ['public', 'com.example.app:/cb', { prompt: 'none' }, 1000, null, 'interaction_required'],
+    ['public', 'com.example.app:/cb', { prompt: 'none' }, 1000, 's', 'issue'],
     // Yes to the app is not a password.
     ['public', 'com.example.app:/cb', { prompt: 'login' }, 500, 's', 'login'],
     ['public', 'com.example.app:/cb', { maxAgeSec: 0 }, 500, 's', 'login'],
     ['public', 'com.example.app:/cb', { prompt: 'none' }, undefined, null, 'login_required'],
-    ['public', 'com.example.app:/cb', { hintedSubject: 'bob' }, 500, 's', 'login'],
+    ['public', 'com.example.app:/cb', { hintedSubject: 'bob' }, 500, null, 'login'],
     ['public', 'https://app.example/cb', {}, 500, null, 'issue'],
     ['public', 'HTTPS://app.example/cb', {}, 500, null, 'issue'],
     ['web', 'http://localhost:3001/callback', {}, 500, null, 'issue'],

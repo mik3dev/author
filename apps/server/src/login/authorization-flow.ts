@@ -78,7 +78,10 @@ export class AuthorizationFlow {
     return stored && isValidFor(stored.request, app) ? { ...stored, app } : undefined;
   }
 
-  /** The user of the session said yes to the app. It counts for this request only. */
+  /**
+   * The user signed in for this request, or said yes to its app. It counts for no other request, and
+   * for no other session: a `sid` never goes on to another user.
+   */
   async confirm(id: string, { sid }: Pick<SsoSession, 'sid'>): Promise<void> {
     await this.pool.query('UPDATE authorization_requests SET confirmed_sid = $2 WHERE id = $1', [
       id,
