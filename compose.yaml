@@ -1,6 +1,7 @@
 # Runs author on http://localhost:3000 with generated secrets, and a demo app that signs in with it
 # on http://localhost:3001: `docker compose up`.
-# A production operator must remove the `demo` service and change three things:
+# In production, start from an empty database: after a trial, `docker compose down -v` deletes its
+# users, apps, keys and secrets. Then remove the `demo` service and change three things:
 #   1. AUTHOR_ISSUER: the public https:// origin.
 #   2. The KEK: mount your own file in `author` instead of the `server-secret` volume and point
 #      KEK_FILE at it (43 base64url characters, readable by uid 1000). Keep a backup: without it
@@ -69,7 +70,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
-    init: true # forwards SIGTERM, so that stopping is immediate
+    init: true # forwards SIGTERM: stopping takes up to 5 seconds when a connection is still open
     read_only: true
     tmpfs: [/tmp]
     security_opt: ['no-new-privileges:true']
