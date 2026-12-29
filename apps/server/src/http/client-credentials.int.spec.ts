@@ -56,27 +56,29 @@ describe('/token with client_credentials', () => {
     expect(body).toEqual({ error: 'unauthorized_client', error_description: expect.any(String) });
   });
 
-  it.each<[string, ParamChanges, string | undefined]>([
+  it.each<[string, ParamChanges, string]>([
     ['everything when it asks for nothing', {}, 'jobs:read jobs:run'],
     ['everything for an empty scope', { scope: '' }, 'jobs:read jobs:run'],
     ['what it asks for', { scope: 'jobs:run' }, 'jobs:run'],
     ['only what the app has', { scope: 'jobs:write jobs:run  jobs:run' }, 'jobs:run'],
     ['no OIDC scope', { scope: 'openid profile email offline_access jobs:read' }, 'jobs:read'],
-    ['no scope when none is left', { scope: 'openid jobs:write' }, undefined],
   ])('grants %s', async (_, changes, scope) => {
     const service = await newService(server, { extraScopes: EXTRA });
     const { body } = await clientCredentials(server, service, changes).expect(200);
     const { claims } = partsOf(body.access_token);
     expect([body.scope, claims.scope]).toEqual([scope, scope]);
-    // Absent, and not an empty string.
-    expect(['scope' in body, 'scope' in claims]).toEqual([
-      scope !== undefined,
-      scope !== undefined,
-    ]);
+  });
+
+  it.each([[EXTRA], [[]]])('refuses to grant nothing of what it asks for (has %j)', async extra => {
+    const service = await newService(server, { extraScopes: extra });
+    const changes = { scope: 'openid jobs:write' };
+    const { body } = await clientCredentials(server, service, changes).expect(400);
+    expect(body).toEqual({ error: 'invalid_scope', error_description: expect.any(String) });
   });
 
   it('gives a token without scope to an app that has none', async () => {
     const { body } = await clientCredentials(server, await newService(server)).expect(200);
+    // Absent, and not an empty string.
     expect(body).not.toHaveProperty('scope');
     expect(partsOf(body.access_token).claims).not.toHaveProperty('scope');
   });

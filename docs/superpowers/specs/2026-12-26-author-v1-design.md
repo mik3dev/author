@@ -157,7 +157,7 @@ Two fields were not in the sketch the owner approved [call]. Without "API audien
 - Redirect URIs: `https`, or `http` on a loopback host only, or a private-use scheme containing a period (SPA/native only). No fragments, no wildcards.
 - `client_id` is a random identifier. A secret is 32 random bytes, stored as SHA-256, shown once. Regenerating it invalidates the previous one at once.
 - **API audience:** an absolute URI, optional for web and SPA/native, required for service. It becomes the `aud` of the app's access tokens. When it is empty, `aud` is the issuer, and the token is only useful for `/userinfo`. A `resource` parameter is accepted only if it equals this value; otherwise the error is `invalid_target`.
-- **Scopes:** `openid`, `profile`, `email`, `offline_access`, plus a list of extra scopes per app. Unknown scopes are dropped, and the token response always states the granted `scope`. `openid` is needed to get an `id_token`. Service apps get only their extra scopes.
+- **Scopes:** `openid`, `profile`, `email`, `offline_access`, plus a list of extra scopes per app. Unknown scopes are dropped, and the token response always states the granted `scope`. When none of those asked for is left, the error is `invalid_scope`. `openid` is needed to get an `id_token`. Service apps get only their extra scopes, and all of them when they send no `scope`.
 - **Refresh tokens:** a per-app switch, on by default, independent of `offline_access`.
 - **Post-logout redirect URIs:** optional list, exact match.
 - An app can be disabled (every endpoint then refuses it) or deleted.
