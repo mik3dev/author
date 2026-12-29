@@ -20,6 +20,15 @@ export interface AuthorizationRequest {
   hintedSubject?: string;
 }
 
+/** A request that waits for its user. */
+export interface StoredRequest {
+  request: AuthorizationRequest;
+  createdAtMs: number;
+  app: Pick<OAuthClient, 'type'>;
+  /** The session whose user said yes to the app, for this request. */
+  confirmedSid: string | null;
+}
+
 export type AuthorizeOutcome =
   | { kind: 'ok'; request: AuthorizationRequest }
   | { kind: 'page'; error: OAuthError } // never redirect
@@ -84,18 +93,31 @@ export const authorizationResponseUrl = (
  * request, that is the answer to the app (OIDC Core 3.1.2.1), and not a reason to ask again.
  */
 export function nextStep(
-  { prompt, maxAgeSec = Infinity, hintedSubject }: AuthorizationRequest,
-  createdAtMs: number,
-  session: { userId: string; authTimeMs: number } | undefined,
+  { request, createdAtMs, app, confirmedSid }: StoredRequest,
+  session: { sid: string; userId: string; authTimeMs: number } | undefined,
   nowMs: number,
-): 'issue' | 'login' | 'login_required' {
+): 'issue' | 'login' | 'login_required' | 'confirm' | 'interaction_required' {
+  const { prompt, maxAgeSec = Infinity, hintedSubject, redirectUri } = request;
   const madeForIt = session !== undefined && session.authTimeMs >= createdAtMs;
-  const expected = hintedSubject === undefined || session?.userId === hintedSubject;
   const recent =
     session !== undefined && prompt !== 'login' && nowMs - session.authTimeMs <= maxAgeSec * 1000;
-  if (expected && (madeForIt || recent)) return 'issue';
-  return prompt === 'none' || madeForIt ? 'login_required' : 'login';
+  const expected = hintedSubject === undefined || session?.userId === hintedSubject;
+  if (!expected || !(madeForIt || recent)) {
+    return prompt === 'none' || madeForIt ? 'login_required' : 'login';
+  }
+  if (madeForIt || session?.sid === confirmedSid || !canBeAnyProgram(app, redirectUri)) {
+    return 'issue';
+  }
+  return prompt === 'none' ? 'interaction_required' : 'confirm';
 }
+
+/**
+ * Whether any program on the user's computer can send this request and get its answer: there is no
+ * secret, and nobody owns a private scheme or a loopback port. So the user has to take part, also
+ * when they are signed in (RFC 8252 8.6, draft-18 7.3.1).
+ */
+const canBeAnyProgram = ({ type }: Pick<OAuthClient, 'type'>, redirectUri: string): boolean =>
+  type === 'public' && new URL(redirectUri).protocol !== 'https:';
 
 /** An empty value counts as omitted (RFC 6749 3.1). */
 function values(params: URLSearchParams, name: string): string[] {

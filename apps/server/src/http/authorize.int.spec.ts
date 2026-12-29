@@ -16,6 +16,7 @@ import {
   type Browser,
   changePassword,
   continuation,
+  hiddenFields,
   login as postLogin,
   openBrowser,
 } from '../../test/browser.js';
@@ -507,6 +508,110 @@ describe('a login for an app', () => {
     await browser.get(location).expect(303).expect('location', location);
     await browser.get(location).expect(200, /<form/);
     expect(received(await loginAndFollow(browser, ada, location))).toMatchObject({ code });
+  });
+});
+
+describe('a native app', () => {
+  const NATIVE = 'http://127.0.0.1:51004/cb';
+  const SCHEME = 'com.example.app:/cb';
+  let native: AppRecord;
+  beforeEach(async () => {
+    const redirectUris = ['http://127.0.0.1/cb', SCHEME, CALLBACK];
+    native = await addApp(server, { type: 'public', name: 'Notes <b>', redirectUris });
+  });
+
+  const beginNative = (browser: Browser, changes = {}) =>
+    begin(browser, native, { redirect_uri: NATIVE, ...changes });
+  /** The question, which nothing answers by itself. */
+  async function asked(browser: Browser, location: string, { email } = ada): Promise<Page> {
+    const page = await browser.get(location).expect(200);
+    expect(page.text).toContain(`<h1>Continue to Notes &lt;b&gt; as ${email}?</h1>`);
+    expect(page.text.match(/<button/g)).toHaveLength(1);
+    expect(page.text).not.toMatch(/http-equiv="refresh"|<script/);
+    expect(hiddenFields(page)).toEqual({ request: requestOf(location) });
+    return page;
+  }
+  const confirm = (browser: Browser, location: string) =>
+    browser
+      .post('/login/confirm')
+      .type('form')
+      .send({ request: requestOf(location) });
+
+  it.each([NATIVE, SCHEME])('gets no code before a signed-in user says yes: %s', async uri => {
+    const browser = await signedIn();
+    const location = await beginNative(browser, { redirect_uri: uri });
+    const question = await asked(browser, location);
+    const page = await confirm(browser, location).expect(200);
+    expect([question, page].map(formAction)).toEqual(["'self'", "'self'"]);
+    // Never to the app itself: `form-action` would stop it there.
+    expect(page.headers).not.toHaveProperty('location');
+    expect(continuation(page)).toBe(location);
+    expect(await codesOf(native)).toEqual([]);
+    const back = locationOf(await follow(browser, page).expect(303));
+    expect(back.startsWith(`${uri}?code=`)).toBe(true);
+    expect(await codesOf(native)).toMatchObject([{ user_id: ada.id }]);
+    // Yes to one request says nothing about the next.
+    await asked(browser, await beginNative(browser));
+  });
+
+  it('gets one code when the form is sent many times, and none of them counts as a login', async () => {
+    const browser = await signedIn();
+    const location = await beginNative(browser);
+    const pages = await Promise.all(Array.from({ length: 12 }, () => confirm(browser, location)));
+    for (const page of pages) expect(continuation(page)).toBe(location);
+    expect(received(await browser.get(location), NATIVE)).toMatchObject({ code });
+    expect(await codesOf(native)).toHaveLength(1);
+    await confirm(browser, location).expect(400, START_AGAIN);
+    await postLogin(browser, ada).expect(303); // an address has 10 of these a minute
+  });
+
+  it('gets interaction_required with prompt=none', async () => {
+    const browser = await signedIn();
+    const location = await beginNative(browser, { prompt: 'none' });
+    expect(received(await browser.get(location), NATIVE)).toEqual({
+      error: 'interaction_required',
+      error_description: 'The user must confirm that they want to continue.',
+      state: 'xyz',
+      iss: server.url,
+    });
+    await browser.get(location).expect(400, START_AGAIN);
+    expect(await codesOf(native)).toEqual([]);
+  });
+
+  it('asks nothing more of a user who signed in for it', async () => {
+    const browser = await signedIn();
+    const location = await beginNative(browser, { prompt: 'login' });
+    expect(received(await loginAndFollow(browser, ada, location), NATIVE)).toMatchObject({ code });
+  });
+
+  it('is not asked about at an https address, which only its owner has', async () => {
+    const browser = await signedIn();
+    expect(received(await browser.get(await begin(browser, native)))).toMatchObject({ code });
+  });
+
+  it('has the yes of one session only', async () => {
+    const bob = await addAccount(server);
+    const [browser, other] = [await signedIn(), await signedIn(bob)];
+    const location = await beginNative(browser);
+    await confirm(browser, location).expect(200);
+    await asked(other, location, bob);
+    // What a reset of one's own password does to the session that goes on.
+    const newSid = 'UPDATE sso_sessions SET sid = gen_random_uuid() WHERE user_id = $1';
+    await server.pool.query(newSid, [ada.id]);
+    await asked(browser, location);
+    expect(await codesOf(native)).toEqual([]);
+  });
+
+  it('takes no yes from another site, nor from nobody', async () => {
+    const browser = await signedIn();
+    const location = await beginNative(browser);
+    await confirm(browser, location).set('origin', 'https://evil.example').expect(403);
+    await asked(browser, location);
+    const nobody = open();
+    expect(continuation(await confirm(nobody, location).expect(200))).toBe(location);
+    await nobody.get(location).expect(200, /name="password"/);
+    await asked(browser, location);
+    await nobody.post('/login/confirm').expect(303).expect('location', '/login'); // no request
   });
 });
 

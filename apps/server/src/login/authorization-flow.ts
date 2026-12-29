@@ -8,17 +8,22 @@ import {
   type AuthorizationRequest,
   authorizationResponseUrl,
   isStillValid,
+  type StoredRequest,
 } from '../oauth/authorize-request.js';
+import type { OAuthErrorCode } from '../oauth/errors.js';
 import { newOpaque } from '../opaque.js';
 import { type SsoSession, SsoService } from '../sso/sso.service.js';
 import { type CodeGrant, CodeStore } from '../tokens/code-store.js';
 
-/** A request that waits for its user to sign in. */
-export interface PendingRequest {
-  request: AuthorizationRequest;
-  createdAtMs: number;
+export interface PendingRequest extends StoredRequest {
   app: AppRecord;
 }
+
+/** What the app is told when the user does not get to see a page. */
+const REFUSALS = {
+  login_required: 'The user must sign in.',
+  interaction_required: 'The user must confirm that they want to continue.',
+} as const satisfies Partial<Record<OAuthErrorCode, string>>;
 
 /** Ends a transaction without consuming the request. Never leaves this file. */
 class SessionGone extends Error {}
@@ -64,8 +69,8 @@ export class AuthorizationFlow {
   /** Undefined also when the app changed, and would not be allowed to make this request now. */
   async load(id: string): Promise<PendingRequest | undefined> {
     const { rows } = await this.pool.query<Omit<PendingRequest, 'app'>>(
-      `SELECT request, created_at_ms AS "createdAtMs" FROM authorization_requests
-        WHERE id = $1 AND expires_at > $2`,
+      `SELECT request, created_at_ms AS "createdAtMs", confirmed_sid AS "confirmedSid"
+         FROM authorization_requests WHERE id = $1 AND expires_at > $2`,
       [id, Date.now()],
     );
     const [stored] = rows;
@@ -73,12 +78,20 @@ export class AuthorizationFlow {
     return stored && isValidFor(stored.request, app) ? { ...stored, app } : undefined;
   }
 
+  /** The user of the session said yes to the app. It counts for this request only. */
+  async confirm(id: string, { sid }: Pick<SsoSession, 'sid'>): Promise<void> {
+    await this.pool.query('UPDATE authorization_requests SET confirmed_sid = $2 WHERE id = $1', [
+      id,
+      sid,
+    ]);
+  }
+
   /**
    * Answers the request with a code for the session, and returns where the browser goes: to the app,
    * or back to the login page when the session ended meanwhile, and then the request still waits.
    * Throws the "Start again" page when the request, or the app, is not valid any more.
    *
-   * Whether the login is recent enough is `nextStep`'s decision, before this.
+   * Whether the login is enough for the request is `nextStep`'s decision, before this.
    */
   async complete(id: string, session: SsoSession): Promise<string> {
     try {
@@ -100,11 +113,11 @@ export class AuthorizationFlow {
   }
 
   /** Answers the request with an error, and returns where the browser goes. */
-  refuse(id: string, code: 'login_required'): Promise<string> {
+  refuse(id: string, code: keyof typeof REFUSALS): Promise<string> {
     return inTransaction(this.pool, async client => {
       const request = await this.take(client, id);
       await this.holdApp(client, request);
-      return this.answer(request, { error: code, error_description: 'The user must sign in.' });
+      return this.answer(request, { error: code, error_description: REFUSALS[code] });
     });
   }
 

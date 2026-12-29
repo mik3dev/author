@@ -110,6 +110,21 @@ export class LoginController {
     this.finish(res, pending, user);
   }
 
+  /** Yes to a native app, from a user who is signed in. No password, so no limits of a login. */
+  @Post('confirm')
+  async confirm(
+    @Req() req: Request,
+    @Body() body: object = {},
+    @Res() res: Response,
+  ): Promise<void> {
+    const pending = await this.pendingOf(body);
+    const session = await this.sso.find(readSsoCookie(req, this.config));
+    if (pending !== undefined && session !== undefined) {
+      await this.flow.confirm(pending.id, session);
+    }
+    this.finish(res, pending);
+  }
+
   @Get('password')
   async showPassword(
     @Req() req: Request,
@@ -159,12 +174,19 @@ export class LoginController {
     pending: Pending,
     session: SsoSession | undefined,
   ): Promise<void> {
-    const { id, request, createdAtMs } = pending;
-    const step = nextStep(request, createdAtMs, session, Date.now());
+    const { id, request, app } = pending;
+    const step = nextStep(pending, session, Date.now());
     if (step === 'issue' && session !== undefined) {
       return res.redirect(303, await this.flow.complete(id, session));
     }
-    if (step === 'login_required') return res.redirect(303, await this.flow.refuse(id, step));
+    if (step === 'login_required' || step === 'interaction_required') {
+      return res.redirect(303, await this.flow.refuse(id, step));
+    }
+    const user = step === 'confirm' && session && (await this.users.findById(session.userId));
+    if (user) {
+      const title = `Continue to ${app.name} as ${user.email}?`;
+      return res.render('confirm', { title, request: id, appName: app.name });
+    }
     this.formPage(res, 'login', pending, { email: request.loginHint });
   }
 
@@ -277,7 +299,7 @@ export class LoginController {
   }
 
   /**
-   * Where a form leads: `user` just signed in, or without one the form was no use any more. With a
+   * Where a form leads: `user` just signed in, or without one nobody did with this form. With a
    * request, never a redirect to /login: that may go on to the app, and browsers hold every redirect
    * after a form to `form-action`. A page of ours goes there instead. The request stays until then,
    * so a form sent twice gets there too.

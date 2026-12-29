@@ -110,7 +110,8 @@ describe('AuthorizationFlow.save and load', () => {
     const { id, request, app } = await scene({ maxAgeSec: 5, prompt: 'login', loginHint: 'ñ' });
     expect(id).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const loaded = await flow.load(id);
-    expect(loaded).toEqual({ request, app, createdAtMs: expect.any(Number) });
+    const createdAtMs = expect.any(Number);
+    expect(loaded).toEqual({ request, app, createdAtMs, confirmedSid: null });
     expect(loaded?.createdAtMs).toBeGreaterThanOrEqual(before);
   });
 

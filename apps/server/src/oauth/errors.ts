@@ -8,6 +8,7 @@ export type OAuthErrorCode =
   | 'invalid_target'
   | 'unsupported_response_type'
   | 'login_required'
+  | 'interaction_required'
   | 'request_not_supported'
   | 'request_uri_not_supported';
 

@@ -276,6 +276,7 @@ describe('authorizationResponseUrl', () => {
 
 describe('nextStep', () => {
   const request = accepted();
+  const waiting = { app: web, createdAtMs: 1000, confirmedSid: null };
 
   // Created at 1000.
   it.each([
@@ -296,8 +297,9 @@ describe('nextStep', () => {
     [{ prompt: 'login', maxAgeSec: 10 }, 999, 1000, 'login'], // recent enough, but not asked again
     [{ prompt: 'none', maxAgeSec: 0 }, 999, 1000, 'login_required'],
   ] as const)('%o with login at %s, now %s: %s', (change, authTimeMs, nowMs, step) => {
-    const session = authTimeMs === undefined ? undefined : { authTimeMs, userId: 'ada' };
-    expect(nextStep({ ...request, ...change }, 1000, session, nowMs)).toBe(step);
+    const session = authTimeMs === undefined ? undefined : { authTimeMs, userId: 'ada', sid: 's' };
+    const pending = { ...waiting, request: { ...request, ...change } };
+    expect(nextStep(pending, session, nowMs)).toBe(step);
   });
 
   // The hint is about Ada.
@@ -311,6 +313,37 @@ describe('nextStep', () => {
     [{ prompt: 'login' }, 'bob', 1000, 'login_required'],
   ] as const)('%o with a hint, and %s signed in at %s: %s', (change, userId, authTimeMs, step) => {
     const hinted = { ...request, ...change, hintedSubject: 'ada' };
-    expect(nextStep(hinted, 1000, { userId, authTimeMs }, 1000)).toBe(step);
+    const session = { userId, authTimeMs, sid: 's' };
+    expect(nextStep({ ...waiting, request: hinted }, session, 1000)).toBe(step);
   });
+
+  // RFC 8252 8.6: any program on the computer can take the place of such an app.
+  it.each([
+    ['public', 'com.example.app:/cb', {}, 500, null, 'confirm'],
+    ['public', 'http://127.0.0.1:51004/cb', {}, 500, null, 'confirm'],
+    ['public', 'http://localhost:5173/cb', {}, 500, null, 'confirm'],
+    ['public', 'com.example.app:/cb', {}, 500, 's', 'issue'],
+    ['public', 'com.example.app:/cb', {}, 500, 'of another session', 'confirm'],
+    ['public', 'com.example.app:/cb', {}, 1000, null, 'issue'], // signed in for this request
+    ['public', 'com.example.app:/cb', { prompt: 'none' }, 500, null, 'interaction_required'],
+    ['public', 'com.example.app:/cb', { prompt: 'none' }, 1000, null, 'issue'],
+    // Yes to the app is not a password.
+    ['public', 'com.example.app:/cb', { prompt: 'login' }, 500, 's', 'login'],
+    ['public', 'com.example.app:/cb', { maxAgeSec: 0 }, 500, 's', 'login'],
+    ['public', 'com.example.app:/cb', { prompt: 'none' }, undefined, null, 'login_required'],
+    ['public', 'com.example.app:/cb', { hintedSubject: 'bob' }, 500, 's', 'login'],
+    ['public', 'https://app.example/cb', {}, 500, null, 'issue'],
+    ['public', 'HTTPS://app.example/cb', {}, 500, null, 'issue'],
+    ['web', 'http://localhost:3001/callback', {}, 500, null, 'issue'],
+    ['web', 'http://localhost:3001/callback', { prompt: 'none' }, 500, null, 'issue'],
+  ] as const)(
+    'a %s app at %s, %o, login at %s, confirmed in %s: %s',
+    (type, redirectUri, change, authTimeMs, confirmedSid, step) => {
+      const app = client({ type, redirectUris: [redirectUri] });
+      const session = authTimeMs && { userId: 'ada', authTimeMs, sid: 's' };
+      const pending = { app, createdAtMs: 1000, confirmedSid };
+      const asked = { ...request, redirectUri, ...change };
+      expect(nextStep({ ...pending, request: asked }, session, 1000)).toBe(step);
+    },
+  );
 });
