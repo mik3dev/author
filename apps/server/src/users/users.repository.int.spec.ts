@@ -158,6 +158,22 @@ describe('UsersRepository', () => {
     expect(await users.setDisabled('nope', true)).toBe('ok');
     expect(await activeAdmins()).toBe(1);
   });
+
+  it('does not count an admin whose temporary password has expired', async () => {
+    const [a, b] = await twoAdmins();
+    const temporary = (until: number) =>
+      pool.query(
+        'UPDATE users SET must_change_password = true, temporary_until = $2 WHERE id = $1',
+        [b.id, until],
+      );
+    await temporary(Date.now() - 1);
+    expect(await users.setDisabled(a.id, true)).toBe('last-admin');
+    expect(await users.setAdmin(a.id, false)).toBe('last-admin');
+    expect(await users.setAdmin(b.id, false)).toBe('ok');
+    expect(await users.setAdmin(b.id, true)).toBe('ok');
+    await temporary(Date.now() + 60_000);
+    expect(await users.setDisabled(a.id, true)).toBe('ok');
+  });
 });
 
 describe('user fields', () => {

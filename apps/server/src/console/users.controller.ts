@@ -254,7 +254,7 @@ export class UsersController {
   }
 
   private refuse(res: Response, req: AdminRequest, user: User, what: string): void {
-    const refusal = `${user.name} is the only active administrator, so they cannot ${what}. Make somebody else an administrator first.`;
+    const refusal = `${user.name} is the only administrator who can sign in, so they cannot ${what}. Make somebody else an administrator first.`;
     detailPage(pushUrl(res.status(409), pathOf(user)), req, user, { refusal });
   }
 }

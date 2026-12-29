@@ -219,7 +219,7 @@ CORS is enabled on `/token`, `/userinfo`, `/revoke`, discovery and JWKS, without
 ### 7.6 Console
 
 - **Apps:** list, create, edit, regenerate secret, disable, delete.
-- **Users:** list, create (the server generates a temporary password, shown once, good for 7 days, to be changed at first login), disable, reset password, close sessions, grant or remove admin. The last active admin cannot be disabled or demoted.
+- **Users:** list, create (the server generates a temporary password, shown once, good for 7 days, to be changed at first login), disable, reset password, close sessions, grant or remove admin. The last admin who can sign in cannot be disabled or demoted; one whose temporary password has expired does not count.
 - **Keys:** current, next and retiring keys, and a rotate button.
 
 Only users with the admin flag can enter. The flag is stored on the user and never emitted in any token, so an app's API cannot mistake it for a role of its own.

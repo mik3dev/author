@@ -81,9 +81,13 @@ async function adminExists(db: Pool | PoolClient): Promise<boolean> {
   return rows[0]?.found === true;
 }
 
+/** Whether nobody else could sign in and administrate: an expired temporary password does not count. */
 async function isLastActiveAdmin(client: PoolClient, id: string): Promise<boolean> {
   const { rows } = await client.query<{ id: string }>(
-    'SELECT id FROM users WHERE is_admin AND NOT disabled LIMIT 2',
+    `SELECT id FROM users
+      WHERE is_admin AND NOT disabled
+        AND (id = $1 OR NOT must_change_password OR coalesce(temporary_until > $2, true)) LIMIT 2`,
+    [id, Date.now()],
   );
   return rows.length === 1 && rows[0]?.id === id.toLowerCase();
 }

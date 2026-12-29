@@ -558,7 +558,7 @@ describe('administrators', () => {
     const log = captureLogs();
     const res = await act(ada, action, form).expect(409);
     expect(res.text).toMatch(why);
-    expect(res.text).toContain('only active administrator');
+    expect(res.text).toContain('only administrator who can sign in');
     expect(res.text).toMatch(/role="alert"[^>]*autofocus/);
     expect(res.text).not.toContain('role="status"');
     expect(res.headers['hx-push-url']).toBe(pathOf(ada));
