@@ -310,6 +310,10 @@ database and a new KEK, where you create the users and the apps again.
 - At most 50 logins are checked or wait at a time, and the next one gets “The server is busy”. About
   70 networks at once (more on a faster computer), or one customer with an IPv6 /48, can keep all the
   places taken.
+- Only the requests of one address are limited, not how many tokens one user collects. A user with a
+  script can add about 1 GB a day to the database from one address, and it stays there for up to 30
+  days. Disabling them works even then, but may take a while: 21 seconds after signing in to apps 1.5
+  million times, on a laptop.
 - If the connection to Postgres is lost just when a key rotation is saved, the server signs nothing
   until it has read the keys again: up to 60 seconds after Postgres can be reached.
 - A temporary password is good for 7 days, and has to be changed at the first login. After that, an

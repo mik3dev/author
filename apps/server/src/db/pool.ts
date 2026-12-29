@@ -75,6 +75,21 @@ export async function inTransaction<T>(
   }
 }
 
+const MANY_MS = 5 * 60_000;
+
+/**
+ * For a change to as many rows as there are, which must not fail because they are many. The rest of
+ * the transaction keeps the limit on the side of Postgres; the connection does not.
+ */
+export async function changeMany(
+  client: PoolClient,
+  text: string,
+  values: unknown[],
+): Promise<void> {
+  await client.query(`SELECT set_config('statement_timeout', $1, true)`, [String(MANY_MS)]);
+  await client.query(limited(text, MANY_MS + REPLY_MS, values));
+}
+
 /** Makes the pool injectable everywhere and ends it once the app has stopped serving. */
 @Global()
 @Module({})

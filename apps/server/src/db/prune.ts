@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { inTransaction, limited, PG_POOL, REPLY_MS } from './pool.js';
+import { changeMany, inTransaction, PG_POOL } from './pool.js';
 
 const EVERY_MS = 5 * 60_000;
 // The one table that anybody can fill, with rows that live 10 minutes: it is pruned in every run.
@@ -19,9 +19,6 @@ const RUNS_PER_FULL = 12;
 // "disable user" finds the family. An exchange uses the code first, and links its tokens to it at
 // the end.
 const UNDER_WAY_MS = 5 * 60_000;
-// No request waits for it, and the first run after a long stop has much to delete. All the tables
-// together stay below the hour, so that a full run is over when the next one is due.
-const DELETE_LIMIT_MS = 5 * 60_000;
 
 const logger = new Logger('Prune');
 
@@ -89,14 +86,12 @@ const deletion = ({ table, key, due }: Rule): string =>
   `WITH due AS (SELECT ${key} FROM ${table} t WHERE ${due} FOR UPDATE SKIP LOCKED)
    DELETE FROM ${table} t USING due WHERE t.${key} = due.${key}`;
 
-/** In a transaction of its own, for a limit that the connection does not keep. */
+/**
+ * The first run after a long stop has much to delete. With 5 minutes at most for each table, a full
+ * run is over when the next one is due.
+ */
 const deleteDue = (pool: Pool, rule: Rule): Promise<void> =>
-  inTransaction(pool, async client => {
-    await client.query(`SELECT set_config('statement_timeout', $1, true)`, [
-      String(DELETE_LIMIT_MS),
-    ]);
-    await client.query(limited(deletion(rule), DELETE_LIMIT_MS + REPLY_MS, rule.values));
-  });
+  inTransaction(pool, client => changeMany(client, deletion(rule), rule.values));
 
 const codeOf = (error: unknown): string => {
   const code = (error as { code?: unknown } | undefined)?.code;

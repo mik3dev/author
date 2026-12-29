@@ -6,7 +6,7 @@ import type {
 } from '@mik3dev/nestjs-auth';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
-import { PG_POOL } from '../db/pool.js';
+import { changeMany, inTransaction, PG_POOL } from '../db/pool.js';
 import { logEvent } from '../events.js';
 import { sha256Hex } from '../opaque.js';
 
@@ -117,28 +117,32 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
 
   // The three below revoke only families that exist now: a later login makes a new family id.
   // GAP(G16): the library revokes one token or everything of a subject, and never inside a
-  // transaction of the app. `db` is the client of the one that the revocation belongs to.
+  // transaction of the app. `client` is that of the one that the revocation belongs to.
 
-  revokeSubject(subject: string, db?: Pool | PoolClient): Promise<void> {
-    return this.revokeWhere('subject', subject, db);
+  revokeSubject(subject: string, client?: PoolClient): Promise<void> {
+    return this.revokeWhere('subject', subject, client);
   }
 
   /** Of one session, or of several that end together. */
-  revokeBySid(sid: string | string[], db?: Pool | PoolClient): Promise<void> {
-    return this.revokeWhere('sid', sid, db);
+  revokeBySid(sid: string | string[], client?: PoolClient): Promise<void> {
+    return this.revokeWhere('sid', sid, client);
   }
 
-  revokeByClient(clientId: string, db?: Pool | PoolClient): Promise<void> {
-    return this.revokeWhere('client_id', clientId, db);
+  revokeByClient(clientId: string, client?: PoolClient): Promise<void> {
+    return this.revokeWhere('client_id', clientId, client);
   }
 
   private async revokeWhere(
     column: 'subject' | 'sid' | 'client_id',
     value: string | string[],
-    db: Pool | PoolClient = this.pool,
+    client?: PoolClient,
   ): Promise<void> {
+    if (client === undefined) {
+      return inTransaction(this.pool, own => this.revokeWhere(column, value, own));
+    }
     // In order, so that two of these with families in common cannot deadlock.
-    await db.query(
+    await changeMany(
+      client,
       `INSERT INTO revoked_families (family_id, revoked_at)
        SELECT DISTINCT family_id, $2::double precision FROM refresh_tokens
         WHERE ${column} = ANY($1) ORDER BY family_id

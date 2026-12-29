@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { inTransaction, PG_POOL } from '../db/pool.js';
+import { changeMany, inTransaction, PG_POOL } from '../db/pool.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 
@@ -78,7 +78,8 @@ const OPENS = `(cookie_hash = $1 OR previous_cookie_hash = $1 AND previous_cooki
   AND expires_at > $2`;
 
 /**
- * Ends sessions with what was issued under them, all or nothing. Used codes stay: they are how a
+ * Ends sessions with what was issued under them, all or nothing, and however many there are: whoever
+ * logs in again and again must not become impossible to lock out. Used codes stay: they are how a
  * replay is detected. Always sessions first, then refresh tokens, then codes, so that two requests
  * ending the same session cannot deadlock. An exchange that is storing its refresh token meanwhile
  * looks for the session afterwards (`AuthorizationFlow.stillHolds`).
@@ -90,12 +91,14 @@ async function endWhere(
   revokeRefreshTokens: () => Promise<void>,
   keptSid: string | null = null,
 ): Promise<void> {
-  await client.query(
+  await changeMany(
+    client,
     `DELETE FROM sso_sessions WHERE ${column} = ANY($1) AND sid IS DISTINCT FROM $2`,
     [ids, keptSid],
   );
   await revokeRefreshTokens();
-  await client.query(
+  await changeMany(
+    client,
     `DELETE FROM authorization_codes WHERE ${column} = ANY($1) AND used_at IS NULL`,
     [ids],
   );

@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
-import { inTransaction, PG_POOL } from '../db/pool.js';
+import { changeMany, inTransaction, PG_POOL } from '../db/pool.js';
 import { PageException } from '../http/error-pages.filter.js';
 import type { ClientAuth } from '../oauth/client-auth.js';
 import { OAuthError } from '../oauth/errors.js';
@@ -77,9 +77,11 @@ function provesIdentity({ secretHash }: AppRecord, { method, secret }: ClientAut
  * seconds of a code; compare the old and the new app if that ever matters.
  */
 async function dropUnusedCodes(client: PoolClient, clientId: string): Promise<void> {
-  await client.query('DELETE FROM authorization_codes WHERE client_id = $1 AND used_at IS NULL', [
-    clientId,
-  ]);
+  await changeMany(
+    client,
+    'DELETE FROM authorization_codes WHERE client_id = $1 AND used_at IS NULL',
+    [clientId],
+  );
 }
 
 /** Runs one write about the app. Throws the 404 page when there is no such app. */
