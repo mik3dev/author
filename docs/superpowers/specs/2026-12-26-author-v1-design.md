@@ -206,7 +206,7 @@ CORS is enabled on `/token`, `/userinfo`, `/revoke`, discovery and JWKS, without
 
 ### 7.5 Logout and revocation
 
-- `POST /end-session` answers `303` to the same request as a `GET`, for the cookie reason in 7.3.
+- `POST /end-session` answers `303` to the same request as a `GET`, for the cookie reason in 7.3. The address has the parameters sealed in one, good for 5 minutes, so that the ID token does not get into logs and browser histories.
 - `/end-session` with a valid `id_token_hint` for a session of this browser logs out directly. Otherwise (no hint, expired hint, other session) it asks the user to confirm. It redirects only to a post-logout URI registered for the app. The app is the one of a valid hint, or else the one of `client_id`, or else the one that the `aud` of a hint that does not verify names. The last two prove nothing, so a session is never ended on their word alone; when nobody is signed in there is nothing to end, and the browser goes to the URI at once.
 - When the session in the cookie has expired, or a login has just replaced that cookie, the question is another one: the session has expired, but apps may still have access; sign out of them? It does not show whose session it was, and the cookie stays until the user confirms. Clearing it on a `GET`, which any site can cause, would leave those refresh tokens out of reach of every later logout.
 - Logging out deletes every SSO session of that browser (more than one only after a login form sent twice) and revokes every refresh token issued under them, in all apps. The cookie that a login has just replaced still leads to them, but signs nobody in.

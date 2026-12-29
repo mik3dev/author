@@ -1,5 +1,7 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { signJwt, StaticKeyStore } from '@mik3dev/auth-crypto';
+import { createEnvelope, generateKek } from '@mik3dev/auth-envelope';
+import { ENVELOPE, type Envelope } from '@mik3dev/nestjs-auth/envelope';
 import { Logger } from '@nestjs/common';
 import * as oidc from 'openid-client';
 import request from 'supertest';
@@ -724,23 +726,103 @@ describe('the other ways in', () => {
       .type('form')
       .send(toParams(params).toString());
 
-  it('POST /end-session answers 303 to the same request as GET', async () => {
+  const addressOf = async (params: ParamChanges): Promise<string> =>
+    String((await post('/end-session', params).expect(303)).headers.location);
+  /** What a request is sealed with, and for, by an envelope of this server. */
+  const SEALED = /^\/end-session\?sealed=[A-Za-z0-9._-]+$/;
+  const MINUTE = 60_000;
+
+  it('POST /end-session answers 303 to the same request as GET, with nothing of it to read', async () => {
     const scene = await signIn();
     const params = {
       id_token_hint: scene.hint,
       client_id: scene.app.clientId,
       post_logout_redirect_uri: OUT,
-      state: 'a b&c',
+      state: 'a b&c=é',
     };
     const extra = { logout_hint: 'ada', ui_locales: 'es', other: 'x', client_secret: '' };
     const res = await post('/end-session', { ...params, ...extra }).expect(303);
-    const { pathname, searchParams } = new URL(String(res.headers.location), server.url);
-    expect(pathname).toBe('/end-session');
-    expect(Object.fromEntries(searchParams)).toEqual(params);
+    expect(res.headers).not.toHaveProperty('set-cookie');
+    const address = String(res.headers.location);
+    expect(address).toMatch(SEALED);
+    for (const part of scene.hint.split('.')) expect(address).not.toContain(part);
+    await expectOpen(scene);
+    const { headers } = await browser(scene.cookieValue).get(address).expect(303);
+    expect(headers.location).toBe(`${OUT}?state=a+b%26c%3D%C3%A9`);
+    await expectEnded(scene);
+  });
+
+  it('POST /end-session without a hint leads to the question', async () => {
+    const scene = await signIn();
+    const fields = { client_id: scene.app.clientId, post_logout_redirect_uri: OUT, state: 's' };
+    const res = await browser(scene.cookieValue)
+      .get(await addressOf(fields))
+      .expect(200);
+    expect(res.text).toContain(`<strong>${await emailOf(scene)}</strong>`);
+    expect(hiddenFields(res)).toEqual(fields);
+    await expectOpen(scene);
+  });
+
+  /** The page that sends the user back to the app. Nothing has happened. */
+  async function expectStartAgain(scene: SignedIn, sealed: string) {
+    const params = { sealed, id_token_hint: scene.hint };
+    const res = await endSession(scene.cookieValue, params).expect(400);
+    expect(res.text).toContain('Start again from your app');
+    expect(res.headers).not.toHaveProperty('location');
     expect(res.headers).not.toHaveProperty('set-cookie');
     await expectOpen(scene);
-    await browser(scene.cookieValue).get(String(res.headers.location)).expect(303);
-    await expectEnded(scene);
+  }
+  const sealedIn = (address: string): string =>
+    new URL(address, server.url).searchParams.get('sealed')!;
+
+  it('the address of a POST is good for 5 minutes', async () => {
+    const scene = await signIn();
+    const now = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    const address = await addressOf({ state: 's' });
+    vi.setSystemTime(now + 5 * MINUTE);
+    await expectStartAgain(scene, sealedIn(address));
+    vi.setSystemTime(now + 5 * MINUTE - 1);
+    await browser(scene.cookieValue)
+      .get(address)
+      .expect(200, /Sign out\?/);
+  });
+
+  it('takes only what a POST has sealed', async () => {
+    const scene = await signIn();
+    const sealed = sealedIn(await addressOf({ state: 's' }));
+    const own = server.app.get<Envelope>(ENVELOPE);
+    const content = (await own.open(sealed, 'end-session')).toString();
+    const key = generateKek('aes-kw').key;
+    const foreign = createEnvelope({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }] });
+    for (const bad of [
+      'x',
+      sealed.slice(0, -4),
+      `${sealed}AAAA`,
+      await own.seal(content, 'secret:end-session'),
+      await foreign.seal(content, 'end-session'),
+    ]) {
+      await expectStartAgain(scene, bad);
+    }
+  });
+
+  // Proxies commonly take 8 KB for the first line of a request, and the body may have 10.
+  it('POST /end-session refuses what would not fit into an address', async () => {
+    const scene = await signIn();
+    const params = { id_token_hint: scene.hint, client_id: scene.app.clientId };
+    const lengths: number[] = [];
+    for (const length of [4096, 4500, 5000, 5500, 8500]) {
+      const res = await post('/end-session', { ...params, state: 'x'.repeat(length) });
+      if (res.status === 303) lengths.push(String(res.headers.location).length);
+      else {
+        expect(res.status).toBe(400);
+        expect(res.text).toContain('too long');
+        expect(res.headers).not.toHaveProperty('location');
+      }
+    }
+    expect(lengths.length).toBeGreaterThanOrEqual(1); // of a state as long as /authorize takes
+    expect(lengths.length).toBeLessThan(5);
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(8000);
   });
 
   it('POST /end-session without parameters goes to the plain address', async () => {

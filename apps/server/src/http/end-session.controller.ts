@@ -1,5 +1,7 @@
+import { EnvelopeError } from '@mik3dev/auth-envelope';
 import { Controller, Get, Inject, Post, Redirect, Req, Res } from '@nestjs/common';
 import { Public } from '@mik3dev/nestjs-auth';
+import { ENVELOPE, type Envelope } from '@mik3dev/nestjs-auth/envelope';
 import type { Request, Response } from 'express';
 import { type AppRecord, AppsRepository } from '../apps/apps.repository.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
@@ -34,8 +36,27 @@ const PATH = '/end-session';
 // The ones that mean something here. A form of another site may send more, and they go no further.
 const PARAMETERS = ['id_token_hint', 'client_id', 'post_logout_redirect_uri', 'state'];
 
+// The one parameter that takes the place of those of a form. The name of the purpose is part of the
+// seal: nothing else that this server seals opens here, nor the other way round.
+const SEALED = 'sealed';
+const SEALED_FOR = 'end-session';
+const SEALED_MS = 5 * 60_000;
+// Proxies commonly take 8 KB for a whole request line, and a body may have more.
+const MAX_ADDRESS_LENGTH = 8000;
+
+interface Sealed {
+  until: number;
+  sent: [name: string, value: string][];
+}
+
 const refused = (text: string): PageException =>
   new PageException(400, { title: 'This app cannot sign you out', text });
+
+const startAgain = (): PageException =>
+  new PageException(400, {
+    title: 'Start again from your app',
+    text: 'This request to sign out is no longer valid: it took too long, or its address is wrong.',
+  });
 
 /** Throws the page for a repeated parameter. */
 function readParams(req: Request): URLSearchParams {
@@ -58,13 +79,14 @@ export class EndSessionController {
     private readonly users: UsersRepository,
     private readonly sso: SsoService,
     private readonly keys: DbKeyStore,
+    @Inject(ENVELOPE) private readonly envelope: Envelope,
     @Inject(SERVER_CONFIG) private readonly config: Pick<ServerConfig, 'issuer' | 'secureCookies'>,
   ) {}
 
   /** Signs out at once only with a hint for the session of this browser. Otherwise it asks. */
   @Get('end-session')
   async endSession(@Req() req: Request, @Res() res: Response): Promise<void> {
-    const params = readParams(req);
+    const params = await this.unsealed(readParams(req));
     const hint = await this.readHint(params.get('id_token_hint'));
     const request = await this.check(params, hint?.app ?? (await this.claimedApp(params)));
     const cookie = readSsoCookie(req, this.config);
@@ -83,12 +105,21 @@ export class EndSessionController {
     res.redirect(303, url);
   }
 
-  /** The same with GET: a post from another site does not carry the cookie, and what follows does. */
+  /**
+   * The same with GET: a post from another site does not carry the cookie, and what follows does.
+   * With the parameters sealed: the ID token was in a body, and an address stays in the logs of
+   * proxies and in the history of the browser.
+   */
   @Post('end-session')
   @CrossSite()
-  repeat(@Req() req: Request, @Res() res: Response): void {
+  async repeat(@Req() req: Request, @Res() res: Response): Promise<void> {
     const sent = [...readParams(req)].filter(([name]) => PARAMETERS.includes(name));
-    res.redirect(303, withParams(PATH, Object.fromEntries(sent)));
+    if (sent.length === 0) return res.redirect(303, PATH);
+    const content: Sealed = { until: Date.now() + SEALED_MS, sent };
+    const sealed = await this.envelope.seal(JSON.stringify(content), SEALED_FOR);
+    const address = withParams(PATH, { [SEALED]: sealed });
+    if (address.length > MAX_ADDRESS_LENGTH) throw refused('The parameters are too long.');
+    res.redirect(303, address);
   }
 
   /**
@@ -106,6 +137,20 @@ export class EndSessionController {
   @Get('logout')
   @Redirect(PATH, 303)
   leave(): void {}
+
+  /** The parameters of the form that `repeat` got, or else those of the address. */
+  private async unsealed(params: URLSearchParams): Promise<URLSearchParams> {
+    const sealed = params.get(SEALED);
+    if (sealed === null) return params;
+    try {
+      const content = await this.envelope.open(sealed, SEALED_FOR);
+      const { until, sent } = JSON.parse(content.toString('utf8')) as Sealed;
+      if (until > Date.now()) return new URLSearchParams(sent);
+    } catch (error) {
+      if (!(error instanceof EnvelopeError)) throw error;
+    }
+    throw startAgain();
+  }
 
   /** Undefined for anything but a live ID token of ours, for an app that may send browsers here. */
   private async readHint(token: string | null): Promise<Hint | undefined> {
