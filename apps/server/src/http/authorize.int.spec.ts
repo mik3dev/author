@@ -561,12 +561,12 @@ describe('a native app', () => {
     const browser = await signedIn();
     const location = await beginNative(browser);
     const question = await asked(browser, location);
-    const pages = await Promise.all(Array.from({ length: 12 }, () => sendForm(browser, question)));
+    const pages = await Promise.all(Array.from({ length: 31 }, () => sendForm(browser, question)));
     for (const page of pages) expect(continuation(page)).toBe(location);
     expect(received(await browser.get(location), NATIVE)).toMatchObject({ code });
     expect(await codesOf(native)).toHaveLength(1);
     await sendForm(browser, question).expect(400, START_AGAIN);
-    await postLogin(browser, ada).expect(303); // an address has 10 of these a minute
+    await postLogin(browser, ada).expect(303); // an address has 30 of these a minute
   });
 
   it('gets interaction_required with prompt=none', async () => {

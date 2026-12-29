@@ -1,14 +1,20 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { signJwt, StaticKeyStore } from '@mik3dev/auth-crypto';
-import { createEnvelope, generateKek } from '@mik3dev/auth-envelope';
-import { ENVELOPE, type Envelope } from '@mik3dev/nestjs-auth/envelope';
 import { Logger } from '@nestjs/common';
 import * as oidc from 'openid-client';
-import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { addApp, type ParamChanges, toParams } from '../../test/apps.js';
 import { addAccount, continuation, hiddenFields, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import {
+  browserWith,
+  emailOfUser,
+  expectSessionEnded,
+  expectSessionOpen,
+  OUT,
+  type SignedIn,
+  signInToNotes,
+} from '../../test/logout.js';
 import { captureLogs } from '../../test/logs.js';
 import {
   exchange,
@@ -27,10 +33,8 @@ import { DbKeyStore } from '../keys/db-key-store.js';
 import { newOpaque } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
 import { TokenIssuer } from '../tokens/token-issuer.js';
-import { UsersRepository } from '../users/users.repository.js';
 
 const HOUR = 3_600_000;
-const OUT = 'https://app.example/out';
 const EXPIRE = 'UPDATE sso_sessions SET expires_at = 1 WHERE sid = $1';
 const RESTRICT = `UPDATE sso_sessions SET restricted = true, credential_hash = 'x' WHERE sid = $1`;
 const CLEARED = [expect.stringMatching(/^author=; Path=\/; Expires=Thu, 01 Jan 1970 .*HttpOnly/)];
@@ -47,24 +51,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-type SignedIn = Scene & { hint: string; refreshToken: string };
+const signIn = (changes?: Partial<AppInput>) => signInToNotes(server, changes);
+const browser = (cookieValue?: string) => browserWith(server, cookieValue);
+const expectOpen = (scene: Scene) => expectSessionOpen(server, scene);
+const expectEnded = (scene: Scene) => expectSessionEnded(server, scene);
+const emailOf = (scene: Scene) => emailOfUser(server, scene);
 
-/** Somebody who signed in to an app that has an address to come back to. */
-async function signIn(changes: Partial<AppInput> = {}): Promise<SignedIn> {
-  const scene = await newScene(server, {
-    name: 'Notes',
-    postLogoutRedirectUris: [OUT],
-    ...changes,
-  });
-  const { body } = await exchange(server, scene, await newCode(server, scene)).expect(200);
-  return { ...scene, hint: body.id_token, refreshToken: body.refresh_token };
-}
-
-const browser = (cookieValue?: string) =>
-  request
-    .agent(server.address)
-    .set('accept', 'text/html')
-    .set(cookieValue === undefined ? {} : { cookie: `author=${cookieValue}` });
 const endSession = (cookieValue: string | undefined, params: ParamChanges = {}) =>
   browser(cookieValue).get(`/end-session?${toParams(params).toString()}`);
 /** Sends the form of the question. */
@@ -74,23 +66,6 @@ const logout = (cookieValue: string | undefined, params: ParamChanges = {}) =>
     .set('origin', server.url)
     .type('form')
     .send(toParams(params).toString());
-
-async function expectOpen({ cookieValue, session, ...scene }: Scene) {
-  expect(await sso.find(cookieValue)).toEqual(session);
-  expect(await refreshFamiliesOf(server, { cookieValue, session, ...scene })).toMatchObject({
-    revoked: 0,
-  });
-}
-async function expectEnded(scene: Scene) {
-  const { rows } = await server.pool.query('SELECT FROM sso_sessions WHERE sid = $1', [
-    scene.session.sid,
-  ]);
-  expect(rows).toEqual([]);
-  const { all, revoked } = await refreshFamiliesOf(server, scene);
-  expect(revoked).toBe(all);
-}
-const emailOf = async ({ grant }: Scene) =>
-  (await server.app.get(UsersRepository).findById(grant.userId))!.email;
 
 /** An ID token for the app of the scene, made some time ago. */
 async function oldHint({ grant }: Scene, agoMs: number, changes: { sid?: string } = {}) {
@@ -717,126 +692,13 @@ describe('/end-session when the session has expired', () => {
   });
 });
 
-describe('the other ways in', () => {
-  /** A form post from the page of an app: another site, and no cookie. */
-  const post = (path: string, params: ParamChanges) =>
-    browser()
-      .post(path)
-      .set({ origin: 'https://app.example', 'sec-fetch-site': 'cross-site' })
-      .type('form')
-      .send(toParams(params).toString());
-
-  const addressOf = async (params: ParamChanges): Promise<string> =>
-    String((await post('/end-session', params).expect(303)).headers.location);
-  /** What a request is sealed with, and for, by an envelope of this server. */
-  const SEALED = /^\/end-session\?sealed=[A-Za-z0-9._-]+$/;
-  const MINUTE = 60_000;
-
-  it('POST /end-session answers 303 to the same request as GET, with nothing of it to read', async () => {
-    const scene = await signIn();
-    const params = {
-      id_token_hint: scene.hint,
-      client_id: scene.app.clientId,
-      post_logout_redirect_uri: OUT,
-      state: 'a b&c=é',
-    };
-    const extra = { logout_hint: 'ada', ui_locales: 'es', other: 'x', client_secret: '' };
-    const res = await post('/end-session', { ...params, ...extra }).expect(303);
-    expect(res.headers).not.toHaveProperty('set-cookie');
-    const address = String(res.headers.location);
-    expect(address).toMatch(SEALED);
-    for (const part of scene.hint.split('.')) expect(address).not.toContain(part);
-    await expectOpen(scene);
-    const { headers } = await browser(scene.cookieValue).get(address).expect(303);
-    expect(headers.location).toBe(`${OUT}?state=a+b%26c%3D%C3%A9`);
-    await expectEnded(scene);
-  });
-
-  it('POST /end-session without a hint leads to the question', async () => {
-    const scene = await signIn();
-    const fields = { client_id: scene.app.clientId, post_logout_redirect_uri: OUT, state: 's' };
-    const res = await browser(scene.cookieValue)
-      .get(await addressOf(fields))
-      .expect(200);
-    expect(res.text).toContain(`<strong>${await emailOf(scene)}</strong>`);
-    expect(hiddenFields(res)).toEqual(fields);
-    await expectOpen(scene);
-  });
-
-  /** The page that sends the user back to the app. Nothing has happened. */
-  async function expectStartAgain(scene: SignedIn, sealed: string) {
-    const params = { sealed, id_token_hint: scene.hint };
-    const res = await endSession(scene.cookieValue, params).expect(400);
-    expect(res.text).toContain('Start again from your app');
-    expect(res.headers).not.toHaveProperty('location');
-    expect(res.headers).not.toHaveProperty('set-cookie');
-    await expectOpen(scene);
-  }
-  const sealedIn = (address: string): string =>
-    new URL(address, server.url).searchParams.get('sealed')!;
-
-  it('the address of a POST is good for 5 minutes', async () => {
-    const scene = await signIn();
-    const now = Date.now();
-    vi.useFakeTimers({ toFake: ['Date'], now });
-    const address = await addressOf({ state: 's' });
-    vi.setSystemTime(now + 5 * MINUTE);
-    await expectStartAgain(scene, sealedIn(address));
-    vi.setSystemTime(now + 5 * MINUTE - 1);
-    await browser(scene.cookieValue)
-      .get(address)
-      .expect(200, /Sign out\?/);
-  });
-
-  it('takes only what a POST has sealed', async () => {
-    const scene = await signIn();
-    const sealed = sealedIn(await addressOf({ state: 's' }));
-    const own = server.app.get<Envelope>(ENVELOPE);
-    const content = (await own.open(sealed, 'end-session')).toString();
-    const key = generateKek('aes-kw').key;
-    const foreign = createEnvelope({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }] });
-    for (const bad of [
-      'x',
-      sealed.slice(0, -4),
-      `${sealed}AAAA`,
-      await own.seal(content, 'secret:end-session'),
-      await foreign.seal(content, 'end-session'),
-    ]) {
-      await expectStartAgain(scene, bad);
-    }
-  });
-
-  // Proxies commonly take 8 KB for the first line of a request, and the body may have 10.
-  it('POST /end-session refuses what would not fit into an address', async () => {
-    const scene = await signIn();
-    const params = { id_token_hint: scene.hint, client_id: scene.app.clientId };
-    const lengths: number[] = [];
-    for (const length of [4096, 4500, 5000, 5500, 8500]) {
-      const res = await post('/end-session', { ...params, state: 'x'.repeat(length) });
-      if (res.status === 303) lengths.push(String(res.headers.location).length);
-      else {
-        expect(res.status).toBe(400);
-        expect(res.text).toContain('too long');
-        expect(res.headers).not.toHaveProperty('location');
-      }
-    }
-    expect(lengths.length).toBeGreaterThanOrEqual(1); // of a state as long as /authorize takes
-    expect(lengths.length).toBeLessThan(5);
-    expect(Math.max(...lengths)).toBeLessThanOrEqual(8000);
-  });
-
-  it('POST /end-session without parameters goes to the plain address', async () => {
-    await post('/end-session', {}).expect(303).expect('location', '/end-session');
-  });
-
-  it('POST /end-session refuses a repeated parameter at once', async () => {
-    const res = await post('/end-session', { state: ['a', 'b'] }).expect(400);
-    expect(res.headers).not.toHaveProperty('location');
-  });
-
+describe('/logout', () => {
   it('POST /logout is only for our own forms', async () => {
     const scene = await signIn();
-    const res = await post('/logout', {}).set('cookie', `author=${scene.cookieValue}`).expect(403);
+    const res = await browser(scene.cookieValue)
+      .post('/logout')
+      .set({ origin: 'https://app.example', 'sec-fetch-site': 'cross-site' })
+      .expect(403);
     expect(res.headers).not.toHaveProperty('set-cookie');
     await expectOpen(scene);
   });
