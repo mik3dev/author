@@ -16,6 +16,8 @@ export interface AuthorizationRequest {
   prompt?: 'none' | 'login';
   maxAgeSec?: number;
   loginHint?: string;
+  /** Whom the app expects, from its `id_token_hint`. Nobody has verified it. */
+  hintedSubject?: string;
 }
 
 export type AuthorizeOutcome =
@@ -77,20 +79,22 @@ export const authorizationResponseUrl = (
 /**
  * A login made after the request was created was made for it, so it satisfies `prompt=login` and any
  * `max_age`, however long ago it is by now: asking again would never end with a small one.
+ *
+ * The session of somebody other than the hinted user is no session. When it was made for this
+ * request, that is the answer to the app (OIDC Core 3.1.2.1), and not a reason to ask again.
  */
 export function nextStep(
-  request: AuthorizationRequest,
+  { prompt, maxAgeSec = Infinity, hintedSubject }: AuthorizationRequest,
   createdAtMs: number,
-  session: { authTimeMs: number } | undefined,
+  session: { userId: string; authTimeMs: number } | undefined,
   nowMs: number,
 ): 'issue' | 'login' | 'login_required' {
-  const { prompt, maxAgeSec = Infinity } = request;
-  const usable =
-    session !== undefined &&
-    (session.authTimeMs >= createdAtMs ||
-      (prompt !== 'login' && nowMs - session.authTimeMs <= maxAgeSec * 1000));
-  if (usable) return 'issue';
-  return request.prompt === 'none' ? 'login_required' : 'login';
+  const madeForIt = session !== undefined && session.authTimeMs >= createdAtMs;
+  const expected = hintedSubject === undefined || session?.userId === hintedSubject;
+  const recent =
+    session !== undefined && prompt !== 'login' && nowMs - session.authTimeMs <= maxAgeSec * 1000;
+  if (expected && (madeForIt || recent)) return 'issue';
+  return prompt === 'none' || madeForIt ? 'login_required' : 'login';
 }
 
 /** An empty value counts as omitted (RFC 6749 3.1). */
@@ -108,9 +112,9 @@ function returnableState(params: URLSearchParams): { state?: string } {
   return state === undefined || others.length > 0 || !isStorable(state) ? {} : { state };
 }
 
-/** The request is stored as jsonb, which rejects NUL. */
+/** The request is stored as jsonb, which rejects NUL and half a surrogate pair. */
 function isStorable(value: string): boolean {
-  return value.length <= MAX_VALUE_LENGTH && !value.includes('\0');
+  return value.length <= MAX_VALUE_LENGTH && !value.includes('\0') && value.isWellFormed();
 }
 
 /** Throws the `OAuthError` to send back to the redirect URI. */
@@ -134,6 +138,7 @@ function readRequest(
     audience: client.audience,
     ...readFreshness(params),
     ...optional('loginHint', storable(params, 'login_hint')),
+    ...optional('hintedSubject', readHintedSubject(params)),
   };
 }
 
@@ -175,6 +180,31 @@ function storable(params: URLSearchParams, name: string): string | undefined {
     throw new OAuthError('invalid_request', 'A parameter is too long or contains a NUL character.');
   }
   return value;
+}
+
+/**
+ * The `sub` of the `id_token_hint`. The token is not verified, so anybody can write one: that is
+ * safe, because the hint never signs anybody in. It can only refuse a session that would
+ * otherwise do. Only the `sub` is stored, so the token itself may be longer than a stored value.
+ */
+function readHintedSubject(params: URLSearchParams): string | undefined {
+  const hint = params.get('id_token_hint');
+  if (hint === null) return undefined;
+  const sub = unverifiedSubject(hint);
+  if (typeof sub !== 'string' || !isStorable(sub)) {
+    throw new OAuthError('invalid_request', 'The id_token_hint is not an ID token.');
+  }
+  return sub;
+}
+
+function unverifiedSubject(token: string): unknown {
+  try {
+    const payload = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8');
+    return (JSON.parse(payload) as { sub?: unknown } | null)?.sub;
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
 }
 
 /** How recent the user's login must be, from `prompt` and `max_age`. */

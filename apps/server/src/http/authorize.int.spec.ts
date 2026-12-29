@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { Logger } from '@nestjs/common';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,6 +24,7 @@ import type { AppRecord } from '../apps/apps.repository.js';
 import { AppsService } from '../apps/apps.service.js';
 import { newOpaque } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
+import { TokenIssuer } from '../tokens/token-issuer.js';
 
 const START_AGAIN = /Start again from your app/;
 const LOGIN = /^\/login\?request=([A-Za-z0-9_-]{43})$/;
@@ -154,6 +156,57 @@ describe('/authorize', () => {
     expect(received(res)).toEqual({ code, state: 'xyz', iss: server.url });
   });
 
+  describe('with the ID token of Ada as id_token_hint', () => {
+    const hintFor = async ({ id }: Account): Promise<string> =>
+      server.app.get(TokenIssuer).idToken(
+        {
+          subject: id,
+          clientId: app.clientId,
+          sid: randomUUID(),
+          audience: null,
+          scope: ['openid'],
+          amr: ['pwd'],
+          authTimeMs: 1,
+        },
+        undefined,
+      );
+    const refused = { error: 'login_required', state: 'xyz' };
+
+    it('answers with Ada when she is signed in', async () => {
+      const browser = await signedIn();
+      const changes = { prompt: 'none', id_token_hint: await hintFor(ada) };
+      const res = await browser.get(await begin(browser, app, changes));
+      expect(received(res)).toMatchObject({ code });
+    });
+
+    it('answers login_required with prompt=none while Bob is signed in', async () => {
+      const own = await addApp(server);
+      const browser = await signedIn(await addAccount(server));
+      const changes = { prompt: 'none', id_token_hint: await hintFor(ada) };
+      const res = await browser.get(await begin(browser, own, changes));
+      expect(received(res)).toMatchObject(refused);
+      expect(await codesOf(own)).toEqual([]);
+    });
+
+    it('asks who it is while Bob is signed in, and takes only Ada', async () => {
+      const [bob, own] = [await addAccount(server), await addApp(server)];
+      const changes = { id_token_hint: await hintFor(ada) };
+      for (const [account, answer] of [
+        [bob, refused],
+        [ada, { code }],
+      ] as const) {
+        const browser = await signedIn(bob);
+        const location = await begin(browser, own, changes);
+        const page = await browser.get(location).expect(200, /<form/);
+        // Anybody can write a hint: the page does not say whose account it names.
+        expect(page.text).not.toContain(ada.email);
+        const res = await loginAndFollow(browser, account, location);
+        expect(received(res)).toMatchObject(answer);
+      }
+      expect(await codesOf(own)).toMatchObject([{ user_id: ada.id }]);
+    });
+  });
+
   it('prefills the email from login_hint, escaped', async () => {
     const browser = open();
     const page = await browser.get(await begin(browser, app, { login_hint: '"><b>@x' }));
@@ -236,6 +289,10 @@ describe('/authorize', () => {
       state: 'xyz',
       iss: server.url,
     });
+    // Postgres would refuse to store this one.
+    const claims = Buffer.from('{"sub":"\\ud800"}').toString('base64url');
+    const hinted = await open().get(authorizeUrl(app, { id_token_hint: `e30.${claims}.x` }));
+    expect(received(hinted)).toMatchObject({ error: 'invalid_request' });
     const long = await open().get(authorizeUrl(app, { state: 'a'.repeat(4097) }));
     expect(received(long)).not.toHaveProperty('state');
     expect(await requestCount()).toBe(before);

@@ -147,6 +147,29 @@ describe('validateAuthorizeRequest', () => {
     });
   });
 
+  /** A token with these claims. Nobody verifies it: anybody can write one. */
+  const hint = (claims: unknown): string =>
+    `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.x`;
+
+  it('keeps only the user of an id_token_hint, however long the token is', () => {
+    const request = accepted({ id_token_hint: hint({ sub: 'ada', other: 'x'.repeat(6000) }) });
+    expect(request).toEqual({ ...accepted(), hintedSubject: 'ada' });
+    expect(accepted({ id_token_hint: '' })).not.toHaveProperty('hintedSubject');
+  });
+
+  it.each([
+    ['no token', 'x'],
+    ['text in the place of the claims', 'e30.x.x'],
+    ['claims that are no object', hint(null)],
+    ['no sub', hint({ aud: 'app' })],
+    ['a sub that is no text', hint({ sub: 5 })],
+    ['a sub that cannot be stored', hint({ sub: 'a\0' })],
+    ['a sub with half a character', hint({ sub: '\ud800' })],
+    ['a sub that is too long', hint({ sub: 'a'.repeat(4097) })],
+  ])('refuses an id_token_hint with %s', (_, id_token_hint) =>
+    expect(run({ id_token_hint })).toEqual(redirected('invalid_request')),
+  );
+
   it('refuses a resource when the app has no audience', () =>
     expect(run({ resource: 'https://api.example' }, client({ redirectUris: [REDIRECT] }))).toEqual(
       redirected('invalid_target'),
@@ -273,7 +296,21 @@ describe('nextStep', () => {
     [{ prompt: 'login', maxAgeSec: 10 }, 999, 1000, 'login'], // recent enough, but not asked again
     [{ prompt: 'none', maxAgeSec: 0 }, 999, 1000, 'login_required'],
   ] as const)('%o with login at %s, now %s: %s', (change, authTimeMs, nowMs, step) => {
-    const session = authTimeMs === undefined ? undefined : { authTimeMs };
+    const session = authTimeMs === undefined ? undefined : { authTimeMs, userId: 'ada' };
     expect(nextStep({ ...request, ...change }, 1000, session, nowMs)).toBe(step);
+  });
+
+  // The hint is about Ada.
+  it.each([
+    [{}, 'ada', 500, 'issue'],
+    [{ prompt: 'login' }, 'ada', 500, 'login'],
+    [{ prompt: 'login' }, 'ada', 1000, 'issue'],
+    [{}, 'bob', 500, 'login'],
+    [{ prompt: 'none' }, 'bob', 500, 'login_required'],
+    [{}, 'bob', 1000, 'login_required'], // signed in for this request
+    [{ prompt: 'login' }, 'bob', 1000, 'login_required'],
+  ] as const)('%o with a hint, and %s signed in at %s: %s', (change, userId, authTimeMs, step) => {
+    const hinted = { ...request, ...change, hintedSubject: 'ada' };
+    expect(nextStep(hinted, 1000, { userId, authTimeMs }, 1000)).toBe(step);
   });
 });
