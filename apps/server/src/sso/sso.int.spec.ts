@@ -398,6 +398,30 @@ describe('a login form sent more than once', () => {
     await expectAllEnded(scene);
   });
 
+  it('locks its user and that of the browser by id, not as they are in the table', async () => {
+    let [first, second] = [await addUser(), await addUser()];
+    while (first < second) [first, second] = [second, await addUser()];
+    for (const [userId, before] of [
+      [first, second],
+      [second, first],
+    ] as const) {
+      const { cookieValue: previous } = await start(before);
+      const holder = await pool.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT FROM users WHERE id = $1 FOR UPDATE', [second]);
+        const login = start(userId, { previous });
+        await untilBlockedBy(pool, holder);
+        const free = 'SELECT FROM users WHERE id = $1 FOR UPDATE SKIP LOCKED';
+        expect((await pool.query(free, [first])).rowCount).toBe(1); // its turn comes after
+        await holder.query('COMMIT');
+        await login;
+      } finally {
+        holder.release(true);
+      }
+    }
+  });
+
   it('does not deadlock when everything comes at once', async () => {
     for (let round = 0; round < 5; round++) {
       const [ada, eve] = [await signedIn(), await signedIn()];
