@@ -18,7 +18,8 @@ const BODY_LIMIT = '10kb';
 const VIEWS = join(import.meta.dirname, '..', 'views');
 const PUBLIC = join(import.meta.dirname, '..', 'public');
 
-// Docker kills the process 10 seconds after asking it to stop.
+// Docker kills the process 10 seconds after asking it to stop, unless it is told otherwise, as in
+// compose.yaml.
 const CLOSE_GRACE_MS = 5000;
 
 const PARTIALS = ['app-fields', 'error-summary'];

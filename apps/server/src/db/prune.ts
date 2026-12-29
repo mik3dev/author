@@ -105,16 +105,17 @@ const codeOf = (error: unknown): string => {
 
 /**
  * Deletes old rows, each table on its own, or only those of one table. Never throws: a failure is
- * logged, for the next run.
+ * logged, for the next run. Starts no other table once `stop` is aborted.
  */
 export async function prune(
   pool: Pool,
   nowMs: number,
   refreshMaxSec: number,
-  only?: string,
+  { only, stop }: { only?: string; stop?: AbortSignal } = {},
 ): Promise<void> {
   const due = rules(nowMs, refreshMaxSec);
   for (const rule of only === undefined ? due : due.filter(({ table }) => table === only)) {
+    if (stop?.aborted) return;
     try {
       await deleteDue(pool, rule);
     } catch (error) {
@@ -134,6 +135,7 @@ export class Pruner implements OnApplicationBootstrap, OnModuleDestroy {
   private running: Promise<void> | undefined;
   private ticks = 0;
   private fullDue = false;
+  private readonly stop = new AbortController();
 
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
@@ -146,20 +148,23 @@ export class Pruner implements OnApplicationBootstrap, OnModuleDestroy {
     this.timer = setInterval(() => this.tick(), EVERY_MS).unref();
   }
 
-  /** Before the pool ends, which is in the last of the shutdown hooks (`DbModule`). */
-  async onModuleDestroy(): Promise<void> {
+  /**
+   * Does not wait for a run: the server would go on taking requests until its end. The pool, which
+   * ends in the last of the shutdown hooks (`DbModule`), waits for the table that is under way.
+   */
+  onModuleDestroy(): void {
     clearInterval(this.timer);
-    await this.running;
+    this.stop.abort();
   }
 
   /** Starts a run, unless one is under way. A full one that was due then is the next. */
   private tick(): void {
     if (this.ticks++ % RUNS_PER_FULL === 0) this.fullDue = true;
     if (this.running !== undefined) return;
-    const only = this.fullDue ? undefined : EVERY_RUN;
+    const options = { only: this.fullDue ? undefined : EVERY_RUN, stop: this.stop.signal };
     this.fullDue = false;
     const { refreshMaxSec } = this.config.ttl;
-    this.running = prune(this.pool, Date.now(), refreshMaxSec, only).finally(() => {
+    this.running = prune(this.pool, Date.now(), refreshMaxSec, options).finally(() => {
       this.running = undefined;
     });
   }

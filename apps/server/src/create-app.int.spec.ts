@@ -198,7 +198,7 @@ describe('closing the app', () => {
       expect((await answer).headers.get('location')).toBe('/setup');
       expect(silent.destroyed).toBe(false);
       await Promise.all([closed, cut]);
-      expect(Date.now() - start).toBeLessThan(9000); // Docker kills it after 10 seconds
+      expect(Date.now() - start).toBeLessThan(9000); // Docker kills it after 10 seconds, unless it is told otherwise
     } finally {
       silent.destroy();
       halfway.destroy();

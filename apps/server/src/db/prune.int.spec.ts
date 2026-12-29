@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Server } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Logger } from '@nestjs/common';
 import type { Pool, PoolClient, QueryConfig } from 'pg';
@@ -467,7 +468,7 @@ describe('Pruner', () => {
       vi.advanceTimersByTime(FIVE_MINUTES);
       expect(await answer(DUE.length)).toEqual(EVERY_TABLE);
     }
-    await pruner.onModuleDestroy();
+    pruner.onModuleDestroy();
     vi.advanceTimersByTime(3 * HOUR);
     expect(await answer(0)).toEqual([]);
     expect(errors).not.toHaveBeenCalled();
@@ -482,7 +483,7 @@ describe('Pruner', () => {
     expect(await answer(DUE.length)).toEqual(EVERY_TABLE);
     vi.advanceTimersByTime(FIVE_MINUTES);
     expect(await answer(1)).toEqual(['authorization_requests']);
-    await pruner.onModuleDestroy();
+    pruner.onModuleDestroy();
   });
 
   it('does not keep the process alive', async () => {
@@ -491,7 +492,7 @@ describe('Pruner', () => {
     const pruner = new Pruner({ connect } as unknown as Pool, config);
     pruner.onApplicationBootstrap();
     expect((timer.mock.results[0]!.value as NodeJS.Timeout).hasRef()).toBe(false);
-    await pruner.onModuleDestroy();
+    pruner.onModuleDestroy();
   });
 });
 
@@ -501,6 +502,7 @@ describe('a server', () => {
     const url = await db.freshUrl();
     const other = await db.freshPool(url);
     await other.query('INSERT INTO revoked_jtis VALUES ($1, 1)', ['old']);
+    await other.query('INSERT INTO revoked_families VALUES ($1, 1)', ['old']);
     const holder = await other.connect();
     try {
       await holder.query('BEGIN');
@@ -512,12 +514,16 @@ describe('a server', () => {
     return other;
   }
 
-  it('starts without waiting for its first prune, and stops only after it', async () => {
+  it('neither starts nor stops serving only after a prune, and lets its last table finish', async () => {
     const order: string[] = [];
     const other = await heldUp(async (holder, url) => {
       const app = await createApp(testConfig(url), { logger: false });
-      const closed = app.close().then(() => order.push('closed'));
+      await app.listen(0, '127.0.0.1');
       await untilBlockedBy(pool, holder);
+      const closed = app.close().then(() => order.push('closed'));
+      await vi.waitFor(() => {
+        expect((app.getHttpServer() as Server).listening).toBe(false);
+      });
       await sleep(50);
       order.push('released');
       await holder.query('COMMIT');
@@ -526,5 +532,6 @@ describe('a server', () => {
     expect(order).toEqual(['released', 'closed']);
     expect(errors).not.toHaveBeenCalled(); // the pool was still open
     expect((await other.query('SELECT FROM revoked_jtis')).rowCount).toBe(0);
+    expect((await other.query('SELECT FROM revoked_families')).rowCount).toBe(1); // the next start's
   });
 });
