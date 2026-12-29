@@ -640,6 +640,18 @@ describe('the cookie that a reset of the own password replaced', () => {
     expect(await sso.find(won.last)).toBeDefined();
   });
 
+  // Before any use of the new one, which would close the old one by itself.
+  it.each(['old', 'next'] as const)(
+    'opens nothing after a login with the %s one, and neither does that one',
+    async sent => {
+      const scene = await resetOnce();
+      const { cookieValue, session } = await start(scene.userId, { previous: scene[sent] });
+      expect(await sso.find(scene.old)).toBeUndefined();
+      expect(await sso.find(scene[sent])).toBeUndefined();
+      expect(await sso.find(cookieValue)).toEqual(session);
+    },
+  );
+
   it('lets several requests bring the new one at once', async () => {
     const { next, sid } = await resetOnce();
     const found = await Promise.all(Array.from({ length: 5 }, () => sso.find(next)));

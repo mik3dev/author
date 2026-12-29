@@ -39,7 +39,7 @@ CREATE TABLE sso_sessions (
   cookie_hash           text NOT NULL UNIQUE,
   previous_cookie_hash  text, -- the cookie that this one replaced: it leads to what has to end
   -- Until then it also opens the session. Only after a reset of one's own password, and until the
-  -- new cookie is used.
+  -- new cookie is used or the user signs in again.
   previous_cookie_until double precision,
   user_id               uuid NOT NULL REFERENCES users ON DELETE CASCADE,
   auth_time_ms          double precision NOT NULL,

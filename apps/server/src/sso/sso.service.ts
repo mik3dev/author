@@ -143,10 +143,10 @@ async function lockBrowser(
  * the user and keep nothing.
  *
  * Somebody else may have a copy of the old cookie, and that may be why the password is reset. It
- * still opens the session until the new one is used (`lookUp`), and for 5 minutes at most, because it
- * is all that the administrator has when the answer is lost: with it they can reset again, which is
- * what the session is kept for. Until then a copy can do that too, and nothing here tells them
- * apart. Resetting again gives it no more time.
+ * still opens the session until the new one is used (`lookUp`) or they sign in again (`start`), and
+ * for 5 minutes at most, because it is all that the administrator has when the answer is lost: with
+ * it they can reset again, which is what the session is kept for. Until then a copy can do that too,
+ * and nothing here tells them apart. Resetting again gives it no more time.
  */
 async function renew(
   client: PoolClient,
@@ -235,6 +235,11 @@ export class SsoService {
       if (rowCount === 0) return undefined;
       const same = before?.userId === userId ? before : undefined;
       if (before !== undefined && same === undefined) await this.endBrowser(client, before);
+      // Who signs in needs no old cookie to repeat a reset with: none opens anything from now on.
+      await client.query(
+        'UPDATE sso_sessions SET previous_cookie_until = NULL WHERE browser_id = $1',
+        [same?.id],
+      );
       const started: SsoSession = {
         // The same user's goes on, also an expired one: so a later logout still reaches what was
         // issued under it.
@@ -342,7 +347,6 @@ export class SsoService {
        ON CONFLICT (sid) DO UPDATE SET
          cookie_hash = EXCLUDED.cookie_hash,
          previous_cookie_hash = EXCLUDED.previous_cookie_hash,
-         previous_cookie_until = NULL,
          auth_time_ms = EXCLUDED.auth_time_ms,
          amr = EXCLUDED.amr,
          restricted = EXCLUDED.restricted,
