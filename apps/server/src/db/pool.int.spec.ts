@@ -8,7 +8,7 @@ import { startServer } from '../../test/harness.js';
 import { silenceNextReply } from '../../test/lost-commit.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { postToken } from '../../test/token-client.js';
-import { createPool, inTransaction } from './pool.js';
+import { changeMany, createPool, inTransaction } from './pool.js';
 
 const db = usePgTestDb();
 afterEach(() => vi.restoreAllMocks());
@@ -79,6 +79,28 @@ describe('inTransaction', () => {
     expect(await pidOf(pool)).toEqual(expect.any(Number));
     await pool.end();
   });
+});
+
+describe('changeMany', () => {
+  // Or as many logouts as the pool has connections would keep the server from everything else, for as
+  // long as an administrator's change to the same rows takes.
+  it('may take long, but waits for a lock no longer than any other query', async () => {
+    const pool = createPool(await db.freshUrl());
+    await pool.query('CREATE TABLE things (id int PRIMARY KEY)');
+    const holder = await pool.connect();
+    await holder.query('BEGIN');
+    await holder.query('INSERT INTO things VALUES (1)');
+    const started = Date.now();
+    const change = inTransaction(pool, client =>
+      changeMany(client, 'INSERT INTO things VALUES ($1) ON CONFLICT DO NOTHING', [1]),
+    );
+    await expect(change).rejects.toThrow('canceling statement due to lock timeout');
+    expect(Date.now() - started).toBeLessThan(11_000);
+    await holder.query('COMMIT');
+    holder.release();
+    expect((await pool.query('SHOW lock_timeout')).rows).toEqual([{ lock_timeout: '0' }]);
+    await pool.end();
+  }, 15_000);
 });
 
 describe('a server whose database stalls', () => {

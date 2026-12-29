@@ -78,15 +78,19 @@ export async function inTransaction<T>(
 const MANY_MS = 5 * 60_000;
 
 /**
- * For a change to as many rows as there are, which must not fail because they are many. The rest of
- * the transaction keeps the limit on the side of Postgres; the connection does not.
+ * For a change to as many rows as there are, which must not fail because they are many. It waits for
+ * others no longer than any other query, or a few of these would keep every connection of the pool.
+ * The rest of the transaction keeps both limits on the side of Postgres; the connection does not.
  */
 export async function changeMany(
   client: PoolClient,
   text: string,
   values: unknown[],
 ): Promise<void> {
-  await client.query(`SELECT set_config('statement_timeout', $1, true)`, [String(MANY_MS)]);
+  await client.query(
+    `SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)`,
+    [String(MANY_MS), String(STATEMENT_TIMEOUT_MS)],
+  );
   await client.query(limited(text, MANY_MS + REPLY_MS, values));
 }
 

@@ -313,7 +313,8 @@ database and a new KEK, where you create the users and the apps again.
 - Only the requests of one address are limited, not how many tokens one user collects. A user with a
   script can add about 1 GB a day to the database from one address, and it stays there for up to 30
   days. Disabling them works even then, but may take a while: 21 seconds after signing in to apps 1.5
-  million times, on a laptop.
+  million times, on a laptop. Until it is done, other changes to users can fail, and also for up to 5
+  minutes if the server is killed in the middle, which undoes it. Try them again.
 - If the connection to Postgres is lost just when a key rotation is saved, the server signs nothing
   until it has read the keys again: up to 60 seconds after Postgres can be reached.
 - A temporary password is good for 7 days, and has to be changed at the first login. After that, an
