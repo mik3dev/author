@@ -343,9 +343,10 @@ describe('a temporary password', () => {
     expect(expired.text).toBe(wrong.text);
     expect(Object.keys(expired.headers)).toEqual(Object.keys(wrong.headers));
     expect(checked).toHaveBeenCalledTimes(2); // the same work for both
+    const event = { event: 'login.failed', userId: account.id, ip: expect.any(String) as string };
     expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
-      { event: 'login.failed', reason: 'wrong_password', userId: account.id },
-      { event: 'login.failed', reason: 'temporary_expired', userId: account.id },
+      { ...event, reason: 'wrong_password' },
+      { ...event, reason: 'temporary_expired' },
     ]);
   });
 

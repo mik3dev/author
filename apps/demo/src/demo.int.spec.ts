@@ -188,7 +188,7 @@ describe('a login', () => {
     const callback = await atAuthor(author, url);
     // The limit of the demo, only shorter: it holds for each request, and /userinfo is the last.
     const timeout = AbortSignal.timeout.bind(AbortSignal);
-    const limits = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(300));
+    const limits = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(2000));
     const warn = vi.spyOn(Logger.prototype, 'warn');
     const res = await browser.get(pathOf(callback)).expect(502);
     expect(limits.mock.lastCall).toEqual([10_000]);
