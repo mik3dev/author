@@ -11,6 +11,7 @@ import {
   refreshFamiliesOf,
   type Scene,
 } from '../../test/token-client.js';
+import { prune } from '../db/prune.js';
 import { newOpaque } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
@@ -112,11 +113,15 @@ describe('a refresh', () => {
 
   it('stops after 7 days without one', async () => {
     const scene = await newScene(server);
+    const reuses = captureEvents('refresh.reused');
     const [one, two] = [await firstTokens(server, scene), await firstTokens(server, scene)];
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6.9 * DAY_MS });
     await refresh(server, scene, one.refresh_token).expect(200);
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 0.2 * DAY_MS });
     expect(await errorOf(scene, two.refresh_token)).toBe('invalid_grant');
+    // Late, but not a replay: nobody used it before.
+    expect(reuses()).toEqual([]);
+    expect(await familiesOf(scene)).toEqual({ all: 2, revoked: 0 });
   });
 });
 
@@ -213,6 +218,26 @@ describe('a refresh token that comes back', () => {
       { event: 'refresh.reused', userId: scene.grant.userId, clientId: scene.app.clientId },
     ]);
     expect(await errorOf(scene, body.refresh_token)).toBe('invalid_grant');
+    expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 1 });
+  });
+
+  // The app is opened less than once a week, and a thief has used its token meanwhile.
+  it('revokes the family also when it had expired, and the old rows were pruned', async () => {
+    const reuses = captureEvents('refresh.reused');
+    const scene = await newScene(server);
+    const start = Date.now();
+    const { refresh_token: stolen } = await firstTokens(server, scene);
+    let last = stolen;
+    for (const days of [1, 7.5, 14, 20]) {
+      vi.useFakeTimers({ toFake: ['Date'], now: start + days * DAY_MS });
+      last = (await refresh(server, scene, last).expect(200)).body.refresh_token;
+    }
+    await prune(server.pool, Date.now(), 30 * 24 * 60 * 60);
+    expect(await errorOf(scene, stolen)).toBe('invalid_grant');
+    expect(reuses()).toEqual([
+      { event: 'refresh.reused', userId: scene.grant.userId, clientId: scene.app.clientId },
+    ]);
+    expect(await errorOf(scene, last)).toBe('invalid_grant');
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 1 });
   });
 

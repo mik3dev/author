@@ -16,7 +16,12 @@ type ConsumedRow = {
   family_expires_at: number | null;
   session: SessionData;
 };
-type ReusedRow = { family_id: string; subject: string; client_id: string | null };
+type ReusedRow = {
+  family_id: string;
+  subject: string;
+  client_id: string | null;
+  live: boolean;
+};
 type PeekRow = { client_id: string; family_id: string; session: SessionData | null };
 
 const NOT_REVOKED = 'NOT EXISTS (SELECT 1 FROM revoked_families r WHERE r.family_id = t.family_id)';
@@ -142,21 +147,26 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
     );
   }
 
-  /** Already consumed (and still live, family not revoked) is a replay; anything else is invalid. */
+  /**
+   * A token that was used comes back: a replay, also when it has expired by now, because the thief
+   * may have the tokens that came after it. Anything else is invalid.
+   */
   private async reuseOf(tokenHash: string, now: number): Promise<ConsumeResult> {
     const { rows } = await this.pool.query<ReusedRow>(
-      `UPDATE refresh_tokens t SET consumed_at = GREATEST(consumed_at, $2)
-        WHERE t.token_hash = $1 AND t.consumed_at IS NOT NULL AND t.expires_at > $2 AND ${NOT_REVOKED}
-        RETURNING t.family_id, t.subject, t.client_id`,
+      `SELECT family_id, subject, client_id, expires_at > $2 AS live FROM refresh_tokens t
+        WHERE token_hash = $1 AND consumed_at IS NOT NULL AND ${NOT_REVOKED}`,
       [tokenHash, now],
     );
     const [row] = rows;
     if (row === undefined) return { status: 'invalid' };
+    // GAP(G24): the library's contract wants `invalid` for an expired token, used or not, and after
+    // that answer the library ends nothing. So the family ends here.
+    if (!row.live) await this.revokeFamily(row.family_id);
     // GAP(G12): the library answers a reused token like an unknown one, and tells the app nothing.
     logEvent('refresh.reused', {
       userId: row.subject,
       ...(row.client_id !== null && { clientId: row.client_id }),
     });
-    return { status: 'reused', familyId: row.family_id };
+    return row.live ? { status: 'reused', familyId: row.family_id } : { status: 'invalid' };
   }
 }

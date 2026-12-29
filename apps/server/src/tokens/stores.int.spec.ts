@@ -126,6 +126,30 @@ describe('PgRefreshTokenStore', () => {
     });
   });
 
+  it('ends the family of a used token that comes back expired, and logs it once', async () => {
+    const saved = await save();
+    const { familyId, subject: userId, clientId } = saved;
+    const [next, other] = [await save({ familyId }), await save()];
+    await consume(saved);
+    const late = () => store.consume(sha256Hex(saved.token), Date.now() + 2 * HOUR);
+    expect(await late()).toEqual({ status: 'invalid' });
+    expect(await late()).toEqual({ status: 'invalid' });
+    expect(log.mock.calls.map((call: unknown[]) => JSON.parse(String(call[0])))).toEqual([
+      { event: 'refresh.reused', userId, clientId },
+    ]);
+    expect(await isRevoked(next)).toBe(true);
+    expect(await isRevoked(other)).toBe(false);
+  });
+
+  it('ends nothing for an expired token that was never used', async () => {
+    const saved = await save();
+    const next = await save({ familyId: saved.familyId });
+    const late = await store.consume(sha256Hex(saved.token), Date.now() + 2 * HOUR);
+    expect(late).toEqual({ status: 'invalid' });
+    expect(log).not.toHaveBeenCalled();
+    expect(await isRevoked(next)).toBe(false);
+  });
+
   it.each([
     ['revokeBySid', 'sid'],
     ['revokeByClient', 'clientId'],

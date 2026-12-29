@@ -100,8 +100,10 @@ CREATE TABLE refresh_tokens (
   sid               uuid              -- copied from the session's claims (logout)
 );
 CREATE INDEX refresh_tokens_subject_idx ON refresh_tokens (subject);
--- Revoking, and the pruning of revoked_families and authorization_codes, look rows up by family.
-CREATE INDEX refresh_tokens_family_idx ON refresh_tokens (family_id);
+-- The pruning of revoked_families and authorization_codes looks rows up by family. The one of this
+-- table asks for the last expiry of a family, which may have thousands of rows: with family_id alone,
+-- it would read all of them for each one.
+CREATE INDEX refresh_tokens_family_idx ON refresh_tokens (family_id, expires_at);
 CREATE INDEX refresh_tokens_expires_idx ON refresh_tokens (expires_at);
 CREATE INDEX refresh_tokens_client_idx ON refresh_tokens (client_id);
 CREATE INDEX refresh_tokens_sid_idx ON refresh_tokens (sid);
@@ -118,12 +120,13 @@ CREATE TABLE revoked_jtis (
 );
 CREATE INDEX revoked_jtis_expires_idx ON revoked_jtis (expires_at);
 
--- src/db/prune.ts deletes old rows every hour, with two rules of the library example:
--- * Consumed refresh_tokens stay for 5 minutes, also when they have expired, so that revokeSubject
---   still finds an in-flight family.
--- * Do NOT delete revoked_families rows while any of their tokens may still be saved or consumed:
---   only once no refresh_tokens row of that family remains and the family's longest possible
---   lifetime (sessionMaxAge / refresh TTL) has passed.
+-- src/db/prune.ts deletes old rows every hour, with two rules about refresh tokens:
+-- * Consumed refresh_tokens stay as long as any token of their family, so that one that comes back
+--   late still ends the family; and all of them for 5 minutes more, so that revokeSubject still finds
+--   an in-flight family.
+-- * From the library example: do NOT delete revoked_families rows while any of their tokens may still
+--   be saved or consumed: only once no refresh_tokens row of that family remains and the family's
+--   longest possible lifetime (sessionMaxAge / refresh TTL) has passed.
 
 CREATE TABLE signing_keys (
   kid            text PRIMARY KEY,

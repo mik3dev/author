@@ -15,8 +15,9 @@ const EVERY_RUN = 'authorization_requests';
 // The others in one run of so many, which is every hour.
 const RUNS_PER_FULL = 12;
 // For what a request has used and is still working with. A refresh stores its new token right after
-// it used the old one: until then the old one, expired or not, is how a logout or "disable user"
-// finds the family. An exchange uses the code first, and links its tokens to it at the end.
+// it used the old one, which may expire in between: until then the old one is how a logout or
+// "disable user" finds the family. An exchange uses the code first, and links its tokens to it at
+// the end.
 const UNDER_WAY_MS = 5 * 60_000;
 // No request waits for it, and the first run after a long stop has much to delete. All the tables
 // together stay below the hour, so that a full run is over when the next one is due.
@@ -39,11 +40,14 @@ function rules(nowMs: number, refreshMaxSec: number): Rule[] {
   return [
     { table: 'authorization_requests', key: 'id', ...expired },
     { table: 'revoked_jtis', key: 'jti', ...expired },
+    // A family goes as a whole, with its last token. A replay of any used one ends the family, while
+    // another of its tokens may be good. The first condition only lets Postgres use an index.
     {
       table: 'refresh_tokens',
       key: 'token_hash',
-      due: 'expires_at <= $1 AND (consumed_at IS NULL OR consumed_at <= $2)',
-      values: [nowMs, underWay],
+      due: `expires_at <= $1 AND NOT EXISTS
+              (SELECT FROM refresh_tokens r WHERE r.family_id = t.family_id AND r.expires_at > $1)`,
+      values: [underWay],
     },
     // The rest after the refresh tokens, to go in the same run as the last of theirs.
     // A replay of a used code revokes what it produced, while any of that lives. Its age does not

@@ -113,7 +113,7 @@ const DUE: [string, Row][] = [
   ['authorization_requests', { expires_at: NOW }],
   ['sso_sessions', { expires_at: NOW }],
   ['authorization_codes', { expires_at: NOW }],
-  ['refresh_tokens', { expires_at: NOW }],
+  ['refresh_tokens', { expires_at: NOW - FIVE_MINUTES }],
   ['revoked_families', { revoked_at: LONG_AGO }],
   ['revoked_jtis', { expires_at: NOW }],
 ];
@@ -131,16 +131,11 @@ describe('prune', () => {
     ['authorization_codes', 'access expired', { ...USED, access_expires_at: NOW }, 'deleted'],
     ['refresh_tokens', 'live', { expires_at: NOW + 1 }, 'kept'],
     ['refresh_tokens', 'used, but not expired', { expires_at: NOW + 1, consumed_at: 1 }, 'kept'],
+    ['refresh_tokens', 'expired just now', { expires_at: NOW - FIVE_MINUTES + 1 }, 'kept'],
     [
       'refresh_tokens',
-      'used just now',
-      { expires_at: NOW, consumed_at: NOW - FIVE_MINUTES + 1 },
-      'kept',
-    ],
-    [
-      'refresh_tokens',
-      'used 5 minutes ago',
-      { expires_at: NOW, consumed_at: NOW - FIVE_MINUTES },
+      'used, expired 5 minutes ago',
+      { expires_at: NOW - FIVE_MINUTES, consumed_at: 1 },
       'deleted',
     ],
     ['revoked_families', 'recent', { revoked_at: LONG_AGO + 1 }, 'kept'],
@@ -162,11 +157,25 @@ describe('prune', () => {
       await add('refresh_tokens', { family_id, expires_at: NOW + 1, consumed_at: 1 });
       await run();
       expect(await keysOf(table)).toEqual([key]);
-      await run(NOW + 1); // the token and the other row in one run
+      await run(NOW + 1 + FIVE_MINUTES); // the token and the other row in one run
       expect(await keysOf('refresh_tokens')).toEqual([]);
       expect(await keysOf(table)).toEqual([]);
     },
   );
+
+  // A used one that comes back ends its family, however old it is: a thief may have the last one.
+  it('keeps the used tokens of a family as long as its last one, and no longer', async () => {
+    const family_id = randomUUID();
+    for (const expires_at of [1, 2]) {
+      await add('refresh_tokens', { family_id, expires_at, consumed_at: 1 });
+    }
+    await add('refresh_tokens', { family_id, expires_at: NOW });
+    await add('refresh_tokens', { expires_at: 1, consumed_at: 1 }); // of another family
+    await run(NOW + FIVE_MINUTES - 1);
+    expect(await keysOf('refresh_tokens')).toHaveLength(3);
+    await run(NOW + FIVE_MINUTES);
+    expect(await keysOf('refresh_tokens')).toEqual([]);
+  });
 
   it('leaves a refresh that is under way within reach of "revoke everything"', async () => {
     const store = new PgRefreshTokenStore(pool);
@@ -234,14 +243,19 @@ describe('prune and a session that expired', () => {
   it('keeps it while a refresh is between its two tokens', async () => {
     const { sid, refresh } = await nextDay();
     expect(await refresh()).toBe('ok'); // used, and the new one not stored yet
-    await pool.query('UPDATE refresh_tokens SET expires_at = 1');
-    await run(Date.now());
+    await pool.query('UPDATE refresh_tokens SET expires_at = consumed_at + 1'); // right after
+    await run(Date.now() + 1000);
     expect(await keysOf('sso_sessions')).toEqual([sid]);
   });
 
   it('deletes it with the last of its refresh tokens, in one run', async () => {
-    const { expiresAt } = await nextDay();
-    await run(expiresAt);
+    const { sid, expiresAt } = await nextDay();
+    // The older ones of a family do not keep it any longer.
+    await add('refresh_tokens', { family_id: 'f', expires_at: 1, consumed_at: 1, sid });
+    await run(expiresAt + FIVE_MINUTES - 1);
+    expect(await keysOf('refresh_tokens')).toHaveLength(2);
+    expect(await keysOf('sso_sessions')).toEqual([sid]);
+    await run(expiresAt + FIVE_MINUTES);
     expect(await keysOf('refresh_tokens')).toEqual([]);
     expect(await keysOf('sso_sessions')).toEqual([]);
   });
@@ -279,7 +293,7 @@ describe('prune next to other transactions', () => {
     await pool.query(
       `INSERT INTO refresh_tokens (token_hash, family_id, subject, expires_at)
        SELECT i, i, 'x', $1 FROM generate_series(1, 3000) i`,
-      [NOW],
+      [NOW - FIVE_MINUTES],
     );
     await pool.query(
       `INSERT INTO revoked_families (family_id, revoked_at)
@@ -350,12 +364,14 @@ describe('the cost of prune', () => {
          SELECT gen_random_uuid(), gen_random_uuid(), i, $1, 1, '{pwd}', $2 ${MANY}`,
         [USER, expiresAt],
       ),
-    /** One for each code and session. */
-    tokens: () =>
+    /** One for each code and session. With an older one, `expired`, the family of each has two. */
+    tokens: (expired: number[] = []) =>
       pool.query(
         `INSERT INTO refresh_tokens (token_hash, family_id, subject, expires_at, consumed_at, sid)
-         SELECT row_number() OVER (), row_number() OVER (), 'x', $1, 1, sid FROM sso_sessions`,
-        [NOW + 1],
+         SELECT i || '-' || expires_at, i, 'x', expires_at, 1, sid
+           FROM (SELECT row_number() OVER () AS i, sid FROM sso_sessions) s,
+                unnest($1::float8[]) AS expires_at`,
+        [[NOW + 1, ...expired]],
       ),
   };
 
@@ -394,13 +410,14 @@ describe('the cost of prune', () => {
   it('reads a table once at most when nearly all of it is over but has to stay', async () => {
     await fill.codes(1, 1);
     await fill.sessions(1);
-    await fill.tokens();
+    await fill.tokens([1]);
     for (const plan of await plans()) {
       expect(plan).not.toMatch(/SubPlan/); // once for each row
       expect(plan).not.toMatch(/Seq Scan.*loops=(?!1\))/);
     }
     expect(await keysOf('authorization_codes')).toHaveLength(20_000);
     expect(await keysOf('sso_sessions')).toHaveLength(20_000);
+    expect(await keysOf('refresh_tokens')).toHaveLength(40_000);
   });
 });
 

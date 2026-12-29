@@ -374,4 +374,23 @@ describe('library gaps in sessions', () => {
     save.mockRestore();
     revokeFamily.mockRestore();
   });
+
+  it('G24: a used token that comes back after it expired ends nothing', async () => {
+    const revokeFamily = vi.spyOn(store, 'revokeFamily');
+    const start = Date.now();
+    const at = (minutes: number) =>
+      vi.useFakeTimers({ toFake: ['Date'], now: start + minutes * 60_000 });
+    try {
+      const { refreshToken: stolen } = await auth.issueSession('u24', { amr: ['pwd'] });
+      at(30);
+      const { refreshToken: next } = await auth.refreshSession(stolen);
+      at(61); // it was good for 60
+      await expect(auth.refreshSession(stolen)).rejects.toThrow('Unauthorized');
+      expect(revokeFamily).not.toHaveBeenCalled();
+      await expect(auth.refreshSession(next)).resolves.toHaveProperty('refreshToken');
+    } finally {
+      vi.useRealTimers();
+      revokeFamily.mockRestore();
+    }
+  });
 });
