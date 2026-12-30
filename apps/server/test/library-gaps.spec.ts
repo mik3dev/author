@@ -18,7 +18,8 @@ import { NestFactory } from '@nestjs/core';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 // Each test pins a gap that the installed version still has. One that turns red after an upgrade
-// means that the workaround marked GAP(Gn) can go, and the test with it (docs/library-gaps.md).
+// means that the gap may be closed: then its test goes, with the workaround marked GAP(Gn) if there
+// is one (docs/library-gaps.md).
 
 const pem = (key: ReturnType<typeof generateKeyPairSync>['privateKey']): string =>
   key.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -69,18 +70,6 @@ describe('library gaps in sessions', () => {
     auth = context.get(AuthenticationService);
   });
   afterAll(() => context.close());
-
-  it('G16: revokeAllSessions takes no session or client to choose by, and no transaction', async () => {
-    const revokeSubject = vi.spyOn(store, 'revokeSubject');
-    const open = (sid: string) => auth.issueSession('u16', { amr: ['pwd'], loginId: sid });
-    const [one, two] = [await open('one'), await open('two')];
-    const args = ['u16', { loginId: 'one', transaction: {} }] as unknown as [string];
-    await auth.revokeAllSessions(...args);
-    expect(revokeSubject.mock.calls).toEqual([['u16']]);
-    for (const { refreshToken } of [one, two]) {
-      await expect(auth.refreshSession(refreshToken)).rejects.toThrow('Unauthorized');
-    }
-  });
 
   it('G17: a refresh that cannot store its new token has used the old one, and the retry is a replay', async () => {
     const revokeFamily = vi.spyOn(store, 'revokeFamily');

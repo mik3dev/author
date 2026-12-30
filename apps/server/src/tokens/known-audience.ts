@@ -34,7 +34,7 @@ export function claimedAudience(token: string): string | undefined {
  * The claims of a token of ours for any of the audiences that `isKnown` accepts; undefined when it
  * is anything else. Throws only when it cannot tell, because the keys or the look-up fail.
  */
-// GAP(G8): `verifyJwt` wants to know every audience to accept, and here a look-up decides. So the
+// `verifyJwt` wants to know every audience to accept, and here a look-up decides. So the
 // token's own `aud` is read before anything is verified, only to choose which one to require.
 export async function verifyForKnownAudience(
   token: string,
