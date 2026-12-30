@@ -79,17 +79,17 @@ The library signs, checks and rotates tokens, hashes passwords and seals keys. A
 something it was not designed for, so it is a good way to find what is missing or wrong. `author`
 installs the library from npm, like any other user.
 
-[The table of gaps](docs/library-gaps.md) has 25 rows, each with its evidence and its outcome. 20 were
-reported to the library, in the issues [#48](https://github.com/mik3dev/nestjs-authentication-module/issues/48) to [#55](https://github.com/mik3dev/nestjs-authentication-module/issues/55), [#65](https://github.com/mik3dev/nestjs-authentication-module/issues/65) and [#66](https://github.com/mik3dev/nestjs-authentication-module/issues/66).
-By version `1.0.0-alpha.6`, on 30 December 2026, the library had fixed 15 of the 25, 2 more in part, and
-5 not. The other 3 are not its job, or would be a new package. Three examples:
+[The table of gaps](docs/library-gaps.md) has 25 rows, each with its evidence and its outcome. 21 were
+reported to the library, in the issues [#48](https://github.com/mik3dev/nestjs-authentication-module/issues/48) to [#55](https://github.com/mik3dev/nestjs-authentication-module/issues/55), [#65](https://github.com/mik3dev/nestjs-authentication-module/issues/65), [#66](https://github.com/mik3dev/nestjs-authentication-module/issues/66) and [#70](https://github.com/mik3dev/nestjs-authentication-module/issues/70).
+By version `1.0.0-alpha.7`, on 30 December 2026, the library had fixed 19 of the 25, 2 more in part, and
+1 not. The other 3 are not its job, or would be a new package. Three examples:
 
 - **G3**, fixed: a refresh token was used up before anybody could check which app sent it.
 - **G18**, fixed: a token check without an audience accepted the tokens of any audience, with no error.
-- **G5**, not fixed: one key store cannot sign with Ed25519 and RS256, and OpenID Connect needs RS256.
+- **G5**, fixed: one key store could not sign with Ed25519 and RS256, and OpenID Connect needs RS256.
 
 `author` was built on `1.0.0-alpha.3`, with a workaround for each gap that touched it. It now runs on
-`1.0.0-alpha.6`, and most of them are gone. For the 7 gaps that are still open, fully or in part,
+`1.0.0-alpha.7`, and most of them are gone. For the 3 gaps that are still open, fully or in part,
 [a test](apps/server/test/library-gaps.spec.ts) pins what the installed version does. When the library
 changes that, the test fails, and says which workaround can go.
 

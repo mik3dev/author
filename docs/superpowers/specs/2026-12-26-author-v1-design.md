@@ -53,7 +53,7 @@ It exists for two reasons, in this order [owner]:
 ## 3. Constraints
 
 - NestJS 12 (ESM), Node >= 24.7.0, pnpm [owner].
-- `@mik3dev/nestjs-auth`, `@mik3dev/auth-crypto`, `@mik3dev/auth-password` and `@mik3dev/auth-envelope`, **installed from npm like any external user** (today `1.0.0-alpha.3`). No `link:` or workspace link to the library's checkout [call].
+- `@mik3dev/nestjs-auth`, `@mik3dev/auth-crypto`, `@mik3dev/auth-password` and `@mik3dev/auth-envelope`, **installed from npm like any external user** (`1.0.0-alpha.3` when this was written). No `link:` or workspace link to the library's checkout [call].
 - Code, UI, README and docs in English, MIT license, matching the library [call].
 - Issues, pull requests and releases in the library repository are made only with the owner's explicit go-ahead, following that repository's rules.
 
@@ -258,7 +258,7 @@ The library issues sessions and rotates refresh tokens. `author` never writes it
 - The server has its own global guard: every route requires the SSO session of an active admin, unless it is marked with the library's `@Public()` (G25). The library's guard reads tokens and not browser sessions, so with it every console route would have had to be public. The library's guards are exercised in the demo's API.
 - Since `1.0.0-alpha.6` of the library, one `AuthenticationService` issues everything but ID tokens. The app's audience, its `client_id` and the `sid` go in the options `audience`, `clientId` and `loginId`, and a refresh keeps them. The refresh token store copies the last two into columns, used to end sessions by app and by login (G16). With `1.0.0-alpha.3` there was one service per audience (G2), and both travelled in the session's `claims` (G4).
 - The library refuses a refresh token of another client. `author` refuses a wider scope itself, before the token is used up.
-- ID tokens are signed with `signJwt` from `auth-crypto`.
+- ID tokens are signed with `signJwt` from `auth-crypto`, with the active RS256 key.
 
 ### 8.3 `/userinfo`
 
@@ -266,7 +266,7 @@ The route is outside the library's guard, because the guard accepts a single aud
 
 ### 8.4 Keys
 
-Two independent key lines, stored sealed in Postgres: Ed25519 for access tokens and RS256 (3072 bits) for ID tokens. Each has active, next and retiring keys. The key store given to the library signs with the Ed25519 line and publishes both. A second one signs ID tokens.
+Two independent key lines, stored sealed in Postgres: Ed25519 for access tokens and RS256 (3072 bits) for ID tokens. Each has active, next and retiring keys. Since `1.0.0-alpha.7` of the library, one key store has both lines: it signs with the Ed25519 line unless it is asked for RS256, and publishes both. Before that, a second key store signed ID tokens (G5).
 
 Rotation promotes `next`, creates a new `next`, and keeps the old key for verification for at least the longest lifetime of the tokens it signed. It is one database transaction, survives restarts, and is refused within 15 minutes of the previous one, so clients caching the JWKS always know the new key.
 
