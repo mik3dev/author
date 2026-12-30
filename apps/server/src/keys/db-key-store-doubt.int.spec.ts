@@ -1,4 +1,4 @@
-import type { KeyStore } from '@mik3dev/auth-crypto';
+import type { KeyStore, SigningAlgorithm } from '@mik3dev/auth-crypto';
 import { Logger } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +14,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const activeKid = async (store: KeyStore) => (await store.getActiveSigningKey()).kid;
+const activeKid = async (store: KeyStore, alg?: SigningAlgorithm) =>
+  (await store.getActiveSigningKey(alg)).kid;
 const kids = async (store: DbKeyStore, line: KeyLine) =>
   (await store.list()).filter(key => key.line === line).map(key => key.kid);
 
@@ -36,8 +37,8 @@ describe('a lost reply to COMMIT', () => {
     vi.spyOn(pool, 'connect').mockImplementation(() => {
       throw new Error('nothing is read any more');
     });
-    expect(await activeKid(store.access)).toBe(next);
-    expect(await activeKid(store.id)).toBe(idNext);
+    expect(await activeKid(store.keyStore)).toBe(next);
+    expect(await activeKid(store.keyStore, 'RS256')).toBe(idNext);
   });
 
   it('is noticed when it just never comes: COMMIT is waited for 5 s', async () => {
@@ -49,8 +50,8 @@ describe('a lost reply to COMMIT', () => {
     const waited = Date.now() - started;
     expect(waited).toBeGreaterThan(4_000);
     expect(waited).toBeLessThan(10_000); // the pool's own limit, 11 s, gives the same error
-    expect(await activeKid(store.access)).toBe(next);
-    expect(await activeKid(store.id)).toBe(idNext);
+    expect(await activeKid(store.keyStore)).toBe(next);
+    expect(await activeKid(store.keyStore, 'RS256')).toBe(idNext);
     expect(events()).toEqual([
       { event: 'keys.rotated', adminId: ADMIN, accessKid: next, idKid: idNext, unconfirmed: true },
     ]);
@@ -69,10 +70,10 @@ describe('a lost reply to COMMIT', () => {
       .mockImplementationOnce(down as never);
 
     await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
-    await expect(activeKid(store.access)).rejects.toThrow('the database is down');
-    await expect(activeKid(store.id)).rejects.toThrow('the database is down');
-    expect(await activeKid(store.access)).toBe(next);
-    expect(await activeKid(store.id)).toBe(idNext);
+    await expect(activeKid(store.keyStore)).rejects.toThrow('the database is down');
+    await expect(activeKid(store.keyStore, 'RS256')).rejects.toThrow('the database is down');
+    expect(await activeKid(store.keyStore)).toBe(next);
+    expect(await activeKid(store.keyStore, 'RS256')).toBe(idNext);
     expect(warn).toHaveBeenCalledWith('the signing keys could not be read again');
     // The rotation that nobody could report as done is still in the logs.
     expect(events()).toEqual([
@@ -118,7 +119,10 @@ describe('the log of a rotation in doubt', () => {
     clock.now += 15 * MINUTE;
 
     await store.rotate('admin-2');
-    const second = { accessKid: await activeKid(store.access), idKid: await activeKid(store.id) };
+    const second = {
+      accessKid: await activeKid(store.keyStore),
+      idKid: await activeKid(store.keyStore, 'RS256'),
+    };
     expect(events()).toEqual([
       late(next, idNext),
       { event: 'keys.rotated', adminId: 'admin-2', ...second },
@@ -128,10 +132,10 @@ describe('the log of a rotation in doubt', () => {
   it('says nothing about a rotation that did not happen', async () => {
     const { store, pool, rows } = await opened();
     const events = captureEvents('keys.rotated');
-    const [signing, before] = [await activeKid(store.access), await rows()];
+    const [signing, before] = [await activeKid(store.keyStore), await rows()];
     failNextCommit(pool);
     await expect(store.rotate(ADMIN)).rejects.toThrow('COMMIT was not received');
-    expect(await activeKid(store.access)).toBe(signing);
+    expect(await activeKid(store.keyStore)).toBe(signing);
     expect(await rows()).toEqual(before);
     expect(events()).toEqual([]);
   });
@@ -146,17 +150,17 @@ describe('the published keys while a rotation is in doubt', () => {
     captureEvents('keys.rotated');
     loseReplyAndReading(pool);
     await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
-    const inDatabase = await published((await open()).access);
-    expect(await published(store.access)).toEqual(inDatabase);
+    const inDatabase = await published((await open()).keyStore);
+    expect(await published(store.keyStore)).toEqual(inDatabase);
   });
 
   it('are served well before a client gives up, while the reading still waits', async () => {
     const { store, pool, url, open } = await opened();
     captureEvents('keys.rotated');
-    const loaded = await published(store.access);
+    const loaded = await published(store.keyStore);
     loseReplyAndReading(pool);
     await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
-    const inDatabase = await published((await open()).access);
+    const inDatabase = await published((await open()).keyStore);
 
     const held = Promise.withResolvers<void>();
     const done = Promise.withResolvers<void>();
@@ -166,40 +170,37 @@ describe('the published keys while a rotation is in doubt', () => {
     });
     await held.promise;
     const started = Date.now();
-    expect(await published(store.access)).toEqual(loaded);
+    expect(await published(store.keyStore)).toEqual(loaded);
     expect(Date.now() - started).toBeLessThan(3_000);
 
     done.resolve();
     await holder;
-    expect(await published(store.access)).toEqual(inDatabase);
+    expect(await published(store.keyStore)).toEqual(inDatabase);
   });
 
-  it.each(['access', 'id'] as const)(
-    'are the loaded ones while the database cannot be read (%s store)',
-    async line => {
-      const { store, pool } = await opened();
-      const loaded = await published(store[line]);
-      loseReplyAndReading(pool);
-      await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
-      vi.mocked(pool.connect).mockImplementationOnce((() =>
-        Promise.reject(new Error('the database is down'))) as never);
-      expect(await published(store[line])).toEqual(loaded);
-    },
-  );
+  it('are the loaded ones while the database cannot be read', async () => {
+    const { store, pool } = await opened();
+    const loaded = await published(store.keyStore);
+    loseReplyAndReading(pool);
+    await expect(store.rotate(ADMIN)).rejects.toThrow('reply to COMMIT lost');
+    vi.mocked(pool.connect).mockImplementationOnce((() =>
+      Promise.reject(new Error('the database is down'))) as never);
+    expect(await published(store.keyStore)).toEqual(loaded);
+  });
 });
 
 describe('a rotation that fails before COMMIT', () => {
   it('leaves nothing in doubt: signing goes on without reading the database', async () => {
     const { store, pool, rows } = await opened();
-    const signing = await activeKid(store.access);
+    const signing = await activeKid(store.keyStore);
     await pool.query(
       `UPDATE signing_keys SET sealed_private = 'damaged' WHERE line = 'id' AND status = 'next'`,
     );
     const before = await rows();
     await expect(store.rotate(ADMIN)).rejects.toThrow('the KEK does not open');
     const connect = vi.spyOn(pool, 'connect');
-    expect(await activeKid(store.access)).toBe(signing);
-    await store.id.getActiveSigningKey();
+    expect(await activeKid(store.keyStore)).toBe(signing);
+    await store.keyStore.getActiveSigningKey('RS256');
     expect(await store.list()).toHaveLength(4);
     expect(connect).not.toHaveBeenCalled();
     expect(await rows()).toEqual(before);
@@ -228,7 +229,7 @@ describe('reading the keys again', () => {
     connect.mockClear();
     const started = Date.now();
     const signatures = await Promise.allSettled(
-      Array.from({ length: 12 }, () => store.access.getActiveSigningKey()),
+      Array.from({ length: 12 }, () => store.keyStore.getActiveSigningKey()),
     );
     const took = Date.now() - started;
     done.resolve();

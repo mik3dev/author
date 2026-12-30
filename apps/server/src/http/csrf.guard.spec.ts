@@ -12,17 +12,18 @@ class Controller {
   open(): void {}
 }
 
-function passes(
+async function passes(
   headers: Record<string, string>,
   request: { method?: string; originalMethod?: string } = { method: 'POST' },
   route: 'checked' | 'open' = 'checked',
-): boolean {
+): Promise<boolean> {
   const context = {
+    getType: () => 'http',
     switchToHttp: () => ({ getRequest: () => ({ ...request, headers }) }),
     getHandler: () => Controller.prototype[route],
   } as unknown as ExecutionContext;
   try {
-    return new CsrfGuard(new Reflector(), ISSUER).canActivate(context);
+    return await new CsrfGuard(new Reflector(), ISSUER).canActivate(context);
   } catch (error) {
     expect(error).toBeInstanceOf(ForbiddenException);
     return false;
@@ -37,23 +38,23 @@ describe('CsrfGuard', () => {
     [{ origin: 'https://evil.example' }, false],
     [{ 'sec-fetch-site': 'cross-site' }, false],
     [{}, false],
-  ])('%o: %s', (headers, allowed) => {
-    expect(passes(headers as Record<string, string>)).toBe(allowed);
+  ])('%o: %s', async (headers, allowed) => {
+    expect(await passes(headers as Record<string, string>)).toBe(allowed);
   });
 
-  it.each(['PUT', 'PATCH', 'DELETE'])('checks %s', method => {
-    expect(passes({}, { method })).toBe(false);
+  it.each(['PUT', 'PATCH', 'DELETE'])('checks %s', async method => {
+    expect(await passes({}, { method })).toBe(false);
   });
 
-  it.each(['GET', 'HEAD', 'OPTIONS'])('lets %s through', method => {
-    expect(passes({}, { method })).toBe(true);
+  it.each(['GET', 'HEAD', 'OPTIONS'])('lets %s through', async method => {
+    expect(await passes({}, { method })).toBe(true);
   });
 
-  it('checks a request whose method was rewritten from an unsafe one', () => {
-    expect(passes({}, { method: 'GET', originalMethod: 'POST' })).toBe(false);
+  it('checks a request whose method was rewritten from an unsafe one', async () => {
+    expect(await passes({}, { method: 'GET', originalMethod: 'POST' })).toBe(false);
   });
 
-  it('lets a route marked CrossSite through', () => {
-    expect(passes({}, { method: 'POST' }, 'open')).toBe(true);
+  it('lets a route marked CrossSite through', async () => {
+    expect(await passes({}, { method: 'POST' }, 'open')).toBe(true);
   });
 });

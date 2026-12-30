@@ -30,7 +30,7 @@ describe('/token with client_credentials', () => {
     });
     const claims = await verifyJwt(
       res.body.access_token,
-      keyStoreResolver(server.app.get(DbKeyStore).access),
+      keyStoreResolver(server.app.get(DbKeyStore).keyStore),
       { issuer: server.url, audience: API, algorithms: ['Ed25519'], typ: { values: ['at+jwt'] } },
     );
     // Nobody signed in: no `sid`, `amr` or `auth_time`.

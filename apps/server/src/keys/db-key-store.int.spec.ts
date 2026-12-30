@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { importKey, type KeyStore } from '@mik3dev/auth-crypto';
+import { importKey, KeyError, type KeyStore, type SigningAlgorithm } from '@mik3dev/auth-crypto';
 import { generateKek } from '@mik3dev/auth-envelope';
 import { describe, expect, it } from 'vitest';
 import {
@@ -27,9 +27,12 @@ const otherEnvelope = envelopeWith(generateKek('aes-kw').key);
 
 // Concurrent: most of the time goes into generating RSA keys.
 describe.concurrent('DbKeyStore', () => {
-  const activeKid = async (store: KeyStore) => (await store.getActiveSigningKey()).kid;
-  const verificationKids = async (store: KeyStore) =>
-    (await store.getVerificationKeys()).map(key => key.kid);
+  const activeKid = async (store: KeyStore, alg?: SigningAlgorithm) =>
+    (await store.getActiveSigningKey(alg)).kid;
+  const verificationKids = async (store: KeyStore, alg?: SigningAlgorithm) =>
+    (await store.getVerificationKeys())
+      .filter(key => alg === undefined || key.alg === alg)
+      .map(key => key.kid);
   /** Active, next and retiring kids of a line, in the published order. */
   const kids = async (store: DbKeyStore, line: KeyLine) =>
     (await store.list()).filter(key => key.line === line).map(key => key.kid);
@@ -45,7 +48,7 @@ describe.concurrent('DbKeyStore', () => {
         'id:RS256:active',
         'id:RS256:next',
       ]);
-      expect(await activeKid(b.access)).toBe(await activeKid(a.access));
+      expect(await activeKid(b.keyStore)).toBe(await activeKid(a.keyStore));
       expect(await b.list()).toEqual(await a.list());
       expect(await rows()).toHaveLength(4);
     });
@@ -57,20 +60,29 @@ describe.concurrent('DbKeyStore', () => {
       expect(await rows()).toHaveLength(4);
     });
 
-    it('signs with one line per store: 3072-bit RSA for ID tokens', async () => {
+    it('signs with one line per algorithm: 3072-bit RSA for ID tokens', async () => {
       const { open } = await setup();
       const store = await open();
-      const access = await store.access.getActiveSigningKey();
-      const id = await store.id.getActiveSigningKey();
+      const access = await store.keyStore.getActiveSigningKey();
+      const id = await store.keyStore.getActiveSigningKey('RS256');
       expect([access.alg, id.alg]).toEqual(['Ed25519', 'RS256']);
+      expect(await activeKid(store.keyStore, 'Ed25519')).toBe(access.kid);
       expect([access.privateKey?.type, id.privateKey?.type]).toEqual(['private', 'private']);
       expect(id.publicKey.asymmetricKeyDetails?.modulusLength).toBe(3072);
       expect(id.warnings).toEqual([]);
     });
 
+    it('refuses to sign with an algorithm that it does not have', async () => {
+      const { open } = await setup();
+      const { keyStore } = await open();
+      for (const alg of ['ES256', 'PS256', '', 'toString'] as SigningAlgorithm[]) {
+        await expect(keyStore.getActiveSigningKey(alg), alg).rejects.toThrow(KeyError);
+      }
+    });
+
     it('names every key by its RFC 7638 thumbprint', async () => {
       const { open } = await setup();
-      for (const key of await (await open()).access.getVerificationKeys()) {
+      for (const key of await (await open()).keyStore.getVerificationKeys()) {
         const withoutKid = JSON.stringify({ ...key.publicJwk, kid: undefined });
         expect(key.kid).toBe((await importKey({ publicKey: withoutKid })).kid);
       }
@@ -84,7 +96,7 @@ describe.concurrent('DbKeyStore', () => {
       expect(stored.every(row => typeof row.sealed_private === 'string')).toBe(true);
     });
 
-    it('zeroes the opened bytes of every key', async () => {
+    it('imports the opened bytes without a text copy, and zeroes them', async () => {
       const { open } = await setup();
       const opened: Buffer[] = [];
       await open({
@@ -92,6 +104,7 @@ describe.concurrent('DbKeyStore', () => {
           ...envelope,
           open: async (...args) => {
             const bytes = await envelope.open(...args);
+            bytes.toString = () => expect.unreachable('a string cannot be zeroed');
             opened.push(bytes);
             return bytes;
           },
@@ -110,10 +123,10 @@ describe.concurrent('DbKeyStore', () => {
       const [oldIdActive, oldIdNext] = await kids(store, 'id');
       await store.rotate(ADMIN);
       for (const opened of [store, await open()]) {
-        expect(await activeKid(opened.access)).toBe(oldNext);
-        expect(await activeKid(opened.id)).toBe(oldIdNext);
-        expect(await verificationKids(opened.access)).toContain(oldActive);
-        expect(await verificationKids(opened.id)).toContain(oldIdActive);
+        expect(await activeKid(opened.keyStore)).toBe(oldNext);
+        expect(await activeKid(opened.keyStore, 'RS256')).toBe(oldIdNext);
+        expect(await verificationKids(opened.keyStore)).toContain(oldActive);
+        expect(await verificationKids(opened.keyStore, 'RS256')).toContain(oldIdActive);
         expect(await opened.list()).toHaveLength(6);
       }
     });
@@ -124,7 +137,7 @@ describe.concurrent('DbKeyStore', () => {
       const [oldActive] = await kids(store, 'access');
       const [oldIdActive] = await kids(store, 'id');
       await store.rotate(ADMIN);
-      const retiring = (await store.access.getVerificationKeys()).filter(
+      const retiring = (await store.keyStore.getVerificationKeys()).filter(
         key => key.status === 'retiring',
       );
       expect(retiring.map(key => key.kid)).toEqual([oldActive, oldIdActive]);
@@ -142,7 +155,7 @@ describe.concurrent('DbKeyStore', () => {
       clock.now += 15 * MINUTE;
       await store.rotate(ADMIN);
 
-      const published = await store.access.getVerificationKeys();
+      const published = await store.keyStore.getVerificationKeys();
       expect(published.map(key => `${key.alg}:${key.status}`)).toEqual([
         'Ed25519:active',
         'Ed25519:next',
@@ -153,8 +166,12 @@ describe.concurrent('DbKeyStore', () => {
         'RS256:retiring',
       ]);
       expect(published.slice(-2).map(key => key.kid)).toEqual([second, first]);
-      expect(await verificationKids(store.id)).toEqual(published.slice(3).map(key => key.kid));
-      expect(await verificationKids((await open()).access)).toEqual(published.map(key => key.kid));
+      expect(await verificationKids(store.keyStore, 'RS256')).toEqual(
+        published.slice(3).map(key => key.kid),
+      );
+      expect(await verificationKids((await open()).keyStore)).toEqual(
+        published.map(key => key.kid),
+      );
     });
 
     it('drops a retired key after retireAfterMs', async () => {
@@ -165,17 +182,17 @@ describe.concurrent('DbKeyStore', () => {
       await store.rotate(ADMIN);
 
       clock.now = START + RETIRE_AFTER_MS.access - 1;
-      expect(await verificationKids(store.access)).toContain(oldActive);
+      expect(await verificationKids(store.keyStore)).toContain(oldActive);
       clock.now += 1;
-      expect(await verificationKids(store.access)).not.toContain(oldActive);
+      expect(await verificationKids(store.keyStore)).not.toContain(oldActive);
       expect(await kids(store, 'access')).toHaveLength(2);
-      expect(await verificationKids((await open()).access)).not.toContain(oldActive);
+      expect(await verificationKids((await open()).keyStore)).not.toContain(oldActive);
 
       // The other line keeps its own, longer, window.
       clock.now = START + RETIRE_AFTER_MS.id - 1;
-      expect(await verificationKids(store.id)).toContain(oldIdActive);
+      expect(await verificationKids(store.keyStore, 'RS256')).toContain(oldIdActive);
       clock.now += 1;
-      expect(await verificationKids(store.id)).not.toContain(oldIdActive);
+      expect(await verificationKids(store.keyStore, 'RS256')).not.toContain(oldIdActive);
     });
 
     it('deletes the expired rows of earlier rotations', async () => {
@@ -294,7 +311,7 @@ describe.concurrent('DbKeyStore', () => {
       expect(results.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
       const lost = results.find(result => result.status === 'rejected');
       expect(lost?.reason).toBeInstanceOf(RotationTooSoonError);
-      expect(await activeKid(store.access)).toBe(next);
+      expect(await activeKid(store.keyStore)).toBe(next);
       expect(await rows()).toHaveLength(6);
     });
 
@@ -314,13 +331,13 @@ describe.concurrent('DbKeyStore', () => {
     const a = await open();
     const b = await open({ pool: await db.freshPool(url) });
     await a.rotate(ADMIN);
-    for (const line of ['access', 'id'] as const) {
-      expect(await verificationKids(a[line])).toContain(await activeKid(b[line]));
-      expect(await verificationKids(b[line])).toContain(await activeKid(a[line]));
+    for (const alg of ['Ed25519', 'RS256'] as const) {
+      expect(await verificationKids(a.keyStore)).toContain(await activeKid(b.keyStore, alg));
+      expect(await verificationKids(b.keyStore)).toContain(await activeKid(a.keyStore, alg));
     }
     await expect(b.rotate(ADMIN)).rejects.toThrow(RotationTooSoonError);
     expect(await b.list()).toEqual(await a.list());
-    expect(await activeKid(b.id)).toBe(await activeKid(a.id));
+    expect(await activeKid(b.keyStore, 'RS256')).toBe(await activeKid(a.keyStore, 'RS256'));
   });
 
   describe('failures', () => {

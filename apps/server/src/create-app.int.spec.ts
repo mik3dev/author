@@ -96,7 +96,7 @@ describe('createApp and the library modules', () => {
     const { accessToken, expiresIn } = await app
       .get(AuthenticationService)
       .issueSession('user-1', { amr: ['pwd'] });
-    const claims = await verifyJwt(accessToken, keyStoreResolver(app.get(DbKeyStore).access), {
+    const claims = await verifyJwt(accessToken, keyStoreResolver(app.get(DbKeyStore).keyStore), {
       issuer: config.issuer,
       audience: config.issuer,
       algorithms: ['Ed25519'],
