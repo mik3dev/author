@@ -8,29 +8,28 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { changeMany, inTransaction, PG_POOL } from '../db/pool.js';
 import { logEvent } from '../events.js';
-import { sha256Hex } from '../opaque.js';
 
-type ConsumedRow = {
+type LiveRow = {
   family_id: string;
   expires_at: number;
   family_expires_at: number | null;
   session: SessionData;
 };
-type ReusedRow = {
-  family_id: string;
-  subject: string;
-  client_id: string | null;
-  live: boolean;
-};
-type PeekRow = { client_id: string; family_id: string; session: SessionData | null };
+type UsedRow = { family_id: string; subject: string; client_id: string | null };
+type Reused = Extract<ConsumeResult, { status: 'reused' }>;
 
 const NOT_REVOKED = 'NOT EXISTS (SELECT 1 FROM revoked_families r WHERE r.family_id = t.family_id)';
 
-/** A claim that `TokenIssuer` put in the session. */
-const textClaim = ({ claims }: SessionData, name: string): string | null => {
-  const value = claims[name];
-  return typeof value === 'string' ? value : null;
-};
+const okOf = (tokenHash: string, row: LiveRow): ConsumeResult => ({
+  status: 'ok',
+  record: {
+    tokenHash,
+    familyId: row.family_id,
+    expiresAt: row.expires_at,
+    ...(row.family_expires_at !== null && { familyExpiresAt: row.family_expires_at }),
+    session: row.session,
+  },
+});
 
 /**
  * Refresh tokens in Postgres, adapted from the library example's store of the same name. Rotation is
@@ -56,17 +55,29 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
         record.expiresAt,
         record.familyExpiresAt ?? null,
         JSON.stringify(session),
-        textClaim(session, 'client_id'),
-        textClaim(session, 'sid'),
+        session.clientId ?? null,
+        session.loginId ?? null,
       ],
     );
+  }
+
+  /** What `consume` would answer. Changes and logs nothing. */
+  async find(tokenHash: string, now: number): Promise<ConsumeResult> {
+    if (!Number.isFinite(now)) return { status: 'invalid' };
+    const { rows } = await this.pool.query<LiveRow>(
+      `SELECT family_id, expires_at, family_expires_at, session FROM refresh_tokens t
+        WHERE token_hash = $1 AND consumed_at IS NULL AND expires_at > $2 AND ${NOT_REVOKED}`,
+      [tokenHash, now],
+    );
+    if (rows[0] !== undefined) return okOf(tokenHash, rows[0]);
+    return (await this.reuseOf(tokenHash)) ?? { status: 'invalid' };
   }
 
   async consume(tokenHash: string, now: number): Promise<ConsumeResult> {
     // A non-finite clock passes no expiry comparison: grant nothing and burn nothing.
     if (!Number.isFinite(now)) return { status: 'invalid' };
     // `o` is the pre-update row: RETURNING gives the session while the stored one is cleared (slim marker).
-    const consumed = await this.pool.query<ConsumedRow>(
+    const consumed = await this.pool.query<LiveRow>(
       `UPDATE refresh_tokens t SET consumed_at = $2, session = NULL
          FROM refresh_tokens o
         WHERE t.token_hash = $1 AND o.token_hash = t.token_hash
@@ -74,37 +85,15 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
         RETURNING t.family_id, t.expires_at, t.family_expires_at, o.session`,
       [tokenHash, now],
     );
-    const [row] = consumed.rows;
-    if (row === undefined) return this.reuseOf(tokenHash, now);
-    return {
-      status: 'ok',
-      record: {
-        tokenHash,
-        familyId: row.family_id,
-        expiresAt: row.expires_at,
-        ...(row.family_expires_at !== null && { familyExpiresAt: row.family_expires_at }),
-        session: row.session,
-      },
-    };
-  }
-
-  /** Whose token it is, without using it. The scope is gone once the token was consumed. */
-  async peek(
-    token: string,
-  ): Promise<{ clientId: string; familyId: string; scope?: string[] } | undefined> {
-    const { rows } = await this.pool.query<PeekRow>(
-      `SELECT client_id, family_id, session FROM refresh_tokens
-        WHERE token_hash = $1 AND client_id IS NOT NULL`,
-      [sha256Hex(token)],
-    );
-    const [row] = rows;
-    if (row === undefined) return undefined;
-    const scope = row.session?.scope?.split(' ');
-    return {
-      clientId: row.client_id,
-      familyId: row.family_id,
-      ...(scope !== undefined && { scope }),
-    };
+    if (consumed.rows[0] !== undefined) return okOf(tokenHash, consumed.rows[0]);
+    const reused = await this.reuseOf(tokenHash);
+    if (reused === undefined) return { status: 'invalid' };
+    // Here, because the `refresh.reused` event of the library does not name the client.
+    logEvent('refresh.reused', {
+      userId: reused.subject,
+      ...(reused.clientId !== undefined && { clientId: reused.clientId }),
+    });
+    return reused;
   }
 
   async revokeFamily(familyId: string): Promise<void> {
@@ -153,24 +142,21 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
 
   /**
    * A token that was used comes back: a replay, also when it has expired by now, because the thief
-   * may have the tokens that came after it. Anything else is invalid.
+   * may have the tokens that came after it. `prune` keeps it as long as any token of its family.
    */
-  private async reuseOf(tokenHash: string, now: number): Promise<ConsumeResult> {
-    const { rows } = await this.pool.query<ReusedRow>(
-      `SELECT family_id, subject, client_id, expires_at > $2 AS live FROM refresh_tokens t
+  private async reuseOf(tokenHash: string): Promise<Reused | undefined> {
+    const { rows } = await this.pool.query<UsedRow>(
+      `SELECT family_id, subject, client_id FROM refresh_tokens t
         WHERE token_hash = $1 AND consumed_at IS NOT NULL AND ${NOT_REVOKED}`,
-      [tokenHash, now],
+      [tokenHash],
     );
     const [row] = rows;
-    if (row === undefined) return { status: 'invalid' };
-    // GAP(G24): the library's contract wants `invalid` for an expired token, used or not, and after
-    // that answer the library ends nothing. So the family ends here.
-    if (!row.live) await this.revokeFamily(row.family_id);
-    // GAP(G12): the library answers a reused token like an unknown one, and tells the app nothing.
-    logEvent('refresh.reused', {
-      userId: row.subject,
-      ...(row.client_id !== null && { clientId: row.client_id }),
-    });
-    return row.live ? { status: 'reused', familyId: row.family_id } : { status: 'invalid' };
+    if (row === undefined) return undefined;
+    return {
+      status: 'reused',
+      familyId: row.family_id,
+      subject: row.subject,
+      clientId: row.client_id ?? undefined,
+    };
   }
 }

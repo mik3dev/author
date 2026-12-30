@@ -5,7 +5,8 @@ import type {
 } from '@mik3dev/nestjs-auth';
 import { describe, expect, it } from 'vitest';
 
-// Copied from the library example's `src/storage/store.contract.ts`, without the users part.
+// Copied from the library example's `src/storage/store.contract.ts` (1.0.0-alpha.6), without the
+// users part, and with a login id that is a uuid, like every one of this server.
 
 const T0 = 1_800_000_000_000;
 const TTL = 3_600_000;
@@ -20,6 +21,9 @@ const record = (over: Partial<RefreshTokenRecord> = {}): RefreshTokenRecord => {
     familyExpiresAt: T0 + 2 * TTL,
     session: {
       subject: 'user-1',
+      clientId: 'app-1',
+      audience: 'https://api-1',
+      loginId: 'c0a8012e-7b1c-4d3e-9f10-000000000001',
       amr: ['pwd'],
       authTimeSec: T0 / 1000,
       roles: ['admin'],
@@ -40,7 +44,60 @@ export function refreshTokenStoreContract(make: () => Promise<RefreshTokenStore>
       expect(await store.consume(rec.tokenHash, T0 + 1)).toEqual({
         status: 'reused',
         familyId: rec.familyId,
+        subject: 'user-1',
+        clientId: 'app-1',
       });
+    });
+
+    it('a used token of a session without a client brings back none', async () => {
+      const store = await make();
+      const base = record();
+      const session = {
+        ...base.session,
+        clientId: undefined,
+        audience: undefined,
+        loginId: undefined,
+      };
+      await store.save({ ...base, session });
+      expect(await store.consume(base.tokenHash, T0)).toEqual({
+        status: 'ok',
+        record: { ...base, session },
+      });
+      const used = await store.consume(base.tokenHash, T0 + 1);
+      expect(used).toMatchObject({ status: 'reused' });
+      expect((used as { clientId?: unknown }).clientId).toBeUndefined();
+    });
+
+    it('find answers what consume would, in every state, and changes nothing', async () => {
+      const store = await make();
+      const [live, used, expired, usedExpired, revoked, usedRevoked] = Array.from(
+        { length: 6 },
+        () => record(),
+      );
+      for (const rec of [live, used, expired, usedExpired, revoked, usedRevoked])
+        await store.save(rec!);
+      for (const rec of [used, usedExpired, usedRevoked]) await store.consume(rec!.tokenHash, T0);
+      await store.save(record({ familyId: usedExpired!.familyId, expiresAt: T0 + 2 * TTL }));
+      await store.revokeFamily(revoked!.familyId);
+      await store.revokeFamily(usedRevoked!.familyId);
+      const states: Array<[string, number, string]> = [
+        [live!.tokenHash, Number.NaN, 'invalid'],
+        [live!.tokenHash, Number.POSITIVE_INFINITY, 'invalid'],
+        [live!.tokenHash, Number.NEGATIVE_INFINITY, 'invalid'],
+        [live!.tokenHash, T0 + 1, 'ok'],
+        [used!.tokenHash, T0 + 1, 'reused'],
+        [revoked!.tokenHash, T0 + 1, 'invalid'],
+        [usedRevoked!.tokenHash, T0 + 1, 'invalid'],
+        ['nope', T0 + 1, 'invalid'],
+        [expired!.tokenHash, expired!.expiresAt, 'invalid'],
+        [usedExpired!.tokenHash, usedExpired!.expiresAt, 'reused'],
+      ];
+      for (const [hash, now, status] of states) {
+        const found = [await store.find(hash, now), await store.find(hash, now)];
+        const consumed = await store.consume(hash, now);
+        expect(consumed.status).toBe(status);
+        expect(found).toEqual([consumed, consumed]);
+      }
     });
 
     it('keeps familyExpiresAt undefined when the record has none', async () => {
@@ -86,18 +143,37 @@ export function refreshTokenStoreContract(make: () => Promise<RefreshTokenStore>
       expect(results.filter(r => r.status === 'reused')).toHaveLength(19);
     });
 
-    it('expires at and after expiresAt, consumed or not', async () => {
+    it('a token that was never used expires at and after expiresAt', async () => {
       const store = await make();
       const fresh = record();
-      const used = record();
       await store.save(fresh);
-      await store.save(used);
-      await store.consume(used.tokenHash, T0);
       expect(await store.consume(fresh.tokenHash, fresh.expiresAt)).toEqual({ status: 'invalid' });
-      expect(await store.consume(used.tokenHash, used.expiresAt)).toEqual({ status: 'invalid' });
+      expect(await store.consume(fresh.tokenHash, fresh.expiresAt + 1)).toEqual({
+        status: 'invalid',
+      });
       const last = record();
       await store.save(last);
       expect((await store.consume(last.tokenHash, last.expiresAt - 1)).status).toBe('ok');
+    });
+
+    // A thief may hold the live token: the used one is the only sign of it, however old it is.
+    it('a used token is reused past its own expiry while its family has a live token', async () => {
+      const store = await make();
+      const used = record();
+      await store.save(used);
+      await store.consume(used.tokenHash, T0);
+      await store.save(record({ familyId: used.familyId, expiresAt: T0 + 2 * TTL }));
+      const reused = {
+        status: 'reused',
+        familyId: used.familyId,
+        subject: 'user-1',
+        clientId: 'app-1',
+      };
+      const now = T0 + 2 * TTL - 1;
+      expect(await store.find(used.tokenHash, now)).toEqual(reused);
+      expect(await store.consume(used.tokenHash, now)).toEqual(reused);
+      await store.revokeFamily(used.familyId);
+      expect(await store.consume(used.tokenHash, now)).toEqual({ status: 'invalid' });
     });
 
     it('does not burn a token on a non-finite clock', async () => {

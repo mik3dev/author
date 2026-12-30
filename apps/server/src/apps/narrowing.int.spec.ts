@@ -118,10 +118,10 @@ describe('a refresh at the same time', () => {
   it.each(NARROWING)('%s stops it before the look at the token', async (_, change) => {
     const scene = await newSignIn();
     const { refresh_token } = await firstTokens(server, scene);
-    const peek = store().peek.bind(store());
-    vi.spyOn(store(), 'peek').mockImplementationOnce(async token => {
+    const find = store().find.bind(store());
+    vi.spyOn(store(), 'find').mockImplementationOnce(async (...args) => {
       await change(scene);
-      return peek(token);
+      return find(...args);
     });
     const { body } = await refresh(server, scene, refresh_token).expect(400);
     expect(body.error).toBe('invalid_grant');

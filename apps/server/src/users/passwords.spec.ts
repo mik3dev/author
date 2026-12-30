@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { MIN_PASSWORD_LENGTH, passwordProblem } from './passwords.js';
 
 const service = (...problems: string[]) =>
-  ({ check: async () => ({ ok: problems.length === 0, problems }) }) as unknown as PasswordService;
+  ({
+    policy: { minLength: 15, maxLength: 64 },
+    check: async () => ({ ok: problems.length === 0, problems }),
+  }) as unknown as PasswordService;
 
 describe('passwordProblem', () => {
   it.each([

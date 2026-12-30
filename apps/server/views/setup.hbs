@@ -21,7 +21,7 @@
   </div>
   <div class="field">
     <label for="password">Password</label>
-    <p class="hint" id="password-hint">15 to 64 characters.</p>
+    <p class="hint" id="password-hint">{{passwordPolicy.minLength}} to {{passwordPolicy.maxLength}} characters.</p>
     <input id="password" name="password" type="password" required autocomplete="new-password"
       {{#if errors.password}}aria-invalid="true" aria-describedby="password-hint password-error"{{else}}aria-describedby="password-hint"{{/if}}>
     {{#if errors.password}}<p class="error" id="password-error">{{errors.password}}</p>{{/if}}

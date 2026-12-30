@@ -12,7 +12,7 @@ import {
   type Scene,
 } from '../../test/token-client.js';
 import { prune } from '../db/prune.js';
-import { newOpaque } from '../opaque.js';
+import { newOpaque, sha256Hex } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 
@@ -180,9 +180,11 @@ describe('a refresh that is not good', () => {
       Array.from({ length: 4 }, async () => (await firstTokens(server, scene)).refresh_token),
     );
     await refresh(server, scene, used!).expect(200);
-    await server.app
-      .get(PgRefreshTokenStore)
-      .revokeFamily((await server.app.get(PgRefreshTokenStore).peek(ended!))!.familyId);
+    await server.pool.query(
+      `INSERT INTO revoked_families (family_id, revoked_at)
+       SELECT family_id, 1 FROM refresh_tokens WHERE token_hash = $1`,
+      [sha256Hex(ended!)],
+    );
     const answers = [
       await refresh(server, scene, newOpaque()),
       await refresh(server, scene, '\u0000'),
@@ -281,7 +283,7 @@ describe('a failure of ours', () => {
     const scene = await newScene(server);
     const { refresh_token } = await firstTokens(server, scene);
     const store = server.app.get(PgRefreshTokenStore);
-    for (const method of ['peek', 'consume'] as const) {
+    for (const method of ['find', 'consume'] as const) {
       vi.spyOn(store, method).mockRejectedValueOnce(new Error('database gone'));
       const { status, body } = await refresh(server, scene, refresh_token);
       expect(status).toBe(500);
@@ -308,5 +310,21 @@ describe('a failure of ours', () => {
     expect(logged).toContain('gone');
     const secrets = [first.access_token, first.refresh_token, body.access_token, scene.secret!];
     for (const secret of [...secrets, body.refresh_token]) expect(logged).not.toContain(secret);
+  });
+
+  // An edit in the console ends the sessions. This is for one made in the database.
+  it('gives no token for an audience that the app does not have any more', async () => {
+    const scene = await newScene(server, { audience: 'https://old.example' });
+    const { refresh_token } = await firstTokens(server, scene);
+    const setAudience = (audience: string) =>
+      server.pool.query('UPDATE apps SET audience = $2 WHERE client_id = $1', [
+        scene.app.clientId,
+        audience,
+      ]);
+    await setAudience('https://new.example');
+    const { body } = await refresh(server, scene, refresh_token).expect(400);
+    expect(body.error).toBe('invalid_grant');
+    await setAudience('https://old.example');
+    await refresh(server, scene, refresh_token).expect(200); // it was not used up
   });
 });

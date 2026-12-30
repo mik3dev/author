@@ -63,7 +63,7 @@ describe('migrate', () => {
 
   it('runs once when two servers start together', async () => {
     await Promise.all([migrate(pool), migrate(otherPool)]);
-    expect(await versions(pool)).toEqual([{ version: 1 }]);
+    expect(await versions(pool)).toEqual([{ version: 1 }, { version: 2 }]);
   });
 
   it('leaves nothing behind when a migration fails', async () => {

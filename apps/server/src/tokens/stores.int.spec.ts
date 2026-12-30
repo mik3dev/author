@@ -64,7 +64,10 @@ async function save(changes: Partial<Saved> = {}): Promise<Saved> {
       amr: ['pwd'],
       authTimeSec: 1,
       scope: 'openid notes:read',
-      claims: { client_id: saved.clientId, sid: saved.sid },
+      clientId: saved.clientId,
+      audience: undefined,
+      loginId: saved.sid,
+      claims: {},
     },
   });
   return saved;
@@ -77,7 +80,7 @@ const consume = ({ token }: Saved) => store.consume(sha256Hex(token), Date.now()
 const isRevoked = async (saved: Saved) => (await consume(saved)).status === 'invalid';
 
 describe('PgRefreshTokenStore', () => {
-  it('writes the client and the SSO session of the claims into their columns', async () => {
+  it('writes the client and the SSO session into their columns', async () => {
     const saved = await save();
     const { token, familyId, clientId, sid, subject } = saved;
     const row = await rowOf(saved);
@@ -92,53 +95,24 @@ describe('PgRefreshTokenStore', () => {
     expect(await rowOf(saved)).toMatchObject({ session: null, client_id: clientId, sid });
   });
 
-  it('peeks without changing anything; the scope is gone once consumed', async () => {
-    const saved = await save();
-    const { token, clientId, familyId } = saved;
-    const before = await rowOf(saved);
-    const scope = ['openid', 'notes:read'];
-    expect(await store.peek(token)).toStrictEqual({ clientId, familyId, scope });
-    expect(await rowOf(saved)).toEqual(before);
-    expect((await consume(saved)).status).toBe('ok');
-    const consumed = await rowOf(saved);
-    expect(await store.peek(token)).toStrictEqual({ clientId, familyId });
-    expect(await rowOf(saved)).toEqual(consumed);
-    expect(log).not.toHaveBeenCalled();
-  });
-
-  it('peeks at nothing for a token it does not know', async () => {
-    const saved = await save();
-    for (const token of [newOpaque(), '', '\u0000', sha256Hex(saved.token)]) {
-      expect(await store.peek(token)).toBeUndefined();
-    }
-  });
-
   it('logs a reused token with its user and client, and never the token', async () => {
     const saved = await save();
     await consume(saved);
     expect(log).not.toHaveBeenCalled();
-    expect(await consume(saved)).toEqual({ status: 'reused', familyId: saved.familyId });
+    await store.find(sha256Hex(saved.token), Date.now()); // only looks
+    expect(log).not.toHaveBeenCalled();
+    expect(await consume(saved)).toEqual({
+      status: 'reused',
+      familyId: saved.familyId,
+      subject: saved.subject,
+      clientId: saved.clientId,
+    });
     expect(log).toHaveBeenCalledOnce();
     expect(JSON.parse(String(log.mock.calls[0]![0]))).toEqual({
       event: 'refresh.reused',
       userId: saved.subject,
       clientId: saved.clientId,
     });
-  });
-
-  it('ends the family of a used token that comes back expired, and logs it once', async () => {
-    const saved = await save();
-    const { familyId, subject: userId, clientId } = saved;
-    const [next, other] = [await save({ familyId }), await save()];
-    await consume(saved);
-    const late = () => store.consume(sha256Hex(saved.token), Date.now() + 2 * HOUR);
-    expect(await late()).toEqual({ status: 'invalid' });
-    expect(await late()).toEqual({ status: 'invalid' });
-    expect(log.mock.calls.map((call: unknown[]) => JSON.parse(String(call[0])))).toEqual([
-      { event: 'refresh.reused', userId, clientId },
-    ]);
-    expect(await isRevoked(next)).toBe(true);
-    expect(await isRevoked(other)).toBe(false);
   });
 
   it('ends nothing for an expired token that was never used', async () => {

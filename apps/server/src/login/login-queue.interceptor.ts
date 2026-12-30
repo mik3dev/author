@@ -17,10 +17,13 @@ const BUSY = {
 };
 
 /**
- * GAP(G23): the library runs a few password hashes at a time and queues the rest without a limit,
- * also for clients that have gone. So the logins and password changes that hash or wait are counted
- * here, all in one, and one too many is refused before the user is looked up: the answer says
- * nothing about the account.
+ * The library runs a few password hashes at a time and queues the rest, also for clients that have
+ * gone. So the logins and password changes that hash or wait are counted here, all in one, and one
+ * too many is refused before the user is looked up: the answer says nothing about the account.
+ *
+ * Not with the library's own `maxQueue`. It refuses when the hash is asked for, and by then the
+ * attempt has cost the account part of its budget: a flood would lock people out. It would also
+ * refuse an administrator who resets a password meanwhile.
  */
 @Injectable()
 export class LoginQueue {

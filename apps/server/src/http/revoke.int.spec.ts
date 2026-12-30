@@ -54,7 +54,9 @@ describe('/revoke', () => {
     const { access_token, refresh_token, id_token } = issued.body;
 
     // Nothing of these is a live token of ours.
-    for (const token of [newOpaque(), 'x', '\u0000', 'a.b.c', id_token, `${access_token}x`]) {
+    const noAudience = `a.${Buffer.from('{"aud":""}').toString('base64url')}.c`;
+    const strange = [newOpaque(), 'x', '\u0000', 'a.b.c', noAudience, id_token, `${access_token}x`];
+    for (const token of strange) {
       const res = await revoke(server, scene, token).expect(200);
       expect(res.text).toBe('');
       expect(res.headers['cache-control']).toBe('no-store');
@@ -151,7 +153,7 @@ describe('/revoke', () => {
     expect(reused()).toEqual([]);
   });
 
-  it('ends the family of an expired token, and ignores an expired access token', async () => {
+  it('ignores what has expired, but a used token still ends its family', async () => {
     const scene = await newScene(server);
     const { access_token, refresh_token } = await firstTokens(server, scene);
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 8 * 24 * 3_600_000 });
@@ -160,6 +162,13 @@ describe('/revoke', () => {
       partsOf(access_token).claims.jti,
     ]);
     expect(rows).toEqual([]);
+    // Never used, so no token came after it: nothing is left to end.
+    await revoke(server, scene, refresh_token).expect(200);
+    await expectAlive(scene);
+
+    vi.useRealTimers();
+    await refresh(server, scene, refresh_token).expect(200);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 8 * 24 * 3_600_000 });
     await revoke(server, scene, refresh_token).expect(200);
     await expectEnded(scene);
   });

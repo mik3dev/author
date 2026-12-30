@@ -77,7 +77,10 @@ async function withEverything() {
       subject: account.id,
       amr: ['pwd'],
       authTimeSec: 1,
-      claims: { client_id: clientId, sid },
+      clientId,
+      audience: undefined,
+      loginId: sid,
+      claims: {},
     },
   });
   await server.app.get(CodeStore).create({

@@ -66,17 +66,17 @@ describe('the API', () => {
     expect(body).toEqual({ hello: account.id, client: app.clientId });
   });
 
-  it('adds the challenge', async () => {
+  it('refuses everything else, with a challenge', async () => {
     const other = await signedIn(server, demo, { audience: 'https://other.example' });
     const { accessToken, idToken } = other.held();
     // An error is named only when there was a token (RFC 6750 3.1).
     for (const none of [undefined, 'Bearer', 'Basic YTpi']) {
-      await hello(none).expect(401).expect('www-authenticate', 'Bearer');
+      await hello(none).expect(401).expect('www-authenticate', 'Bearer realm="api"');
     }
     for (const bad of ['nonsense', accessToken, idToken]) {
       const res = await hello(`Bearer ${bad}`).expect(401);
-      expect(res.headers['www-authenticate']).toBe('Bearer error="invalid_token"');
-      // The rest of the answer is the library's own.
+      expect(res.headers['www-authenticate']).toBe('Bearer realm="api", error="invalid_token"');
+      // For apps: not the page that people get.
       expect(res.body).toEqual({ statusCode: 401, message: 'Unauthorized', error: 'Unauthorized' });
     }
   });
@@ -88,6 +88,19 @@ describe('the API', () => {
     const call = request(own.address).get('/api/hello');
     await call.auth(held().accessToken, { type: 'bearer' }).expect(200);
     expect(asked.mock.lastCall?.[0]).toBe(`${server.address}/.well-known/jwks.json`);
+    await own.app.close();
+  });
+
+  it('says that it cannot tell while the keys of author are out of reach', async () => {
+    const { held } = await signedIn(server, demo);
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('author is down'));
+    const own = await startDemo(server); // has no keys yet
+    const res = await request(own.address)
+      .get('/api/hello')
+      .auth(held().accessToken, { type: 'bearer' })
+      .expect(503);
+    expect(res.headers['www-authenticate']).toBeUndefined();
+    expect(res.body).toMatchObject({ statusCode: 503 });
     await own.app.close();
   });
 
@@ -138,7 +151,7 @@ describe('"Call API"', () => {
       const { browser } = await signedIn(server, demo, { audience });
       const { text } = await browser.get('/call-api').expect(200);
       expect(text).toMatch(/<dt>Status<\/dt>\s*<dd><code>401</);
-      expect(text).toMatch(/<dt>WWW-Authenticate<\/dt>\s*<dd><code>Bearer error&#x3D;&quot;inv/);
+      expect(text).toMatch(/<dt>WWW-Authenticate<\/dt>\s*<dd><code>[^<]*error&#x3D;&quot;inv/);
       const why = /role="alert">([^<]*)</.exec(text)?.[1];
       expect(why).toContain(audience ?? server.url);
       expect(why).toContain('API audience');

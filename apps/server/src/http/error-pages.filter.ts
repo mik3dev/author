@@ -83,7 +83,6 @@ export class ErrorPagesFilter implements ExceptionFilter {
     }
     const req = http.getRequest<Request>();
     if (appEndpointOf(req) !== undefined) {
-      // GAP(G20): the library's JWKS route says that its answer can be cached before it has one.
       res.setHeader('Cache-Control', 'no-store');
       res.status(status).json({ error: oauthCodeOf(status) });
       return;

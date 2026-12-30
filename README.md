@@ -79,20 +79,19 @@ The library signs, checks and rotates tokens, hashes passwords and seals keys. A
 something it was not designed for, so it is a good way to find what is missing or wrong. `author`
 installs the library from npm, like any other user.
 
-[The table of gaps](docs/library-gaps.md) has 24 rows, each with its evidence and its outcome. 18 were
-reported to the library, in the issues [#48](https://github.com/mik3dev/nestjs-authentication-module/issues/48) to [#55](https://github.com/mik3dev/nestjs-authentication-module/issues/55); the
-newest, G23 and G24, not yet. By version `1.0.0-alpha.5`, on 28 December 2026, the library had fixed
-13 of the 24, 2 more in part, and 6 not. The other 3 are not its job, or would be a new package.
-Three examples:
+[The table of gaps](docs/library-gaps.md) has 25 rows, each with its evidence and its outcome. 20 were
+reported to the library, in the issues [#48](https://github.com/mik3dev/nestjs-authentication-module/issues/48) to [#55](https://github.com/mik3dev/nestjs-authentication-module/issues/55), [#65](https://github.com/mik3dev/nestjs-authentication-module/issues/65) and [#66](https://github.com/mik3dev/nestjs-authentication-module/issues/66).
+By version `1.0.0-alpha.6`, on 30 December 2026, the library had fixed 15 of the 25, 2 more in part, and
+5 not. The other 3 are not its job, or would be a new package. Three examples:
 
 - **G3**, fixed: a refresh token was used up before anybody could check which app sent it.
 - **G18**, fixed: a token check without an audience accepted the tokens of any audience, with no error.
 - **G5**, not fixed: one key store cannot sign with Ed25519 and RS256, and OpenID Connect needs RS256.
 
-`author` itself still runs on `1.0.0-alpha.3`, with its workarounds. The next step is to upgrade it, and
-the tests will say what can go: for 20 of the rows, [a test](apps/server/test/library-gaps.spec.ts)
-pins what the code of the installed version does. When that changes, the test fails. The other four
-have no such code: G10, G11 and G13 are not in the library's scope, and G15 was in its examples.
+`author` was built on `1.0.0-alpha.3`, with a workaround for each gap that touched it. It now runs on
+`1.0.0-alpha.6`, and most of them are gone. For the 7 gaps that are still open, fully or in part,
+[a test](apps/server/test/library-gaps.spec.ts) pins what the installed version does. When the library
+changes that, the test fails, and says which workaround can go.
 
 ## What it does
 
@@ -222,6 +221,11 @@ An optional variable reaches the server only when you add it to `environment` of
 git pull
 docker compose up -d --build
 ```
+
+The server updates the database when it starts, and nobody has to sign in again. If you run it some
+other way, stop the old version before you start the new one: the sessions that the old one stores
+after the update do not work in the new one. To go back to an older version, restore the backup: the
+old code does not understand the new sessions.
 
 Without `--build` the old code goes on running, with no error. If `git pull` stops because
 `compose.yaml` has changed on both sides, run `git stash`, `git pull` and `git stash pop`.

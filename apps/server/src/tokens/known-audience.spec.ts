@@ -94,7 +94,7 @@ describe('verifyForKnownAudience', () => {
   it('takes one audience, as text: nothing else reaches the look-up', async () => {
     const good = await sign(access);
     const known = vi.fn(async () => true);
-    const claims = [{}, { aud: [API] }, { aud: null }, { aud: 5 }, null, 5, 'text'];
+    const claims = [{}, { aud: [API] }, { aud: null }, { aud: '' }, { aud: 5 }, null, 5, 'text'];
     const garbage = ['', '.', '..', 'a.b.c', 'A'.repeat(43), `a.${'%'.repeat(9)}.c`];
     for (const token of [...claims.map(value => withClaims(good, value)), ...garbage]) {
       expect(await verify(token, known), token).toBeUndefined();

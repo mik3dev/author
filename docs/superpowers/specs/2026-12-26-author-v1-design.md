@@ -87,7 +87,7 @@ It becomes a **new package** only if, in addition, it does not fit the purpose o
 
 ### Gaps already known
 
-Found by reading the library's source and the published `alpha.3` types. They have not been reproduced with a failing test yet: that is the first step for each one.
+Found by reading the library's source and the published `alpha.3` types, before anything was built. What became of each one is in [the table of gaps](../../library-gaps.md).
 
 | Id | Gap | Evidence | Goes to | Workaround in `author` |
 |---|---|---|---|---|
@@ -255,10 +255,10 @@ Holds the rules that will probably become a library package (G13): validating an
 The library issues sessions and rotates refresh tokens. `author` never writes its own rotation.
 
 - `AuthenticationModule` is registered with the issuer as `audience` and `globalGuard: false`. It provides the JWKS route and the session service.
-- The server has its own global guard: every route requires the SSO session of an active admin, unless it is marked with the library's `@Public()` (its metadata key is exported). The library's guard reads tokens and not browser sessions, so with it every console route would have had to be public. The library's guards are exercised in the demo's API.
-- For another audience, `author` builds an `AuthenticationService` directly, with the same stores and that audience, and keeps one per audience (G2). This relies on a constructor the library does not document for apps, which is part of the evidence for G2.
-- `client_id` and `sid` travel in the session's `claims`. The refresh token store copies them into columns, used for the client check (G3) and for logout.
-- Service tokens and ID tokens are signed with `signJwt` from `auth-crypto`.
+- The server has its own global guard: every route requires the SSO session of an active admin, unless it is marked with the library's `@Public()` (G25). The library's guard reads tokens and not browser sessions, so with it every console route would have had to be public. The library's guards are exercised in the demo's API.
+- Since `1.0.0-alpha.6` of the library, one `AuthenticationService` issues everything but ID tokens. The app's audience, its `client_id` and the `sid` go in the options `audience`, `clientId` and `loginId`, and a refresh keeps them. The refresh token store copies the last two into columns, used to end sessions by app and by login (G16). With `1.0.0-alpha.3` there was one service per audience (G2), and both travelled in the session's `claims` (G4).
+- The library refuses a refresh token of another client. `author` refuses a wider scope itself, before the token is used up.
+- ID tokens are signed with `signJwt` from `auth-crypto`.
 
 ### 8.3 `/userinfo`
 
