@@ -1,0 +1,17 @@
+<p class="back"><a href="/console/users/{{user.id}}">← {{user.name}}</a></p>
+<div class="page-head">
+  <h1 tabindex="-1"{{#if boosted}} autofocus{{/if}}>Reset the password of {{user.name}}?</h1>
+</div>
+<form class="panel danger-zone" method="post" action="/console/users/{{user.id}}/reset-password" hx-sync="this:drop">
+  {{#if self}}
+  <p>This is your own account. You get a temporary password, shown to you once. Your current password stops working, your other sessions and your app sign-ins are closed.</p>
+  <p><strong>You stay signed in here until you say that you have copied it</strong>, and then sign in with it. If the page with the password is lost, reset it again within 5 minutes.</p>
+  {{else}}
+  <p><strong>{{user.name}}</strong> (<code>{{user.email}}</code>) gets a temporary password, shown to you once. The current password stops working, and every session and app sign-in of theirs is closed.</p>
+  {{/if}}
+  <input type="hidden" name="confirm" value="yes">
+  <div class="actions">
+    <button class="danger solid" type="submit">Reset password</button>
+    <a class="button secondary" href="/console/users/{{user.id}}">Cancel</a>
+  </div>
+</form>

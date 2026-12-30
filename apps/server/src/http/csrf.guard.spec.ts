@@ -1,0 +1,59 @@
+import { type ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { describe, expect, it } from 'vitest';
+import { CrossSite, CsrfGuard } from './csrf.guard.js';
+
+const ISSUER = 'https://auth.example.com';
+
+class Controller {
+  checked(): void {}
+
+  @CrossSite()
+  open(): void {}
+}
+
+function passes(
+  headers: Record<string, string>,
+  request: { method?: string; originalMethod?: string } = { method: 'POST' },
+  route: 'checked' | 'open' = 'checked',
+): boolean {
+  const context = {
+    switchToHttp: () => ({ getRequest: () => ({ ...request, headers }) }),
+    getHandler: () => Controller.prototype[route],
+  } as unknown as ExecutionContext;
+  try {
+    return new CsrfGuard(new Reflector(), ISSUER).canActivate(context);
+  } catch (error) {
+    expect(error).toBeInstanceOf(ForbiddenException);
+    return false;
+  }
+}
+
+describe('CsrfGuard', () => {
+  it.each([
+    [{ 'sec-fetch-site': 'same-origin' }, true],
+    [{ origin: ISSUER }, true],
+    [{ origin: 'null' }, false],
+    [{ origin: 'https://evil.example' }, false],
+    [{ 'sec-fetch-site': 'cross-site' }, false],
+    [{}, false],
+  ])('%o: %s', (headers, allowed) => {
+    expect(passes(headers as Record<string, string>)).toBe(allowed);
+  });
+
+  it.each(['PUT', 'PATCH', 'DELETE'])('checks %s', method => {
+    expect(passes({}, { method })).toBe(false);
+  });
+
+  it.each(['GET', 'HEAD', 'OPTIONS'])('lets %s through', method => {
+    expect(passes({}, { method })).toBe(true);
+  });
+
+  it('checks a request whose method was rewritten from an unsafe one', () => {
+    expect(passes({}, { method: 'GET', originalMethod: 'POST' })).toBe(false);
+  });
+
+  it('lets a route marked CrossSite through', () => {
+    expect(passes({}, { method: 'POST' }, 'open')).toBe(true);
+  });
+});

@@ -1,0 +1,14 @@
+<p class="back"><a href="/console/apps">← Apps</a></p>
+<div class="page-head">
+  <h1 tabindex="-1"{{#if boosted}}{{#unless problems}} autofocus{{/unless}}{{/if}}>New app</h1>
+</div>
+{{#if problems}}
+{{> error-summary lead="The app was not created."}}
+{{/if}}
+<form class="panel" method="post" action="/console/apps" hx-sync="this:drop">
+{{> app-fields}}
+  <div class="actions">
+    <button type="submit">Create app</button>
+    <a class="button secondary" href="/console/apps">Cancel</a>
+  </div>
+</form>

@@ -1,0 +1,33 @@
+{
+  "name": "author",
+  "private": true,
+  "description": "Self-hosted single-organization OAuth 2.1 / OpenID Connect server",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=24.7.0"
+  },
+  "scripts": {
+    "build": "pnpm -r --if-present build",
+    "lint": "eslint .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm -r --if-present typecheck && tsc -p e2e",
+    "test": "pnpm -r --if-present test",
+    "test:unit": "pnpm -r --if-present test:unit",
+    "test:int": "pnpm -r --if-present test:int",
+    "test:coverage": "pnpm -r --if-present test:coverage",
+    "e2e": "playwright test -c e2e",
+    "db:test": "{ docker start author-test-pg 2>/dev/null || docker run -d --name author-test-pg -p 127.0.0.1:55433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust --tmpfs /var/lib/postgresql/data postgres:17 -c max_connections=200; } >/dev/null && for i in $(seq 60); do docker exec author-test-pg pg_isready -qh 127.0.0.1 && exit 0; sleep 0.5; done; exit 1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.66.1",
+    "@types/node": "^24.19.5",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.3",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}

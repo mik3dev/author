@@ -1,0 +1,58 @@
+import {
+  type CallHandler,
+  type ExecutionContext,
+  Injectable,
+  type NestInterceptor,
+} from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { finalize, type Observable } from 'rxjs';
+import { logEvent } from '../events.js';
+import { PageException } from '../http/error-pages.filter.js';
+
+const MAX_LOGINS = 50;
+const RETRY_AFTER_SEC = 5;
+const BUSY = {
+  title: 'The server is busy',
+  text: 'Too many sign-ins are waiting. Try again in a moment.',
+};
+
+/**
+ * GAP(G23): the library runs a few password hashes at a time and queues the rest without a limit,
+ * also for clients that have gone. So the logins and password changes that hash or wait are counted
+ * here, all in one, and one too many is refused before the user is looked up: the answer says
+ * nothing about the account.
+ */
+@Injectable()
+export class LoginQueue {
+  private logins = 0;
+
+  /** Throws the answer for one too many. */
+  refuseWhenFull(context: ExecutionContext): void {
+    if (this.logins < MAX_LOGINS) return;
+    const http = context.switchToHttp();
+    logEvent('login.failed', { reason: 'busy', ip: http.getRequest<Request>().ip });
+    http.getResponse<Response>().setHeader('Retry-After', RETRY_AFTER_SEC);
+    throw new PageException(503, BUSY);
+  }
+
+  /** Counts `login` until it ends, however it does: a client that leaves does not end it. */
+  hold<T>(login: Observable<T>): Observable<T> {
+    this.logins += 1;
+    return login.pipe(
+      finalize(() => {
+        this.logins -= 1;
+      }),
+    );
+  }
+}
+
+/** The guard of the login limits asks the queue first, but waits for more after that. */
+@Injectable()
+export class LoginQueueInterceptor implements NestInterceptor {
+  constructor(private readonly queue: LoginQueue) {}
+
+  intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
+    this.queue.refuseWhenFull(context);
+    return this.queue.hold(next.handle());
+  }
+}

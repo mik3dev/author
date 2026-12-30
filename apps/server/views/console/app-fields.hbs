@@ -1,0 +1,58 @@
+<div class="field">
+  <label for="name">Name</label>
+  <input id="name" name="name" type="text" value="{{values.name}}" autocomplete="off"
+    {{#if errors.name}}aria-invalid="true" aria-describedby="name-error"{{/if}}>
+  {{#if errors.name}}<p class="error" id="name-error">{{errors.name}}</p>{{/if}}
+</div>
+{{#if types}}
+<fieldset class="field" id="type"{{#if errors.type}} role="radiogroup" aria-invalid="true" aria-labelledby="type-legend" aria-describedby="type-error"{{/if}}>
+  <legend id="type-legend">Type</legend>
+  {{#each types}}
+  <label class="choice">
+    <input type="radio" name="type" value="{{value}}" aria-describedby="type-{{value}}-hint"{{#if checked}} checked{{/if}}>
+    <span>{{label}}</span>
+    <span class="hint" id="type-{{value}}-hint">{{hint}}</span>
+  </label>
+  {{/each}}
+  {{#if errors.type}}<p class="error" id="type-error">{{errors.type}}</p>{{/if}}
+</fieldset>
+{{else}}
+<div class="field" id="type">
+  <span class="label">Type</span>
+  <p class="static">{{typeLabel}}</p>
+  <input type="hidden" name="type" value="{{values.type}}">
+  <p class="hint">The type cannot change. Create another app for a different one.</p>
+  {{#if errors.type}}<p class="error" id="type-error">{{errors.type}}</p>{{/if}}
+</div>
+{{/if}}
+<div class="field">
+  <label for="redirectUris">Redirect URIs</label>
+  <textarea id="redirectUris" name="redirectUris" rows="3" spellcheck="false" autocapitalize="off" {{#if errors.redirectUris}}aria-invalid="true" aria-describedby="redirectUris-error redirectUris-hint"{{else}}aria-describedby="redirectUris-hint"{{/if}}>{{values.redirectUris}}</textarea>
+  {{#if errors.redirectUris}}<p class="error" id="redirectUris-error">{{errors.redirectUris}}</p>{{/if}}
+  <p class="hint" id="redirectUris-hint">One per line. Required for Web and SPA / native apps; service apps do not use it. Matched exactly: https, or http on localhost, 127.0.0.1 or [::1]. SPA / native apps may also use a private scheme with a period, such as com.example.app:/callback, and any port on 127.0.0.1 and [::1].</p>
+</div>
+<div class="field">
+  <label for="postLogoutRedirectUris">Post-logout redirect URIs</label>
+  <textarea id="postLogoutRedirectUris" name="postLogoutRedirectUris" rows="2" spellcheck="false" autocapitalize="off" {{#if errors.postLogoutRedirectUris}}aria-invalid="true" aria-describedby="postLogoutRedirectUris-error postLogoutRedirectUris-hint"{{else}}aria-describedby="postLogoutRedirectUris-hint"{{/if}}>{{values.postLogoutRedirectUris}}</textarea>
+  {{#if errors.postLogoutRedirectUris}}<p class="error" id="postLogoutRedirectUris-error">{{errors.postLogoutRedirectUris}}</p>{{/if}}
+  <p class="hint" id="postLogoutRedirectUris-hint">Optional, one per line. Where a browser may return after signing out. Service apps do not use it.</p>
+</div>
+<div class="field">
+  <label for="audience">API audience</label>
+  <input id="audience" name="audience" type="text" class="mono" value="{{values.audience}}" spellcheck="false" autocapitalize="off" autocomplete="off" {{#if errors.audience}}aria-invalid="true" aria-describedby="audience-error audience-hint"{{else}}aria-describedby="audience-hint"{{/if}}>
+  {{#if errors.audience}}<p class="error" id="audience-error">{{errors.audience}}</p>{{/if}}
+  <p class="hint" id="audience-hint">The API that the app calls, as an absolute URI; it becomes the <code>aud</code> of its access tokens. Required for service apps. Optional for Web and SPA / native: empty means the token is only good for <code>/userinfo</code>.</p>
+</div>
+<div class="field">
+  <label for="extraScopes">Extra scopes</label>
+  <textarea id="extraScopes" name="extraScopes" rows="2" spellcheck="false" autocapitalize="off" {{#if errors.extraScopes}}aria-invalid="true" aria-describedby="extraScopes-error extraScopes-hint"{{else}}aria-describedby="extraScopes-hint"{{/if}}>{{values.extraScopes}}</textarea>
+  {{#if errors.extraScopes}}<p class="error" id="extraScopes-error">{{errors.extraScopes}}</p>{{/if}}
+  <p class="hint" id="extraScopes-hint">Optional, one per line, for any type. Web and SPA / native apps have openid, profile, email and offline_access already; service apps get only these.</p>
+</div>
+<div class="field">
+  <label class="choice">
+    <input type="checkbox" name="refreshEnabled" value="on" aria-describedby="refreshEnabled-hint"{{#if values.refreshEnabled}} checked{{/if}}>
+    <span>Issue refresh tokens</span>
+    <span class="hint" id="refreshEnabled-hint">For Web and SPA / native apps. Service apps never get them.</span>
+  </label>
+</div>

@@ -1,0 +1,31 @@
+<div class="page-head">
+  <h1 tabindex="-1"{{#if boosted}} autofocus{{/if}}>Apps</h1>
+  <a class="button" href="/console/apps/new">New app</a>
+</div>
+{{#if apps.length}}
+<div class="panel flush">
+  <table>
+    <thead>
+      <tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">client_id</th></tr>
+    </thead>
+    <tbody>
+      {{#each apps}}
+      <tr>
+        <td>
+          <a class="row-link" href="/console/apps/{{clientId}}">{{name}}</a>
+          {{#if disabled}}<span class="badge">Disabled</span>{{/if}}
+        </td>
+        <td data-label="Type">{{typeLabel}}</td>
+        <td data-label="client_id"><code>{{clientId}}</code></td>
+      </tr>
+      {{/each}}
+    </tbody>
+  </table>
+</div>
+{{else}}
+<div class="panel empty">
+  <h2>No apps yet</h2>
+  <p>An app is a program that relies on this server: a website or a mobile app that signs people in, or a service that calls an API on its own. Register one to get the values it needs.</p>
+  <p><a href="/console/apps/new">New app</a></p>
+</div>
+{{/if}}

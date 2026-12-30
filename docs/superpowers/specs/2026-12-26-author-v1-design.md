@@ -100,7 +100,7 @@ Found by reading the library's source and the published `alpha.3` types. They ha
 | G7 | `issueSession` always stores a refresh token and requires `amr` | Does not fit `client_credentials`, nor apps with refresh turned off (§7.1): a live token would be stored that nobody received | `nestjs-auth` | `signJwt` from `auth-crypto` |
 | G8 | Verification accepts exactly one expected audience | `/userinfo` must accept tokens issued for any app's API | `auth-crypto`, `nestjs-auth` | §8.3 |
 | G9 | The CSRF check only runs for tokens read by the library's cookie extractor | Login and console forms need the same check | `nestjs-auth` | Same rule, reimplemented in a small guard |
-| G10 | Postgres stores exist only as example code | Every production user must copy them | **Stays in the app**: already decided in the library's spec §14 (branch `docs/spec-v1-gaps`) | Adapted from `examples/auth-server`, with its contract tests |
+| G10 | Postgres stores exist only as example code | Every production user must copy them | **Stays in the app**: already decided in [§14 of the library's design](https://github.com/mik3dev/nestjs-authentication-module/blob/v1.0.0-alpha.5/docs/specs/2026-12-13-revamp-design.md#14-shared-session-stores-belong-to-the-app) | Adapted from `examples/auth-server`, with its contract tests |
 | G11 | The sealed, rotating key store exists only as an example, and rotates in memory | A restart brings a rotated-out key back | **Stays in the app** [call], for the same reason as G10: it needs a database schema | Database-backed store (§8.4) |
 | G12 | `refreshSession` does not tell the app that a token was reused | Library issue [#37](https://github.com/mik3dev/nestjs-authentication-module/issues/37); `onAuthEvent` is already designed there | `nestjs-auth` | `author`'s own store logs it when `consume` returns `reused` |
 | G13 | No OAuth/OIDC server protocol | Not in the library's scope today | New package, strong candidate | `src/oauth/` (§8.1) |
@@ -157,7 +157,7 @@ Two fields were not in the sketch the owner approved [call]. Without "API audien
 - Redirect URIs: `https`, or `http` on a loopback host only, or a private-use scheme containing a period (SPA/native only). No fragments, no wildcards.
 - `client_id` is a random identifier. A secret is 32 random bytes, stored as SHA-256, shown once. Regenerating it invalidates the previous one at once.
 - **API audience:** an absolute URI, optional for web and SPA/native, required for service. It becomes the `aud` of the app's access tokens. When it is empty, `aud` is the issuer, and the token is only useful for `/userinfo`. A `resource` parameter is accepted only if it equals this value; otherwise the error is `invalid_target`.
-- **Scopes:** `openid`, `profile`, `email`, `offline_access`, plus a list of extra scopes per app. Unknown scopes are dropped, and the token response always states the granted `scope`. `openid` is needed to get an `id_token`. Service apps get only their extra scopes.
+- **Scopes:** `openid`, `profile`, `email`, `offline_access`, plus a list of extra scopes per app. Unknown scopes are dropped, and the token response always states the granted `scope`. When none of those asked for is left, the error is `invalid_scope`. `openid` is needed to get an `id_token`. Service apps get only their extra scopes, and all of them when they send no `scope`.
 - **Refresh tokens:** a per-app switch, on by default, independent of `offline_access`.
 - **Post-logout redirect URIs:** optional list, exact match.
 - An app can be disabled (every endpoint then refuses it) or deleted.
@@ -174,7 +174,7 @@ Two fields were not in the sketch the owner approved [call]. Without "API audien
 | `GET, POST /end-session` | OIDC RP-initiated logout |
 | `GET /.well-known/openid-configuration` | The same document is served at `/.well-known/oauth-authorization-server` |
 | `GET /.well-known/jwks.json` | Served by the library's controller |
-| `/login`, `/setup`, `/console/*` | HTML |
+| `/login`, `/logout`, `/setup`, `/console/*` | HTML |
 
 CORS is enabled on `/token`, `/userinfo`, `/revoke`, discovery and JWKS, without credentials, for the origins of the redirect URIs registered by SPA/native apps.
 
@@ -182,10 +182,10 @@ CORS is enabled on `/token`, `/userinfo`, `/revoke`, discovery and JWKS, without
 
 1. `/authorize` validates the request. If the client or the redirect URI is invalid it shows an error page with status 400 and never redirects. Any other error goes back to the redirect URI. A repeated parameter is an error.
 2. The validated request is stored for 10 minutes, and the browser is sent with `303` to `/login?request=<id>`. The session cookie is looked at only there, never in `/authorize`: a `POST` coming from another site does not carry a `SameSite=Lax` cookie.
-3. With a valid SSO session the login page is skipped. `prompt=login`, or a session older than `max_age`, forces it. `prompt=none` without a usable session returns `login_required`; it works as a full-page navigation, not inside a hidden iframe. `login_hint` prefills the email. `display`, `ui_locales`, `claims_locales` and `acr_values` are accepted and ignored.
-4. Login checks email and password with the library's `PasswordService`: `verifyDummy` for unknown emails, `verifyAndRehash` otherwise. Every failure shows the same message. A user marked "must change password" does so before continuing.
-5. A successful login always issues a new cookie value. If the same user was already logged in, the session keeps its `sid` and its 12 hours start again, so a later logout still reaches the tokens issued before. If it is a different user, the previous session is ended first, exactly as a logout.
-6. The server answers `303` to the redirect URI with `code`, `state` and `iss`. The `iss` parameter is REQUIRED by draft-18 §4.1.2.
+3. With a valid SSO session the login page is skipped. `prompt=login`, or a session older than `max_age`, forces it; a login made after the request was created satisfies both, so a small `max_age` does not ask again. `prompt=none` without a usable session returns `login_required`; it works as a full-page navigation, not inside a hidden iframe. `login_hint` prefills the email. The `sub` of an `id_token_hint` is read without verifying the token, because it can only make the answer stricter: the session of another user counts as none, and when somebody else then signs in for this request, the app gets `login_required`. A signed-in user is still asked "Continue to {app} as {email}?" when the app is an SPA/native one and the redirect URI is not `https`, unless they signed in with the form of this very request: any program on their computer can pass for such an app (draft-18 §7.3.1, RFC 8252 §8.6). That is recorded on the request with the `sid` of the session, and is good for the two together only. That the login is newer than the request is not enough: a program can make a request, and open it after a login for another app. With `prompt=none` the app gets `interaction_required` instead. `display`, `ui_locales`, `claims_locales` and `acr_values` are accepted and ignored.
+4. Login checks email and password with the library's `PasswordService`: `verifyDummy` for unknown emails, `verifyAndRehash` otherwise. Every failure shows the same message. A user marked "must change password" does so before continuing. A temporary password is good for 7 days; after that it is answered like a wrong one.
+5. A successful login always issues a new cookie value. If the same user was already logged in, the session keeps its `sid` and its 12 hours start again, so a later logout still reaches the tokens issued before. When the form is sent twice in a browser that already has a session of that user, the second login finds the cookie already replaced and makes another session for the same browser, with its own `sid`: nobody knows which of the two cookies the browser keeps, so both work. If it is a different user, the sessions of that browser are ended first, exactly as a logout.
+6. The login form (and the change-password form, and the question of step 3) answers with a page of our own that continues to `/login?request=<id>`, by itself and through a "Continue" link, without JavaScript. That `GET` finds the session and answers `303` to the redirect URI with `code`, `state` and `iss`. The request is used up only there, so a form sent twice still ends at the app, with one code. Section 9 explains why the form does not redirect to the app. The `iss` parameter is REQUIRED by draft-18 §4.1.2.
 
 **Authorization codes** are 32 random bytes, stored as SHA-256, valid for 60 seconds and usable once. They are bound to the client, redirect URI, PKCE challenge, nonce, user and SSO session. Consuming one is atomic. If a used code is presented again **in an otherwise valid request**, the tokens it produced are revoked. If anything else in the request is wrong, nothing is revoked (draft-18 §7.5.3 explains the denial of service this avoids).
 
@@ -206,26 +206,27 @@ CORS is enabled on `/token`, `/userinfo`, `/revoke`, discovery and JWKS, without
 
 ### 7.5 Logout and revocation
 
-- `POST /end-session` answers `303` to the same request as a `GET`, for the cookie reason in 7.3.
-- `/end-session` with a valid `id_token_hint` for the current session logs out directly. Otherwise (no hint, expired hint, other session) it asks the user to confirm. It redirects only to a registered post-logout URI whose app is identified by a valid hint, or by `client_id` after confirmation.
-- Logging out deletes the SSO session and revokes every refresh token issued under it, in all apps.
-- Refresh tokens may outlive the SSO session (30 days against 12 hours), so that apps do not ask for a login every day. Once the session has expired, `/end-session` can no longer reach them: an app that logs a user out should call `/revoke` with its own refresh token first, and the demo does.
-- An expired `id_token_hint` counts as no hint. OIDC recommends accepting it for recent sessions; asking the user to confirm is the simpler, safe choice.
-- Disabling a user or resetting their password deletes their SSO sessions and revokes all their refresh tokens.
+- `POST /end-session` answers `303` to the same request as a `GET`, for the cookie reason in 7.3. The address has the parameters sealed in one, good for 5 minutes, so that the ID token does not get into logs and browser histories.
+- `/end-session` with a valid `id_token_hint` for a session of this browser logs out directly. Otherwise (no hint, expired hint, other session) it asks the user to confirm. It redirects only to a post-logout URI registered for the app. The app is the one of a valid hint, or else the one of `client_id`, or else the one that the `aud` of a hint that does not verify names. The last two prove nothing, so a session is never ended on their word alone; when nobody is signed in there is nothing to end, and the browser goes to the URI at once.
+- When the session in the cookie has expired, or a login has just replaced that cookie, the question is another one: the session has expired, but apps may still have access; sign out of them? It does not show whose session it was, and the cookie stays until the user confirms. Clearing it on a `GET`, which any site can cause, would leave those refresh tokens out of reach of every later logout.
+- Logging out deletes every SSO session of that browser (more than one only after a login form sent twice) and revokes every refresh token issued under them, in all apps. The cookie that a login has just replaced still leads to them, but signs nobody in.
+- Refresh tokens may outlive the SSO session (30 days against 12 hours), so that apps do not ask for a login every day. Once the session has expired, a logout still reaches them from the same browser, with a hint for that session or once the user confirms. From anywhere else, or after the browser has closed and forgotten the cookie, it does not: an app that logs a user out should call `/revoke` with its own refresh token first, and the demo does.
+- An expired `id_token_hint` never ends a session: OIDC recommends accepting it for recent sessions; asking the user to confirm is the simpler, safe choice. It is only good for naming the app when there is no `client_id`, because a refresh returns no ID token (7.4) and some clients send a `client_id` only when they have no hint, so without this their logout would stop working once the ID token expires. The same holds for any hint that does not verify, and nothing else of it is read. If its `aud` is not an app that people can sign in to, it counts as no hint.
+- Disabling a user or resetting their password deletes their SSO sessions and revokes all their refresh tokens. Administrators who reset their own keep the session they do it in, with a new `sid` and a new cookie. The old cookie opens it until the new one is used or they sign in again, and for 5 minutes at most: if the answer is lost, it is what they can reset again with.
 - Access tokens already issued stay valid at the APIs until they expire (5 minutes at most). `/revoke` on an access token takes effect only in `author` itself. The README states this limit.
 - `/revoke` answers 200 for unknown tokens, and refuses a token that belongs to another client.
 
 ### 7.6 Console
 
 - **Apps:** list, create, edit, regenerate secret, disable, delete.
-- **Users:** list, create (the server generates a temporary password, shown once, to be changed at first login), disable, reset password, close sessions, grant or remove admin. The last active admin cannot be disabled or demoted.
+- **Users:** list, create (the server generates a temporary password, shown once, good for 7 days, to be changed at first login), disable, reset password, close sessions, grant or remove admin. The last admin who can sign in cannot be disabled or demoted; one whose temporary password has expired does not count.
 - **Keys:** current, next and retiring keys, and a rotate button.
 
 Only users with the admin flag can enter. The flag is stored on the user and never emitted in any token, so an app's API cannot mistake it for a role of its own.
 
 ### 7.7 First start
 
-- With no admin in the database, the server generates a setup code on every start, keeps it in memory and prints it to the log. `/setup` needs it. Once an admin exists, `/setup` answers 404.
+- With no admin in the database, the server generates a setup code on every start, keeps it in memory and prints it to the log. `/setup` needs it. Once an admin exists, `/setup` answers 404, and a form that is still sent to it leads to `/login`.
 - Signing keys and the password pepper are generated on the first start, sealed with the master key (KEK) and stored in Postgres.
 
 ## 8. Structure
@@ -277,7 +278,7 @@ This is `author`'s own code. Server-side browser sessions are an explicit non-go
 
 ### 8.6 Database
 
-Postgres through `pg` with plain SQL, no ORM [call, shown to the owner]. The atomic consume of refresh tokens already exists as SQL in the library's example. Migrations are numbered `.sql` files, applied at startup under an advisory lock. The server prunes old rows every hour, with two exceptions that keep replay detection working: a used authorization code is kept until the refresh family it produced can no longer be alive, and the rules in the comments of the library's example `schema.sql` apply to `refresh_tokens` and `revoked_families` (which therefore needs a timestamp column).
+Postgres through `pg` with plain SQL, no ORM [call, shown to the owner]. The atomic consume of refresh tokens already exists as SQL in the library's example. Migrations are numbered `.sql` files, applied at startup under an advisory lock. The server prunes old rows every hour, and expired authorization requests every 5 minutes, because anybody can make those. There are some exceptions. An expired SSO session is kept while refresh tokens issued under it, or under another session of the same browser, exist, because a later login in the same browser still has to find them (§7.3, step 5). The others keep replay detection working: a used authorization code is kept until its access token has expired and no refresh token of the family it produced is stored any more; a used refresh token is kept as long as the last one of its family, so that it ends the family also when it comes back after its own 7 days; and the rule in the comments of the library's example `schema.sql` applies to `revoked_families` (which therefore needs a timestamp column).
 
 Tables: `users`, `apps`, `sso_sessions`, `authorization_requests`, `authorization_codes`, `refresh_tokens`, `revoked_families`, `revoked_jtis`, `signing_keys`, `sealed_secrets`.
 
@@ -299,12 +300,13 @@ A separate Nest app, and the second consumer of the library:
 ## 9. Security requirements
 
 - **Secrets in Compose:** a one-shot service generates the database password and the KEK into a volume if they are missing, and never overwrites them. Postgres and `author` read them from files. In production the operator provides the KEK file. If the database has sealed data and the KEK does not open it, startup fails with a clear message and regenerates nothing.
-- **Rate limits:** login by IP and by account (as in the library's `auth-server` example), setup and `/token` by IP.
+- **Rate limits:** login by IP and by account (as in the library's `auth-server` example), and between them by the two together, so that one IP cannot lock an account; setup and `/token` by IP; `/authorize` by IP too, with a budget of its own for what another page embeds or prefetches (`Sec-Fetch-Dest` other than `document`, or any `Sec-Purpose`). `/token` and `/revoke` have one more budget for each IP too, for requests with an `Origin` that no public app has. An IPv6 address counts by its /56. At most 50 logins hash a password or wait for it; one more gets a 503 before the user is looked up, and counts for its IP only.
+- **Locking somebody out always works:** a query may take 10 seconds, but ending sessions, tokens and codes may take 5 minutes for each table, because there is no limit on how many a user collects. Waiting for somebody else's lock still ends after 10 seconds, so that logouts cannot take every connection meanwhile.
 - **CSRF:** every state-changing form requires `Sec-Fetch-Site: same-origin` or a matching `Origin`.
-- **Headers:** a Content-Security-Policy without inline scripts or `eval`, `frame-ancestors 'none'`, `Referrer-Policy: same-origin` (with `no-referrer` browsers send `Origin: null` on form posts, and the CSRF check above would lose its fallback). Browsers may apply `form-action` to the redirect that follows the login form, so on that page it must also allow the origin of the validated redirect URI.
+- **Headers:** a Content-Security-Policy without inline scripts or `eval`, `frame-ancestors 'none'`, `Referrer-Policy: same-origin` (with `no-referrer` browsers send `Origin: null` on form posts, and the CSRF check above would lose its fallback). `form-action` is `'self'` on every page. Browsers may apply it to every redirect that follows a form, including those the app makes from its callback, whose targets we cannot know. So a form that leads to another site never redirects there: it answers with a page of our own, and that page continues.
 - **Issuer:** `https`, or `http` only on a loopback host. Anything else fails at startup.
 - **Input:** bodies capped at 10 KB, validated at the boundary, with errors that do not echo the input.
-- **Logs:** never tokens, codes, secrets, passwords or cookies. The setup code is the only exception. Login success and failure, refresh reuse, code replay, key rotation and admin actions are logged as structured events.
+- **Logs:** never tokens, codes, secrets, passwords or cookies. The setup code is the only exception. Login success and failure, refresh reuse, code replay, key rotation and admin actions are logged as structured events. Those of a login have the IP, and never what was typed as the email, because people type passwords there.
 
 ## 10. Verification
 

@@ -1,0 +1,75 @@
+<p class="back"><a href="/console/users">← Users</a></p>
+<div class="page-head">
+  <h1 tabindex="-1"{{#if boosted}}{{#unless refusal}} autofocus{{/unless}}{{/if}}>{{user.name}}</h1>
+  {{#if user.disabled}}<span class="badge">Disabled</span>{{/if}}
+</div>
+{{#if notice}}<p class="notice" role="status">{{notice}}</p>{{/if}}
+{{#if refusal}}<div class="summary" role="alert" tabindex="-1" autofocus><p>{{refusal}}</p></div>{{/if}}
+{{#if password}}
+<section class="panel secret" aria-labelledby="secret-title">
+  <h2 id="secret-title">Temporary password</h2>
+  <p>Copy it now: it will not be shown again. {{#if self}}You need it to sign in again, and choose a new one then.{{else}}Give it to {{user.name}}, who chooses a new one at the next sign-in.{{/if}}</p>
+  <code class="value" id="temporary-password">{{password}}</code>
+</section>
+{{/if}}
+<section class="panel" aria-labelledby="account-title">
+  <h2 id="account-title">Account</h2>
+  <dl>
+    <dt>Name</dt>
+    <dd>{{user.name}}</dd>
+    <dt>Email</dt>
+    <dd><code class="value">{{user.email}}</code></dd>
+    <dt>Administrator</dt>
+    <dd>{{#if user.isAdmin}}Yes{{else}}No{{/if}}</dd>
+    <dt>Status</dt>
+    <dd>{{#if user.disabled}}Disabled{{else}}Enabled{{/if}}</dd>
+    <dt>Password</dt>
+    <dd>{{#if user.mustChangePassword}}{{#if user.expired}}Temporary, and it has expired: reset it to make another{{else if user.until}}Temporary, good until <time datetime="{{user.until.iso}}">{{user.until.text}}</time>: a new one is chosen at the next sign-in{{else}}Temporary: a new one is chosen at the next sign-in{{/if}}{{else}}Chosen by the user{{/if}}</dd>
+    <dt>Created</dt>
+    <dd><time datetime="{{user.created.iso}}">{{user.created.text}}</time></dd>
+  </dl>
+</section>
+{{#if password}}
+{{#if self}}
+{{!-- A button and not the answer itself: if this page is lost, the session is still there to reset again. --}}
+<form method="post" action="/console/users/{{user.id}}/end-sessions" hx-sync="this:drop">
+  <p>This session stays open until then, so copy the password first.</p>
+  <p class="actions"><button type="submit">I have copied it: sign in again</button></p>
+</form>
+{{else}}
+<p class="actions"><a class="button" href="/console/users/{{user.id}}">Done</a></p>
+{{/if}}
+{{else}}
+<section class="panel rows" aria-labelledby="access-title">
+  <h2 id="access-title">Access</h2>
+  {{#if self}}<p class="hint">This is your account.</p>{{/if}}
+  <form class="row" method="post" action="/console/users/{{user.id}}/reset-password">
+    <p><strong>Password</strong><br><span class="hint">A temporary one replaces it. You are asked to confirm first.</span></p>
+    <button class="secondary" type="submit">Reset password…</button>
+  </form>
+  <form class="row" method="post" action="/console/users/{{user.id}}/end-sessions">
+    <p><strong>Sessions</strong><br><span class="hint">Signs out of this server and ends the refresh tokens of every app.{{#if self}} You will have to sign in again.{{/if}}</span></p>
+    <button class="secondary" type="submit">Close sessions</button>
+  </form>
+  <form class="row" method="post" action="/console/users/{{user.id}}/admin">
+    {{#if user.isAdmin}}
+    <p><strong>Administrator</strong><br><span class="hint">Can use this console.{{#if self}} If you remove this, you lose it at once.{{/if}}</span></p>
+    <button class="secondary" type="submit" name="admin" value="revoke">Remove administrator</button>
+    {{else}}
+    <p><strong>Not an administrator</strong><br><span class="hint">An administrator can manage apps and users in this console.</span></p>
+    <button class="secondary" type="submit" name="admin" value="grant">Make administrator</button>
+    {{/if}}
+  </form>
+  {{#if user.disabled}}
+  <form class="row" method="post" action="/console/users/{{user.id}}/enable">
+    <p><strong>Disabled</strong><br><span class="hint">Cannot sign in until enabled again.</span></p>
+    <button class="secondary" type="submit">Enable user</button>
+  </form>
+  {{else}}
+  <form class="row" method="post" action="/console/users/{{user.id}}/disable">
+    <p><strong>Enabled</strong><br><span class="hint">A disabled user is signed out and cannot sign in.{{#if self}} You will be signed out.{{/if}}</span></p>
+    <button class="secondary" type="submit">Disable user</button>
+  </form>
+  {{/if}}
+</section>
+{{/if}}

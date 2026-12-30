@@ -1,0 +1,43 @@
+<div class="page-head">
+  <h1 tabindex="-1"{{#if boosted}}{{#unless refusal}} autofocus{{/unless}}{{/if}}>{{title}}</h1>
+</div>
+{{#if notice}}<p class="notice" role="status">{{notice}}</p>{{/if}}
+{{#if refusal}}
+<div class="summary" role="alert" tabindex="-1" autofocus>
+  {{#if refusal.last}}
+  <p><strong>Nothing was done: check the clock of the server.</strong> The last rotation is dated <time datetime="{{refusal.last.iso}}">{{refusal.last.text}}</time>, which is later than the time the server's clock gives now. The clock was ahead then, or is behind now.</p>
+  <p>Rotation is possible after <time datetime="{{refusal.at.iso}}">{{refusal.at.text}}</time> by that clock.</p>
+  {{else}}
+  <p><strong>Nothing was done.</strong> The keys were rotated less than 15 minutes ago, and apps need that long to learn about a new key before it signs.</p>
+  <p>Another rotation is possible after <time datetime="{{refusal.at.iso}}">{{refusal.at.text}}</time>.</p>
+  {{/if}}
+</div>
+{{/if}}
+<p>The active key signs. The next one is already published, so that apps know it before it signs. A retiring key signs nothing, and verifies what it signed until those tokens have expired.</p>
+{{#each lines}}
+<section class="panel flush" aria-labelledby="{{line}}-title">
+  <h2 id="{{line}}-title">{{purpose}} · {{alg}}</h2>
+  <table>
+    <thead>
+      <tr><th scope="col">Status</th><th scope="col">Key ID</th><th scope="col">Created</th><th scope="col">Verifies until</th></tr>
+    </thead>
+    <tbody>
+      {{#each keys}}
+      <tr>
+        <td class="status">{{status}}</td>
+        <td data-label="Key ID" class="wrap"><code class="value">{{kid}}</code></td>
+        <td data-label="Created"><time datetime="{{created.iso}}">{{created.text}}</time></td>
+        <td data-label="Verifies until">{{#if until}}<time datetime="{{until.iso}}">{{until.text}}</time>{{else}}Not retired{{/if}}</td>
+      </tr>
+      {{/each}}
+    </tbody>
+  </table>
+</section>
+{{/each}}
+<section class="panel rows" aria-labelledby="rotate-title">
+  <h2 id="rotate-title">Rotation</h2>
+  <form class="row" method="post" action="/console/keys/rotate" hx-sync="this:drop">
+    <p><span class="hint">In both lines, the next key becomes active, a new next key is made and the active one retires. Possible once every 15 minutes.</span></p>
+    <button class="secondary" type="submit">Rotate keys</button>
+  </form>
+</section>

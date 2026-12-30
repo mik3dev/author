@@ -1,0 +1,18 @@
+<h1{{#if boosted}} tabindex="-1" autofocus{{/if}}>{{title}}</h1>
+{{#if appName}}<p class="continue-to">to continue to <strong>{{appName}}</strong></p>{{/if}}
+{{#if notice}}<p class="notice" role="status">{{notice}}</p>{{/if}}
+{{#if failed}}<p class="error" id="login-error" role="alert">The email or the password is not correct.</p>{{/if}}
+<form method="post" action="/login">
+  {{#if request}}<input type="hidden" name="request" value="{{request}}">{{/if}}
+  <div class="field">
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" value="{{email}}" required autocomplete="username"
+      {{#if failed}}aria-invalid="true" aria-describedby="login-error"{{/if}}>
+  </div>
+  <div class="field">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" required autocomplete="current-password"
+      {{#if failed}}aria-invalid="true" aria-describedby="login-error"{{/if}}>
+  </div>
+  <button type="submit">Sign in</button>
+</form>

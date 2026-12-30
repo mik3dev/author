@@ -1,0 +1,113 @@
+# Runs author on http://localhost:3000 with generated secrets, and a demo app that signs in with it
+# on http://localhost:3001: `docker compose up`.
+# In production, start from an empty database: after a trial, `docker compose down -v` deletes its
+# users, apps, keys and secrets. Then remove the `demo` service and change three things:
+#   1. AUTHOR_ISSUER: the public https:// origin.
+#   2. The KEK: mount your own file in `author` instead of the `server-secret` volume and point
+#      KEK_FILE at it (43 base64url characters, readable by uid 1000). Keep a backup: without it
+#      the keys stored in the database cannot be opened.
+#      `secrets` still generates a KEK in `server-secret` that nothing uses: do not back up that
+#      one in place of yours.
+#   3. TLS: put a reverse proxy in front of port 3000 and set TRUST_PROXY_HOPS to the number of
+#      proxies.
+name: author
+
+services:
+  # Creates the database password and the KEK on the first start, and never overwrites them.
+  secrets:
+    image: author:local
+    pull_policy: never # built by `author`
+    user: root # hands the KEK to the server's uid
+    command: ['node', 'dist/generate-secrets.js', '/run/db-secret', '/run/server-secret']
+    network_mode: none
+    volumes:
+      - db-secret:/run/db-secret
+      - server-secret:/run/server-secret
+    security_opt: ['no-new-privileges:true']
+
+  postgres:
+    image: postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+    environment:
+      POSTGRES_USER: author
+      POSTGRES_DB: author
+      POSTGRES_PASSWORD_FILE: /run/db-secret/db-password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - db-secret:/run/db-secret:ro
+    depends_on:
+      secrets: { condition: service_completed_successfully }
+    healthcheck:
+      # Over TCP: the temporary server of the first initialization only listens on the socket.
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'author', '-d', 'author']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    security_opt: ['no-new-privileges:true']
+    restart: unless-stopped
+
+  author:
+    build: { context: ., target: server }
+    image: author:local
+    environment:
+      AUTHOR_ISSUER: http://localhost:3000
+      DATABASE_URL: postgres://author@postgres:5432/author
+      DATABASE_PASSWORD_FILE: /run/db-secret/db-password
+      KEK_FILE: /run/server-secret/kek
+    ports:
+      - '127.0.0.1:3000:3000' # this machine only
+    volumes:
+      - db-secret:/run/db-secret:ro
+      - server-secret:/run/server-secret:ro # never mounted in postgres
+    depends_on:
+      secrets: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    init: true # forwards SIGTERM
+    # The server closes what is still open after 5 seconds, and most queries end within 10. Some
+    # versions of Docker wait less than that before they kill it.
+    stop_grace_period: 15s
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ['no-new-privileges:true']
+    restart: unless-stopped
+
+  demo:
+    build: { context: ., target: demo }
+    image: author-demo:local
+    environment:
+      DEMO_URL: http://localhost:3001
+      AUTHOR_ISSUER: http://localhost:3000 # what the browser uses
+      AUTHOR_INTERNAL_URL: http://author:3000 # where the demo itself reaches it
+      # Local demo only: plain http between containers. Never copy this to production.
+      DEMO_INSECURE_HTTP: '1'
+    ports:
+      - '127.0.0.1:3001:3001' # this machine only
+    depends_on:
+      author: { condition: service_healthy }
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ['no-new-privileges:true']
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  db-secret:
+  server-secret:

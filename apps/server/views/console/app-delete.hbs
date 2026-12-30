@@ -1,0 +1,12 @@
+<p class="back"><a href="/console/apps/{{app.clientId}}">← {{app.name}}</a></p>
+<div class="page-head">
+  <h1 tabindex="-1"{{#if boosted}} autofocus{{/if}}>Delete {{app.name}}?</h1>
+</div>
+<form class="panel danger-zone" method="post" action="/console/apps/{{app.clientId}}/delete" hx-sync="this:drop">
+  <p>The app <strong>{{app.name}}</strong> (<code>{{app.clientId}}</code>) is removed for good, and can no longer sign anybody in. This cannot be undone.</p>
+  <input type="hidden" name="confirm" value="yes">
+  <div class="actions">
+    <button class="danger solid" type="submit">Delete app</button>
+    <a class="button secondary" href="/console/apps/{{app.clientId}}">Cancel</a>
+  </div>
+</form>
