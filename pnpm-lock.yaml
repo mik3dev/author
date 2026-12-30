@@ -213,8 +213,8 @@ importers:
   apps/demo:
     dependencies:
       '@mik3dev/nestjs-auth':
-        specifier: 1.0.0-alpha.7
-        version: 1.0.0-alpha.7(@mik3dev/auth-envelope@1.0.0-alpha.7)(@mik3dev/auth-password@1.0.0-alpha.7)(@nestjs/common@12.7.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.3)
+        specifier: 1.0.0-alpha.8
+        version: 1.0.0-alpha.8(@mik3dev/auth-envelope@1.0.0-alpha.8)(@mik3dev/auth-password@1.0.0-alpha.8)(@nestjs/common@12.7.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.3)
       '@nestjs/common':
         specifier: ^12.7.3
         version: 12.7.3(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -271,17 +271,17 @@ importers:
   apps/server:
     dependencies:
       '@mik3dev/auth-crypto':
-        specifier: 1.0.0-alpha.7
-        version: 1.0.0-alpha.7
+        specifier: 1.0.0-alpha.8
+        version: 1.0.0-alpha.8
       '@mik3dev/auth-envelope':
-        specifier: 1.0.0-alpha.7
-        version: 1.0.0-alpha.7
+        specifier: 1.0.0-alpha.8
+        version: 1.0.0-alpha.8
       '@mik3dev/auth-password':
-        specifier: 1.0.0-alpha.7
-        version: 1.0.0-alpha.7
+        specifier: 1.0.0-alpha.8
+        version: 1.0.0-alpha.8
       '@mik3dev/nestjs-auth':
-        specifier: 1.0.0-alpha.7
-        version: 1.0.0-alpha.7(@mik3dev/auth-envelope@1.0.0-alpha.7)(@mik3dev/auth-password@1.0.0-alpha.7)(@nestjs/common@12.7.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.3)
+        specifier: 1.0.0-alpha.8
+        version: 1.0.0-alpha.8(@mik3dev/auth-envelope@1.0.0-alpha.8)(@mik3dev/auth-password@1.0.0-alpha.8)(@nestjs/common@12.7.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.3)
       '@nestjs/common':
         specifier: ^12.7.3
         version: 12.7.3(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -470,24 +470,24 @@ packages:
     resolution: {integrity: sha512-Z7C/xXCiGWsg0KuKsHTKJxbWhpI3Vs5GwLfOean7MGyVFGqdRgBbAjOCh6u4bbjPc/8MJ2pZmK/0DLdCbivLDA==}
     engines: {node: '>=8'}
 
-  '@mik3dev/auth-crypto@1.0.0-alpha.7':
-    resolution: {integrity: sha512-e+C65l60APPPcDFnKIS+bXhxPupu5hqlzYEJGRt0iuQivO2q8JQAkh3KOz2c3JZ55ZHX0Vrl6+wtJj/cTzlg7w==}
+  '@mik3dev/auth-crypto@1.0.0-alpha.8':
+    resolution: {integrity: sha512-tRLD6n32ibt81hWrbJYya3vjvzB2Cnd80kr5D2aeklamIq1rKbuQy10Ct2s3Rq+fTK4dSsOlWeBe5O6DtbsTVA==}
     engines: {node: '>=22.12.0'}
 
-  '@mik3dev/auth-envelope@1.0.0-alpha.7':
-    resolution: {integrity: sha512-pP9g1+vZBWS9Mrdv5D6jnJ3PFA02VgSIsRunMwzD+PlCtO71RAuypDaKTwdNNESM+jjrllaOMpRbsj8wCZASnw==}
+  '@mik3dev/auth-envelope@1.0.0-alpha.8':
+    resolution: {integrity: sha512-uq2E3XOhjq+mS6zB2lnIEMtH2kVSc3unk9VdYgMunWRnsZob8vWRp5ib1Izdsv2+7VexDPYAZgPqBgphrchFcg==}
     engines: {node: '>=24.7.0'}
 
-  '@mik3dev/auth-password@1.0.0-alpha.7':
-    resolution: {integrity: sha512-77LM2rzZRguHZZZCF3GCACeNrAGtaPDkMeB52T6edUfckWq67mOl8PlyEPQaW9N5mwlfiS5qjPHinwHQZJuyRg==}
+  '@mik3dev/auth-password@1.0.0-alpha.8':
+    resolution: {integrity: sha512-cyMimToIVTWWpLk9T5dRi+dmI1DEm8ODBuByyRv+HSx4cHX9+vwuy8qQ8kH9BvvGrDEYCJ2KgrQK/OvaqAihdw==}
     engines: {node: '>=24.7.0'}
 
-  '@mik3dev/nestjs-auth@1.0.0-alpha.7':
-    resolution: {integrity: sha512-jvzqdic6PwGQ/Vc/IyJl+ULdh4FRaLaK3W+g+zHRFQ6pDLN5bljXoxywLphjr3txh7XbRwQmjPptZ2FeMa6TjA==}
+  '@mik3dev/nestjs-auth@1.0.0-alpha.8':
+    resolution: {integrity: sha512-OlMdO60raOIaqyXCTYyD1zhzMvHAM9lmjHgmz8Hp+wx5Iynj530vXZZv+HKzFA3TX6ZMSCc2BjoBHvRoYi0i2g==}
     engines: {node: '>=22.12.0'}
     peerDependencies:
-      '@mik3dev/auth-envelope': ^1.0.0-alpha.7
-      '@mik3dev/auth-password': ^1.0.0-alpha.7
+      '@mik3dev/auth-envelope': ^1.0.0-alpha.8
+      '@mik3dev/auth-password': ^1.0.0-alpha.8
       '@nestjs/common': ^11.0.0 || ^12.0.0
       '@nestjs/core': ^11.0.0 || ^12.0.0
       '@nestjs/websockets': ^11.0.0 || ^12.0.0
@@ -2120,22 +2120,22 @@ snapshots:
 
   '@lukeed/csprng@1.1.0': {}
 
-  '@mik3dev/auth-crypto@1.0.0-alpha.7':
+  '@mik3dev/auth-crypto@1.0.0-alpha.8':
     dependencies:
       jose: 6.3.1
 
-  '@mik3dev/auth-envelope@1.0.0-alpha.7': {}
+  '@mik3dev/auth-envelope@1.0.0-alpha.8': {}
 
-  '@mik3dev/auth-password@1.0.0-alpha.7': {}
+  '@mik3dev/auth-password@1.0.0-alpha.8': {}
 
-  '@mik3dev/nestjs-auth@1.0.0-alpha.7(@mik3dev/auth-envelope@1.0.0-alpha.7)(@mik3dev/auth-password@1.0.0-alpha.7)(@nestjs/common@12.7.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.3)':
+  '@mik3dev/nestjs-auth@1.0.0-alpha.8(@mik3dev/auth-envelope@1.0.0-alpha.8)(@mik3dev/auth-password@1.0.0-alpha.8)(@nestjs/common@12.7.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.3)':
     dependencies:
-      '@mik3dev/auth-crypto': 1.0.0-alpha.7
+      '@mik3dev/auth-crypto': 1.0.0-alpha.8
       '@nestjs/common': 12.7.3(reflect-metadata@0.2.2)(rxjs@7.8.2)
       '@nestjs/core': 12.7.3(@nestjs/common@12.7.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/platform-express@12.7.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)
     optionalDependencies:
-      '@mik3dev/auth-envelope': 1.0.0-alpha.7
-      '@mik3dev/auth-password': 1.0.0-alpha.7
+      '@mik3dev/auth-envelope': 1.0.0-alpha.8
+      '@mik3dev/auth-password': 1.0.0-alpha.8
 
   '@nestjs/common@12.7.3(reflect-metadata@0.2.2)(rxjs@7.8.2)':
     dependencies:
