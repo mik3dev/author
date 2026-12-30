@@ -636,6 +636,8 @@ describe('the cookie that a reset of the own password replaced', () => {
       const one = first();
       const [waiting] = await untilBlockedBy(pool, holder);
       const two = second();
+      // Before the commit: `two` may fail before its answer comes, and nobody would handle that.
+      const both = Promise.allSettled([one, two]);
       await vi.waitFor(async () => {
         const { rowCount } = await pool.query(
           'SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
@@ -644,7 +646,7 @@ describe('the cookie that a reset of the own password replaced', () => {
         expect(rowCount).toBe(1);
       }, 3000);
       await holder.query('COMMIT');
-      return await Promise.allSettled([one, two]);
+      return await both;
     } finally {
       holder.release(true);
     }
