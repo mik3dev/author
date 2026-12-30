@@ -155,7 +155,7 @@ export class EndSessionController {
   /** Undefined for anything but a live ID token of ours, for an app that may send browsers here. */
   private async readHint(token: string | null): Promise<Hint | undefined> {
     if (token === null) return undefined;
-    const claims = await verifyForKnownAudience(token, this.keys.id, {
+    const claims = await verifyForKnownAudience(token, this.keys.keyStore, {
       issuer: this.config.issuer,
       typ: 'JWT',
       isKnown: async aud => (await this.apps.findForSignIn(aud)) !== undefined,

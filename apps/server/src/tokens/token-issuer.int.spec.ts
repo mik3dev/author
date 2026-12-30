@@ -51,7 +51,7 @@ const grantOf = (changes: Partial<UserGrant> = {}): UserGrant => ({
 });
 
 const verify = (token: string, audience: string, algorithm: SigningAlgorithm, typ: string) =>
-  verifyJwt(token, keyStoreResolver(keys.access), {
+  verifyJwt(token, keyStoreResolver(keys.keyStore), {
     issuer: config.issuer,
     audience,
     algorithms: [algorithm],

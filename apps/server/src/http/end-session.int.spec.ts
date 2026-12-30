@@ -565,8 +565,8 @@ describe('a request that is not right', () => {
   it('is a failure of ours when the keys cannot be read, and not a bad hint', async () => {
     const logged = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     const scene = await signIn();
-    const { id } = server.app.get(DbKeyStore);
-    vi.spyOn(id, 'getVerificationKeys').mockRejectedValueOnce(new Error('no keys'));
+    const { keyStore } = server.app.get(DbKeyStore);
+    vi.spyOn(keyStore, 'getVerificationKeys').mockRejectedValueOnce(new Error('no keys'));
     const res = await endSession(scene.cookieValue, { id_token_hint: scene.hint }).expect(500);
     expect(res.text).toContain('Something went wrong');
     expect(logged).toHaveBeenCalledOnce();

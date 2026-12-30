@@ -55,7 +55,7 @@ export const issuerOptions = (
   refreshTokenStore: RefreshTokenStore,
   revocationStore: TokenRevocationStore,
 ): IssuerOptions => ({
-  keyStore: keys.access,
+  keyStore: keys.keyStore,
   issuer,
   audience: issuer,
   accessTokenExpiresIn: ttl.accessSec,
@@ -156,7 +156,6 @@ export class TokenIssuer {
   }
 
   /** Who signed in, for the app itself. Without profile data: that is what /userinfo is for. */
-  // GAP(G5): signed with a key store of its own.
   async idToken(grant: UserGrant, nonce: string | undefined): Promise<string> {
     const claims = {
       sub: grant.subject,
@@ -165,7 +164,7 @@ export class TokenIssuer {
       auth_time: authTimeSec(grant),
       ...(nonce !== undefined && { nonce }),
     };
-    return signJwt(await this.keys.id.getActiveSigningKey(), claims, {
+    return signJwt(await this.keys.keyStore.getActiveSigningKey('RS256'), claims, {
       issuer: this.options.issuer,
       audience: grant.clientId,
       expiresIn: this.config.ttl.idSec,

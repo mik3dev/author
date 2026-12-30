@@ -2,12 +2,12 @@ import { join } from 'node:path';
 import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD, NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { AuthenticationClientModule } from '@mik3dev/nestjs-auth';
+import { AuthenticationClientModule, CsrfGuard } from '@mik3dev/nestjs-auth';
 import { ApiController } from './api.controller.js';
 import { apiAudience, DEMO_CONFIG, type DemoConfig } from './config.js';
 import { ErrorPagesFilter } from './error-pages.filter.js';
 import { PagesController } from './pages.controller.js';
-import { ASSETS_PREFIX, CsrfGuard, securityHeaders } from './security.js';
+import { ASSETS_PREFIX, securityHeaders } from './security.js';
 import { Sessions } from './sessions.js';
 
 const BODY_LIMIT = '10kb';
@@ -27,13 +27,20 @@ class DemoModule {
           allowInsecureJwksUrl: config.insecureHttp,
           issuer: config.issuer, // what tokens say, whatever the address of the keys
           audience: apiAudience(config),
+          algorithms: ['Ed25519'], // author's RS256 keys, in the same JWKS, are for ID tokens
         }),
       ],
       controllers: [PagesController, ApiController],
       providers: [
         { provide: DEMO_CONFIG, useValue: config },
         { provide: Sessions, useFactory: () => new Sessions() },
-        { provide: APP_GUARD, useFactory: () => new CsrfGuard(config.publicUrl) },
+        // A post has to come from a page of the demo. It holds for the API too, which only reads
+        // today: a POST there would be refused to every other caller, even with a good token. A
+        // token in a header needs no such guard, because no browser sends it by itself.
+        {
+          provide: APP_GUARD,
+          useFactory: () => new CsrfGuard({ allowedOrigins: [config.publicUrl] }),
+        },
       ],
     };
   }

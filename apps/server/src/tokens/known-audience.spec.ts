@@ -80,7 +80,7 @@ describe('verifyForKnownAudience', () => {
     }
   });
 
-  it('refuses an access token that the key line of the ID tokens signed', async () => {
+  it('refuses a token that the key line of the other kind signed', async () => {
     const lines = await Promise.all([access, id].map(store => store.getVerificationKeys()));
     // As the server's own store: it signs with one line and publishes both.
     const both: KeyStore = {
@@ -89,6 +89,14 @@ describe('verifyForKnownAudience', () => {
     };
     expect(await verify(await sign(access), isKnown, both)).toMatchObject({ sub: 'u' });
     expect(await verify(await sign(id), isKnown, both)).toBeUndefined();
+    const idToken = async (signer: KeyStore) =>
+      verifyForKnownAudience(await sign(signer, { typ: 'JWT' }), both, {
+        issuer: ISSUER,
+        typ: 'JWT',
+        isKnown,
+      });
+    expect(await idToken(id)).toMatchObject({ sub: 'u' });
+    expect(await idToken(access)).toBeUndefined();
   });
 
   it('takes one audience, as text: nothing else reaches the look-up', async () => {

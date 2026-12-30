@@ -7,16 +7,13 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { isPublic } from '@mik3dev/nestjs-auth';
 import type { Request } from 'express';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { SignInRedirect } from '../http/error-pages.filter.js';
 import { type User, UsersRepository } from '../users/users.repository.js';
 import { readSsoCookie } from './cookie.js';
 import { SsoService } from './sso.service.js';
-
-// GAP(G25): the key that the library's `@Public()` writes, which it does not export. If it changes,
-// every route is closed.
-const IS_PUBLIC_KEY = 'mik3dev:auth:public';
 
 /** What a route behind `AdminGuard` receives. */
 export type AdminRequest = Request & { admin: User; adminSid: string; adminCookie: string };
@@ -32,8 +29,7 @@ export class AdminGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const targets = [context.getHandler(), context.getClass()];
-    if (this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, targets)) return true;
+    if (isPublic(this.reflector, context)) return true;
     const request = context.switchToHttp().getRequest<Request & Partial<AdminRequest>>();
     const found = await this.signedIn(request);
     if (found === undefined) {

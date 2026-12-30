@@ -3,10 +3,12 @@ import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import {
   importKey,
+  KeyError,
   type KeyStatus,
   type KeyStore,
   type ManagedKey,
   type PublicJwk,
+  type SigningAlgorithm,
 } from '@mik3dev/auth-crypto';
 import type { Envelope } from '@mik3dev/auth-envelope';
 import { Logger } from '@nestjs/common';
@@ -67,7 +69,10 @@ export class RotationClockError extends Error {
 const logger = new Logger('Keys');
 
 const LINES = ['access', 'id'] as const satisfies KeyLine[];
-const ALGORITHMS = { access: 'Ed25519', id: 'RS256' } as const satisfies Record<KeyLine, string>;
+const ALGORITHMS = { access: 'Ed25519', id: 'RS256' } as const satisfies Record<
+  KeyLine,
+  SigningAlgorithm
+>;
 const RSA_BITS = 3072;
 // Who reads the keys again keeps signatures waiting: it gives up sooner than a rotation does.
 const RELOAD_LIMITS = { lockMs: 5000 };
@@ -161,8 +166,8 @@ async function importRow(envelope: Envelope, row: KeyRow): Promise<ManagedKey> {
   }
   const opened = await openSealed(envelope, row.sealed_private, signingKeyContext(row.kid));
   try {
-    // importKey only takes strings, which cannot be zeroed: only the opened bytes are.
-    return await importKey({ privateKey: opened.toString('utf8'), alg, status });
+    // As bytes: a string could not be zeroed.
+    return await importKey({ privateKey: opened, alg, status });
   } finally {
     opened.fill(0);
   }
@@ -245,18 +250,18 @@ function refusal(lastMs: number, now: number): RotationTooSoonError | RotationCl
  * on a timer or on LISTEN / NOTIFY.
  */
 export class DbKeyStore {
-  // GAP(G5): a library key store has one active key for everything, so the store given to the
-  // library signs with Ed25519 and also publishes the RS256 line, and a second one signs with it.
-  /** Signs access tokens (Ed25519) and publishes both lines. */
-  readonly access: KeyStore = {
-    getActiveSigningKey: () => this.activeKey('access'),
+  /**
+   * Both lines, for the library: signs access tokens (Ed25519) unless it is asked for the RS256 of
+   * ID tokens. `verifyForKnownAudience` tells the lines apart by algorithm and `typ`; the guards of
+   * the library, by `typ` alone.
+   */
+  readonly keyStore: KeyStore = {
+    getActiveSigningKey: async (alg = ALGORITHMS.access) => {
+      const line = LINES.find(name => ALGORITHMS[name] === alg);
+      if (line === undefined) throw new KeyError('no signing key for the requested algorithm');
+      return this.activeKey(line);
+    },
     getVerificationKeys: async () => (await this.published()).map(({ key }) => key),
-  };
-  /** Signs ID tokens (RS256) and knows only its own line. */
-  readonly id: KeyStore = {
-    getActiveSigningKey: () => this.activeKey('id'),
-    getVerificationKeys: async () =>
-      (await this.published()).filter(({ line }) => line === 'id').map(({ key }) => key),
   };
 
   /**

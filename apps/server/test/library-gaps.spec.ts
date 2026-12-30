@@ -1,7 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
 import {
-  importKey,
-  type KeyInput,
   keyStoreResolver,
   signJwt,
   StaticKeyStore,
@@ -29,13 +27,6 @@ const ed25519Pem = (): string => pem(generateKeyPairSync('ed25519').privateKey);
 const AUDIENCE = 'https://api.example';
 
 describe('library gaps', () => {
-  it('G5: a key store refuses an Ed25519 and an RS256 active key together', async () => {
-    const rsaPem = pem(generateKeyPairSync('rsa', { modulusLength: 3072 }).privateKey);
-    await expect(
-      StaticKeyStore.create([{ privateKey: ed25519Pem() }, { privateKey: rsaPem }]),
-    ).rejects.toThrow('exactly one active key is required, found 2');
-  });
-
   it('G8: verifyJwt wants to know the audiences, and a guard takes only one', async () => {
     // Checked by `pnpm typecheck`, not by this run: with a function, the compiler stops here.
     expectTypeOf<VerifyOptions['audience']>().toEqualTypeOf<string | readonly string[]>();
@@ -55,27 +46,6 @@ describe('library gaps', () => {
     const list = [AUDIENCE, 'https://other.example'] as unknown as string;
     expect(() => AuthenticationClientModule.register({ ...guard, audience: list })).toThrow(
       'audience must be a non-empty string',
-    );
-  });
-
-  it('G25: the library does not export how it marks a public route', async () => {
-    const names = Object.keys(await import('@mik3dev/nestjs-auth'));
-    expect(names).toContain('Public');
-    expect(names.filter(name => /public/i.test(name))).toEqual(['Public', 'toPublicJwks']);
-  });
-
-  it('G9: the library exports no CSRF check for forms', async () => {
-    expect(Object.keys(await import('@mik3dev/nestjs-auth'))).not.toContain('passesCsrf');
-  });
-
-  it('G14: importKey takes no bytes, which could be zeroed', async () => {
-    // Checked by `pnpm typecheck`, not by this run.
-    expectTypeOf<NonNullable<KeyInput['privateKey']>>().toEqualTypeOf<string>();
-    const text = ed25519Pem();
-    await expect(importKey({ privateKey: text })).resolves.toHaveProperty('kid');
-    const bytes = Buffer.from(text) as unknown as string;
-    await expect(importKey({ privateKey: bytes })).rejects.toThrow(
-      'privateKey must be a non-empty PEM or JWK JSON string',
     );
   });
 });

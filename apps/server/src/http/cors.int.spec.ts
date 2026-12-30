@@ -199,8 +199,8 @@ describe('errors of the endpoints that apps call', () => {
     [
       'a failure of the library',
       () => {
-        const { access } = server.app.get(DbKeyStore);
-        vi.spyOn(access, 'getVerificationKeys').mockRejectedValueOnce(new Error('secret'));
+        const { keyStore } = server.app.get(DbKeyStore);
+        vi.spyOn(keyStore, 'getVerificationKeys').mockRejectedValueOnce(new Error('secret'));
         return send('GET', '/.well-known/jwks.json', html());
       },
       500,
