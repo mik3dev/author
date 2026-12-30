@@ -1,3 +1,4 @@
+import { signJwt } from '@mik3dev/nestjs-auth';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Express } from 'express';
 import request from 'supertest';
@@ -79,6 +80,18 @@ describe('the API', () => {
       // For apps: not the page that people get.
       expect(res.body).toEqual({ statusCode: 401, message: 'Unauthorized', error: 'Unauthorized' });
     }
+  });
+
+  it('refuses an access token that the key for ID tokens signed', async () => {
+    const { keyStore } = server.app.get(DbKeyStore);
+    const signedWith = async (alg: 'Ed25519' | 'RS256') =>
+      signJwt(
+        await keyStore.getActiveSigningKey(alg),
+        { sub: 'u', client_id: 'c', jti: 'j' },
+        { issuer: server.url, audience: `${demo.url}/api`, expiresIn: 60, typ: 'at+jwt' },
+      );
+    await hello(`Bearer ${await signedWith('Ed25519')}`).expect(200);
+    await hello(`Bearer ${await signedWith('RS256')}`).expect(401);
   });
 
   it('reads the keys of author at its internal address', async () => {

@@ -27,6 +27,7 @@ class DemoModule {
           allowInsecureJwksUrl: config.insecureHttp,
           issuer: config.issuer, // what tokens say, whatever the address of the keys
           audience: apiAudience(config),
+          algorithms: ['Ed25519'], // author's RS256 keys, in the same JWKS, are for ID tokens
         }),
       ],
       controllers: [PagesController, ApiController],
