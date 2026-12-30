@@ -222,8 +222,10 @@ git pull
 docker compose up -d --build
 ```
 
-The server updates the database when it starts, and nobody has to sign in again. To go back to an older
-version, restore the backup: the old code does not understand the new sessions.
+The server updates the database when it starts, and nobody has to sign in again. If you run it some
+other way, stop the old version before you start the new one: the sessions that the old one stores
+after the update do not work in the new one. To go back to an older version, restore the backup: the
+old code does not understand the new sessions.
 
 Without `--build` the old code goes on running, with no error. If `git pull` stops because
 `compose.yaml` has changed on both sides, run `git stash`, `git pull` and `git stash pop`.

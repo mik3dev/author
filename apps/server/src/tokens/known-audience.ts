@@ -26,7 +26,8 @@ interface KnownAudienceOptions {
 /** What a token says its audience is, before anybody has verified it. */
 export function claimedAudience(token: string): string | undefined {
   const { aud } = unverifiedClaims(token);
-  return typeof aud === 'string' ? aud : undefined; // we never sign a list
+  // We never sign a list, nor an empty one, which `verifyJwt` takes for a mistake of ours.
+  return typeof aud === 'string' && aud !== '' ? aud : undefined;
 }
 
 /**

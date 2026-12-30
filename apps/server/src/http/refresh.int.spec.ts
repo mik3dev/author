@@ -311,4 +311,20 @@ describe('a failure of ours', () => {
     const secrets = [first.access_token, first.refresh_token, body.access_token, scene.secret!];
     for (const secret of [...secrets, body.refresh_token]) expect(logged).not.toContain(secret);
   });
+
+  // An edit in the console ends the sessions. This is for one made in the database.
+  it('gives no token for an audience that the app does not have any more', async () => {
+    const scene = await newScene(server, { audience: 'https://old.example' });
+    const { refresh_token } = await firstTokens(server, scene);
+    const setAudience = (audience: string) =>
+      server.pool.query('UPDATE apps SET audience = $2 WHERE client_id = $1', [
+        scene.app.clientId,
+        audience,
+      ]);
+    await setAudience('https://new.example');
+    const { body } = await refresh(server, scene, refresh_token).expect(400);
+    expect(body.error).toBe('invalid_grant');
+    await setAudience('https://old.example');
+    await refresh(server, scene, refresh_token).expect(200); // it was not used up
+  });
 });

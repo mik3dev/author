@@ -138,11 +138,13 @@ export class TokenIssuer {
     requestedScope: string | undefined,
   ): Promise<IssuedTokens> {
     if (!app.refreshEnabled) throw invalidGrant();
-    // The library knows nothing of a narrower or wider scope, so that is refused before it uses the
-    // token up. Only for the app of the token: any other learns nothing about it.
+    // The library knows neither the app's audience nor which scope is asked for, so both are checked
+    // before it uses the token up. Only for the app of the token: any other learns nothing about it.
     const found = await this.options.refreshTokenStore.find(sha256Hex(token), Date.now());
     if (found.status === 'ok' && found.record.session.clientId === app.clientId) {
-      refuseWiderScope(requestedScope, found.record.session.scope?.split(' ') ?? []);
+      const { audience, scope } = found.record.session;
+      if (audience !== (app.audience ?? undefined)) throw invalidGrant();
+      refuseWiderScope(requestedScope, scope?.split(' ') ?? []);
     }
     try {
       return issuedWithRefresh(await this.auth.refreshSession(token, { clientId: app.clientId }));

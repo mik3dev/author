@@ -54,7 +54,9 @@ describe('/revoke', () => {
     const { access_token, refresh_token, id_token } = issued.body;
 
     // Nothing of these is a live token of ours.
-    for (const token of [newOpaque(), 'x', '\u0000', 'a.b.c', id_token, `${access_token}x`]) {
+    const noAudience = `a.${Buffer.from('{"aud":""}').toString('base64url')}.c`;
+    const strange = [newOpaque(), 'x', '\u0000', 'a.b.c', noAudience, id_token, `${access_token}x`];
+    for (const token of strange) {
       const res = await revoke(server, scene, token).expect(200);
       expect(res.text).toBe('');
       expect(res.headers['cache-control']).toBe('no-store');
