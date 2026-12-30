@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
@@ -58,6 +59,7 @@ function configure(app: NestExpressApplication, config: ServerConfig): void {
   for (const name of PARTIALS) {
     hbs.registerPartial(name, readFileSync(join(VIEWS, 'console', `${name}.hbs`), 'utf8'));
   }
+  app.setLocal('passwordPolicy', app.get(PasswordService).policy); // for the hints of the forms
   app.use(markBoosted);
   // Errors that reach Express itself never show a stack, whatever NODE_ENV says.
   app.set('env', 'production');

@@ -66,7 +66,15 @@ async function addRefreshToken(userId: string, sid: string): Promise<string> {
     tokenHash,
     familyId: randomUUID(),
     expiresAt: Date.now() + 720 * HOUR,
-    session: { subject: userId, amr: ['pwd'], authTimeSec: 1, claims: { client_id: 'app', sid } },
+    session: {
+      subject: userId,
+      amr: ['pwd'],
+      authTimeSec: 1,
+      clientId: 'app',
+      audience: undefined,
+      loginId: sid,
+      claims: {},
+    },
   });
   return tokenHash;
 }

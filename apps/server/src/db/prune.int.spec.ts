@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
+import type { SessionData } from '@mik3dev/nestjs-auth';
 import { Logger } from '@nestjs/common';
 import type { Pool, PoolClient, QueryConfig } from 'pg';
 import {
@@ -55,6 +56,16 @@ const clientOf = (query: (statement: string | QueryConfig) => Promise<void>) => 
   return { query, on: nothing, off: nothing, release: nothing };
 };
 type Row = Record<string, unknown>;
+
+const sessionOf = (loginId: string | undefined): SessionData => ({
+  subject: USER,
+  amr: ['pwd'],
+  authTimeSec: 1,
+  clientId: undefined,
+  audience: undefined,
+  loginId,
+  claims: {},
+});
 
 /** Each table with its key and the columns that a row needs, besides those that a test is about. */
 const TABLES: Record<string, { key: string; row: (key: string) => Row }> = {
@@ -180,7 +191,7 @@ describe('prune', () => {
 
   it('leaves a refresh that is under way within reach of "revoke everything"', async () => {
     const store = new PgRefreshTokenStore(pool);
-    const session = { subject: USER, amr: ['pwd'], authTimeSec: 1, claims: {} };
+    const session = sessionOf(undefined);
     const token = { familyId: 'f', familyExpiresAt: NOW + HOUR, session };
     await store.save({ ...token, tokenHash: 'old', expiresAt: NOW });
     expect((await store.consume('old', NOW - 1)).status).toBe('ok');
@@ -202,7 +213,7 @@ describe('prune and a session that expired', () => {
       tokenHash: 'yesterday',
       familyId: 'f',
       expiresAt,
-      session: { subject: USER, amr: ['pwd'], authTimeSec: 1, claims: { sid: session.sid } },
+      session: sessionOf(session.sid),
     });
     await pool.query('UPDATE sso_sessions SET expires_at = 1');
     await run(Date.now());

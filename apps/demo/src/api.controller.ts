@@ -1,6 +1,6 @@
 import { Controller, Get, UseFilters } from '@nestjs/common';
+import { BaseExceptionFilter } from '@nestjs/core';
 import { CurrentUser, type JwtPayload } from '@mik3dev/nestjs-auth';
-import { BearerChallengeFilter } from './bearer-challenge.filter.js';
 
 /**
  * The demo as an API: a separate thing from its pages, that knows nothing of their sessions. It
@@ -12,7 +12,7 @@ import { BearerChallengeFilter } from './bearer-challenge.filter.js';
  * - Nobody checks the scope here. A route that needs one has to look at `token.scope`.
  */
 @Controller('api')
-@UseFilters(BearerChallengeFilter)
+@UseFilters(BaseExceptionFilter) // the JSON of Nest: the pages of the demo are for people
 export class ApiController {
   @Get('hello')
   hello(@CurrentUser() token: JwtPayload): Record<'hello' | 'client', unknown> {

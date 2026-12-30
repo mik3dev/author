@@ -229,7 +229,7 @@ describe('createApp and the Postgres pool', () => {
     const app = await boot();
     const pool = app.get<Pool>(PG_POOL);
     const { rows } = await pool.query('SELECT version FROM schema_migrations');
-    expect(rows).toEqual([{ version: 1 }]);
+    expect(rows).toEqual([{ version: 1 }, { version: 2 }]);
     await app.close();
     expect(pool.ended).toBe(true);
   });

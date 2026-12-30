@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { keyStoreResolver, type SigningAlgorithm, verifyJwt } from '@mik3dev/auth-crypto';
 import { createEnvelope } from '@mik3dev/auth-envelope';
+import { AuthenticationService } from '@mik3dev/nestjs-auth';
 import type { Pool } from 'pg';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { testConfig } from '../../test/test-config.js';
@@ -32,7 +33,10 @@ beforeAll(async () => {
   keys = await DbKeyStore.open(pool, envelope, { retireAfterMs: { access: 1, id: 1 } });
   revocations = new PgTokenRevocationStore(pool);
   const refreshTokens = new PgRefreshTokenStore(pool);
-  issuer = new TokenIssuer(issuerOptions(config, keys, refreshTokens, revocations), keys, config);
+  const options = issuerOptions(config, keys, refreshTokens, revocations);
+  const { keyStore } = options;
+  const auth = new AuthenticationService(keyStore, options, refreshTokens, Date.now, revocations);
+  issuer = new TokenIssuer(options, auth, keys, config);
 });
 
 const grantOf = (changes: Partial<UserGrant> = {}): UserGrant => ({

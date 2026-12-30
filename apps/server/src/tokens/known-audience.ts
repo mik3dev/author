@@ -33,17 +33,16 @@ export function claimedAudience(token: string): string | undefined {
  * The claims of a token of ours for any of the audiences that `isKnown` accepts; undefined when it
  * is anything else. Throws only when it cannot tell, because the keys or the look-up fail.
  */
-// GAP(G8): `verifyJwt` wants the one audience to expect. So the token's own `aud` is read before
-// anything is verified, only to choose which one to require.
+// GAP(G8): `verifyJwt` wants to know every audience to accept, and here a look-up decides. So the
+// token's own `aud` is read before anything is verified, only to choose which one to require.
 export async function verifyForKnownAudience(
   token: string,
   store: KeyStore,
   { issuer, typ, isKnown }: KnownAudienceOptions,
-): Promise<JwtPayload | undefined> {
+): Promise<Partial<JwtPayload> | undefined> {
   const audience = claimedAudience(token);
-  // GAP(G18): with `undefined` as the audience to expect, `verifyJwt` accepts any token of ours.
   if (audience === undefined || !(await isKnown(audience))) return undefined;
-  // GAP(G19): no `keyStoreResolver`: `verifyJwt` would report a store that fails as a bad token.
+  // No `keyStoreResolver`: the error of `verifyJwt` would not say why a store failed.
   const resolver = localKeyResolver(await store.getVerificationKeys());
   try {
     return await verifyJwt(token, resolver, {
@@ -107,7 +106,7 @@ export class AccessTokens {
       isKnown,
     });
     const { sub, jti, exp, scope, client_id: clientId } = claims ?? {};
-    // The token endpoint gives all of these. The library's own `issueSession` leaves out the client.
+    // The token endpoint gives all of these.
     if (sub === undefined || jti === undefined || exp === undefined) return undefined;
     if (typeof clientId !== 'string') return undefined;
     return {

@@ -6,6 +6,7 @@ import type { AppRecord } from '../apps/apps.repository.js';
 import { AppsService } from '../apps/apps.service.js';
 import { parseClientAuth } from '../oauth/client-auth.js';
 import { OAuthError } from '../oauth/errors.js';
+import { sha256Hex } from '../opaque.js';
 import { AccessTokens } from '../tokens/known-audience.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import { TokenIssuer } from '../tokens/token-issuer.js';
@@ -14,7 +15,7 @@ import { OAuthErrorFilter } from './oauth-error.filter.js';
 import { formParams } from './params.js';
 import { TOKEN_LIMIT } from './token.controller.js';
 
-function refuseOther(clientId: string, app: AppRecord): void {
+function refuseOther(clientId: string | undefined, app: AppRecord): void {
   if (clientId === app.clientId) return;
   throw new OAuthError('invalid_grant', 'The token was issued to another client.');
 }
@@ -46,14 +47,18 @@ export class RevokeController {
   }
 
   /**
-   * Whether it is a refresh token. Also a used or expired one ends its family. Not with the library's
-   * `revokeSession`: it uses the token up first, and a used one would be logged as a replay.
+   * Whether it is a refresh token of a session that has not ended. Also a used one ends its family.
+   * Not with the library's `revokeSession`, which does not say that the token is of another client.
    */
   private async revokeRefreshToken(token: string, app: AppRecord): Promise<boolean> {
-    const stored = await this.refreshTokens.peek(token);
-    if (stored === undefined) return false;
-    refuseOther(stored.clientId, app);
-    await this.issuer.revoke({ familyId: stored.familyId });
+    const found = await this.refreshTokens.find(sha256Hex(token), Date.now());
+    if (found.status === 'invalid') return false;
+    const { familyId, clientId } =
+      found.status === 'reused'
+        ? found
+        : { familyId: found.record.familyId, clientId: found.record.session.clientId };
+    refuseOther(clientId, app);
+    await this.issuer.revoke({ familyId });
     return true;
   }
 
