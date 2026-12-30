@@ -262,7 +262,7 @@ The library issues sessions and rotates refresh tokens. `author` never writes it
 
 ### 8.3 `/userinfo`
 
-The route is outside the library's guard, because the guard accepts a single audience (G8). It reads `aud` from the unverified token, checks that it is the issuer or a registered API audience, and then calls `verifyJwt` with exactly that audience, the `at+jwt` type and the revocation check. Nothing from the token is used before `verifyJwt` succeeds.
+The route is outside the library's guard, because the guard takes one fixed audience, and here they are looked up in the database (G8: that look-up stays in the app). It reads `aud` from the unverified token, checks that it is the issuer or a registered API audience, and then calls `verifyJwt` with exactly that audience, the `at+jwt` type and the revocation check. Nothing from the token is used before `verifyJwt` succeeds.
 
 ### 8.4 Keys
 

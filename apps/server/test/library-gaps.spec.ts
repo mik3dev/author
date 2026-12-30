@@ -1,12 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
 import {
-  keyStoreResolver,
-  signJwt,
-  StaticKeyStore,
-  verifyJwt,
-  type VerifyOptions,
-} from '@mik3dev/auth-crypto';
-import {
   AuthenticationClientModule,
   AuthenticationModule,
   AuthenticationService,
@@ -15,7 +8,7 @@ import {
 } from '@mik3dev/nestjs-auth';
 import type { INestApplicationContext } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { afterAll, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // Each test pins a gap that the installed version still has. One that turns red after an upgrade
 // means that the gap may be closed: then its test goes, with the workaround marked GAP(Gn) if there
@@ -28,26 +21,16 @@ const ed25519Pem = (): string => pem(generateKeyPairSync('ed25519').privateKey);
 const AUDIENCE = 'https://api.example';
 
 describe('library gaps', () => {
-  it('G8: verifyJwt wants to know the audiences, and a guard takes only one', async () => {
-    // Checked by `pnpm typecheck`, not by this run: with a function, the compiler stops here.
-    expectTypeOf<VerifyOptions['audience']>().toEqualTypeOf<string | readonly string[]>();
-    const store = await StaticKeyStore.create([{ privateKey: ed25519Pem() }]);
-    const token = await signJwt(
-      await store.getActiveSigningKey(),
-      { sub: 'u' },
-      { issuer: 'https://issuer.example', audience: 'https://other.example', expiresIn: 60 },
-    );
-    const expected = { issuer: 'https://issuer.example', algorithms: ['Ed25519'] } as const;
-    const verify = (audience: string) =>
-      verifyJwt(token, keyStoreResolver(store), { ...expected, audience });
-    await expect(verify(AUDIENCE)).rejects.toThrow('Invalid token');
-    await expect(verify('https://other.example')).resolves.toHaveProperty('sub', 'u');
+  it('G8: the Nest modules take only one audience', () => {
     // The guards check their options when they start.
     const guard = { jwksUrl: 'https://issuer.example/jwks', issuer: 'https://issuer.example' };
     const list = [AUDIENCE, 'https://other.example'] as unknown as string;
     expect(() => AuthenticationClientModule.register({ ...guard, audience: list })).toThrow(
       'audience must be a non-empty string',
     );
+    expect(() =>
+      AuthenticationClientModule.register({ ...guard, audience: AUDIENCE }),
+    ).not.toThrow();
   });
 });
 
