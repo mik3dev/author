@@ -4,7 +4,7 @@ const MAX_LENGTH = 2000;
 // Printable ASCII without space or backslash: `new URL` silently strips or rewrites the rest.
 const SAFE_CHARACTERS = /^[\x21-\x5b\x5d-\x7e]+$/;
 // Matched on the raw string: `new URL` also accepts `https:host` and reads `127.1` as loopback.
-// Only real host characters: the origin ends up in a CSP header, where `;` starts a directive.
+// Only real host characters: `new URL` accepts more, such as `;`.
 const HTTPS = /^https:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d+)?(?:[/?]|$)/i;
 // Case-sensitive, like the loopback port exception below.
 const LOOPBACK_HTTP = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?]|$)/;
