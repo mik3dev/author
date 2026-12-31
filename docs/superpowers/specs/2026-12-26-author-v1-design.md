@@ -256,13 +256,13 @@ The library issues sessions and rotates refresh tokens. `author` never writes it
 
 - `AuthenticationModule` is registered with the issuer as `audience` and `globalGuard: false`. It provides the JWKS route and the session service.
 - The server has its own global guard: every route requires the SSO session of an active admin, unless it is marked with the library's `@Public()` (G25). The library's guard reads tokens and not browser sessions, so with it every console route would have had to be public. The library's guards are exercised in the demo's API.
-- Since `1.0.0-alpha.6` of the library, one `AuthenticationService` issues everything but ID tokens. The app's audience, its `client_id` and the `sid` go in the options `audience`, `clientId` and `loginId`, and a refresh keeps them. The refresh token store copies the last two into columns, used to end sessions by app and by login (G16). With `1.0.0-alpha.3` there was one service per audience (G2), and both travelled in the session's `claims` (G4).
+- Since `1.0.0-alpha.6` of the library, one `AuthenticationService` issues everything but ID tokens. The app's audience, its `client_id` and the `sid` go in the options `audience`, `clientId` and `loginId`, and a refresh keeps them. The refresh token store copies the last two into columns, used to end sessions by app and by login (G16, which stays in the app). With `1.0.0-alpha.3` there was one service per audience (G2), and both travelled in the session's `claims` (G4).
 - The library refuses a refresh token of another client. `author` refuses a wider scope itself, before the token is used up.
 - ID tokens are signed with `signJwt` from `auth-crypto`, with the active RS256 key.
 
 ### 8.3 `/userinfo`
 
-The route is outside the library's guard, because the guard accepts a single audience (G8). It reads `aud` from the unverified token, checks that it is the issuer or a registered API audience, and then calls `verifyJwt` with exactly that audience, the `at+jwt` type and the revocation check. Nothing from the token is used before `verifyJwt` succeeds.
+The route is outside the library's guard, because the guard takes one fixed audience, and here they are looked up in the database (G8: that look-up stays in the app). It reads `aud` from the unverified token, checks that it is the issuer or a registered API audience, and then calls `verifyJwt` with exactly that audience, the `at+jwt` type and the revocation check. Nothing from the token is used before `verifyJwt` succeeds.
 
 ### 8.4 Keys
 

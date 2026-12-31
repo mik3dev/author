@@ -80,18 +80,18 @@ something it was not designed for, so it is a good way to find what is missing o
 installs the library from npm, like any other user.
 
 [The table of gaps](docs/library-gaps.md) has 25 rows, each with its evidence and its outcome. 21 were
-reported to the library, in the issues [#48](https://github.com/mik3dev/nestjs-authentication-module/issues/48) to [#55](https://github.com/mik3dev/nestjs-authentication-module/issues/55), [#65](https://github.com/mik3dev/nestjs-authentication-module/issues/65), [#66](https://github.com/mik3dev/nestjs-authentication-module/issues/66) and [#70](https://github.com/mik3dev/nestjs-authentication-module/issues/70).
-By version `1.0.0-alpha.7`, on 30 December 2026, the library had fixed 19 of the 25, 2 more in part, and
-1 not. The other 3 are not its job, or would be a new package. Three examples:
+reported to the library, in the issues [#48](https://github.com/mik3dev/nestjs-authentication-module/issues/48) to [#55](https://github.com/mik3dev/nestjs-authentication-module/issues/55), [#65](https://github.com/mik3dev/nestjs-authentication-module/issues/65), [#66](https://github.com/mik3dev/nestjs-authentication-module/issues/66), [#70](https://github.com/mik3dev/nestjs-authentication-module/issues/70) and [#77](https://github.com/mik3dev/nestjs-authentication-module/issues/77).
+By version `1.0.0-alpha.8`, on 30 December 2026, the library had fixed 19 of the 25 and 1 more in
+part. 1 is planned for after `1.0.0`. The other 4 are not its job, or would be a new package. Three examples:
 
 - **G3**, fixed: a refresh token was used up before anybody could check which app sent it.
 - **G18**, fixed: a token check without an audience accepted the tokens of any audience, with no error.
 - **G5**, fixed: one key store could not sign with Ed25519 and RS256, and OpenID Connect needs RS256.
 
 `author` was built on `1.0.0-alpha.3`, with a workaround for each gap that touched it. It now runs on
-`1.0.0-alpha.7`, and most of them are gone. For the 3 gaps that are still open, fully or in part,
+`1.0.0-alpha.8`, and most of them are gone. For the 2 gaps that are still open, fully or in part,
 [a test](apps/server/test/library-gaps.spec.ts) pins what the installed version does. When the library
-changes that, the test fails, and says which workaround can go.
+changes that, the test fails, and says which gap to look at again.
 
 ## What it does
 

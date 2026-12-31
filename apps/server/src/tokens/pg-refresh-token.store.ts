@@ -105,8 +105,8 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
   }
 
   // The three below revoke only families that exist now: a later login makes a new family id.
-  // GAP(G16): the library revokes one token or everything of a subject, and never inside a
-  // transaction of the app. `client` is that of the one that the revocation belongs to.
+  // Revoking by login or by app is up to us: the library keeps both in the session, but has no method
+  // for it. `client` is that of the transaction that the revocation belongs to.
 
   revokeSubject(subject: string, client?: PoolClient): Promise<void> {
     return this.revokeWhere('subject', subject, client);
