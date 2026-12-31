@@ -1,7 +1,8 @@
 import { Body, Controller, Get, NotFoundException, Post, Res, UseGuards } from '@nestjs/common';
-import { ThrottlerGuard } from '@nestjs/throttler';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { Public } from '@mik3dev/nestjs-auth';
 import type { Response } from 'express';
+import { PAGE_LIMIT, pageLimit } from '../http/page-limit.js';
 import { formField } from '../http/params.js';
 import { type SetupErrors, type SetupForm, SetupService } from './setup.service.js';
 
@@ -20,6 +21,8 @@ export class SetupController {
   constructor(private readonly setup: SetupService) {}
 
   @Get()
+  @Throttle(pageLimit('setup', PAGE_LIMIT))
+  @UseGuards(ThrottlerGuard)
   async show(@Res() res: Response): Promise<void> {
     if (!(await this.setup.isOpen())) throw new NotFoundException();
     render(res, {});

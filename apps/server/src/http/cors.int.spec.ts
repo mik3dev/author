@@ -135,6 +135,14 @@ describe('CORS', () => {
     }
   });
 
+  it.each([PATHS[3], PATHS[4]])('lets a browser keep %s only if it may read it', async path => {
+    // Or an app that is registered a moment later would get the refusal again, from the cache.
+    const refused = await send('GET', path, { origin: 'https://not-yet.example' }).expect(200);
+    expect(refused.headers['cache-control']).toBe('no-store');
+    const allowed = await send('GET', path, { origin: spa }).expect(200);
+    expect(allowed.headers['cache-control']).toBe('public, max-age=300');
+  });
+
   it('says that the answer depends on the origin also when there is none', async () => {
     const lookUp = vi.spyOn(server.app.get(AppsRepository), 'isPublicOrigin');
     for (const [path, [method]] of ENDPOINTS) {

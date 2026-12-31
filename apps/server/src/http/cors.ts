@@ -1,4 +1,3 @@
-import type { ExecutionContext } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
 import type { AppsRepository } from '../apps/apps.repository.js';
 
@@ -60,13 +59,21 @@ export function corsFor(apps: Pick<AppsRepository, 'isPublicOrigin'>): Middlewar
 }
 
 /**
- * Whether the page of a site that is no public app asks, by what `corsFor` has answered. Clients that
- * are no browser send no `Origin`.
+ * Which other site makes a browser ask, when one does. `same-site` is another host of our domain.
+ * Undefined for a page of ours, for an address that somebody typed, for a browser extension, and for
+ * clients that are no browser.
  */
-export function isForeignPage(context: ExecutionContext): boolean {
-  const http = context.switchToHttp();
-  const { origin } = http.getRequest<Request>().headers;
-  return (
-    origin !== undefined && !http.getResponse<Response>().hasHeader('Access-Control-Allow-Origin')
-  );
+export function otherSiteOf(headers: Request['headers']): 'cross-site' | 'same-site' | undefined {
+  const site = headers['sec-fetch-site'];
+  return site === 'cross-site' || site === 'same-site' ? site : undefined;
+}
+
+/**
+ * Whether the page of a site that is no public app asks, by what `corsFor` has answered. A browser
+ * sends no `Origin` with an image or a `no-cors` fetch, but it does say that another site asks.
+ * Clients that are no browser send neither header.
+ */
+export function isForeignPage({ headers }: Request, res: Response): boolean {
+  const isPage = headers.origin !== undefined || otherSiteOf(headers) !== undefined;
+  return isPage && !res.hasHeader('Access-Control-Allow-Origin');
 }

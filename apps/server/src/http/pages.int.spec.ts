@@ -59,10 +59,14 @@ describe('pages', () => {
     expect(text).not.toMatch(/<script|<style| style=/);
   });
 
-  it('leaves the public caching of the JWKS alone', async () => {
-    const res = await get('/.well-known/jwks.json').expect(200);
-    expect(res.headers['cache-control']).toBe('public, max-age=300');
-  });
+  it.each(['jwks.json', 'openid-configuration', 'oauth-authorization-server'])(
+    'lets caches keep /.well-known/%s for five minutes',
+    async name => {
+      const res = await get(`/.well-known/${name}`).expect(200);
+      expect(res.headers['cache-control']).toBe('public, max-age=300');
+      expect(res.headers.vary).toContain('Origin'); // or a cache would mix up who may read it
+    },
+  );
 
   it('answers errors with a page or with the constant body, by Accept', async () => {
     const page = await get('/nope-secret')

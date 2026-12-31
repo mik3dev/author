@@ -16,6 +16,7 @@ import {
   signInToNotes,
 } from '../../test/logout.js';
 import { captureLogs } from '../../test/logs.js';
+import { expectPageLimit } from '../../test/page-limit.js';
 import {
   exchange,
   firstTokens,
@@ -66,6 +67,16 @@ const logout = (cookieValue: string | undefined, params: ParamChanges = {}) =>
     .set('origin', server.url)
     .type('form')
     .send(toParams(params).toString());
+
+describe('the limit of /end-session', () => {
+  it('answers one address 600 times per minute, and what other sites cause apart', async () => {
+    await expectPageLimit(server, '10.4.0.2', [
+      ['get', '/end-session'],
+      ['post', '/end-session'],
+      ['post', '/logout'],
+    ]);
+  });
+});
 
 /** An ID token for the app of the scene, made some time ago. */
 async function oldHint({ grant }: Scene, agoMs: number, changes: { sid?: string } = {}) {

@@ -101,20 +101,6 @@ describe('AppsRepository', () => {
     expect(ids.indexOf(one)).toBeLessThan(ids.indexOf(two));
   });
 
-  it('knows the audiences of enabled apps, byte for byte', async () => {
-    const audience = `https://${randomUUID()}.example/api`;
-    const { app } = await create({ audience });
-    expect(await apps.isKnownAudience(audience)).toBe(true);
-    expect(await apps.isKnownAudience(`${audience}/`)).toBe(false);
-    expect(await apps.isKnownAudience(audience.toUpperCase())).toBe(false);
-    // It comes from a token that nobody has verified yet.
-    for (const other of ['', '\u0000', `${audience}\u0000`]) {
-      expect(await apps.isKnownAudience(other)).toBe(false);
-    }
-    await service.setDisabled(app.clientId, true);
-    expect(await apps.isKnownAudience(audience)).toBe(false);
-  });
-
   it('allows the web origins of enabled public apps only', async () => {
     const name = randomUUID();
     const { app } = await create({

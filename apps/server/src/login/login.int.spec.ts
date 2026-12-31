@@ -12,9 +12,11 @@ import {
   openBrowser,
 } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { expectPageLimit } from '../../test/page-limit.js';
 import { setPassword } from '../../test/passwords.js';
 import { newOpaque } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
+import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { MIN_PASSWORD_LENGTH } from '../users/passwords.js';
 
@@ -368,6 +370,19 @@ describe('a temporary password', () => {
   });
 });
 
+describe('the limit of the login pages', () => {
+  it('answers one address 600 times per minute, and what other sites cause apart', async () => {
+    await expectPageLimit(server, '10.4.0.1', [
+      ['get', '/login'],
+      ['get', '/login/password'],
+      ['post', '/login/confirm'],
+    ]);
+    await open().get('/login').expect(200); // another address
+    const account = await addAccount(server);
+    await login(open(), account).set('x-forwarded-for', '10.4.0.1').expect(303); // its own limits
+  });
+});
+
 describe('/login/password', () => {
   it('makes a user with a temporary password change it before anything else', async () => {
     const { account, browser } = await withTemporaryPassword();
@@ -395,6 +410,22 @@ describe('/login/password', () => {
     expect(await sessionsOf(account)).toHaveLength(1);
     await changePassword(other, 'yet another passphrase').expect(303).expect('location', '/login');
     await login(open(), { ...account, password: NEW_PASSWORD }).expect(303);
+  });
+
+  it('keeps the temporary password when the sessions cannot be ended', async () => {
+    const { account, browser } = await withTemporaryPassword();
+    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(Logger.prototype, 'log');
+    // It fails in the transaction it was given, or else in one of its own.
+    vi.spyOn(PgRefreshTokenStore.prototype, 'revokeSubject').mockRejectedValueOnce(
+      new Error('database gone'),
+    );
+    await changePassword(browser, NEW_PASSWORD).expect(500);
+    expect(await users.findById(account.id)).toMatchObject({ mustChangePassword: true });
+    expect(await sessionsOf(account)).toMatchObject([{ restricted: true }]);
+    expect(log.mock.calls.join()).not.toContain('password.changed');
+    await changePassword(browser, NEW_PASSWORD).expect(303); // and the form may be sent again
+    expect(log.mock.calls.join()).toContain('password.changed');
   });
 
   it('says how long the password must be', async () => {

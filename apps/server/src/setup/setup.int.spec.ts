@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addApp, authorizeUrl } from '../../test/apps.js';
 import { addAccount, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { expectPageLimit } from '../../test/page-limit.js';
 import { MIN_PASSWORD_LENGTH } from '../users/passwords.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { SetupService } from './setup.service.js';
@@ -213,6 +214,12 @@ describe('/setup', () => {
       .expect('content-type', /text\/html/);
     expect(res.text).toContain('Request refused');
     expect(await userRows()).toEqual([]);
+  });
+
+  it('answers one address 600 times per minute, and what other sites cause apart', async () => {
+    await open();
+    await expectPageLimit(server, '10.9.9.8', [['get', '/setup']]);
+    await post('/setup', { code: 'wrong' }, '10.9.9.8').expect(400); // with a limit of its own
   });
 
   it('allows 5 posts per minute per address', async () => {

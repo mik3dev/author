@@ -158,20 +158,26 @@ export class UsersRepository {
 
   /**
    * Replaces a temporary password by the user's own. `credentialHash` is the one that the restricted
-   * session was opened with: false when that password is not the current one any more.
+   * session was opened with: false, with nothing done, when that password is not the current one any
+   * more. Otherwise `also` runs with it.
    */
   async replaceTemporaryPassword(
     id: string,
     credentialHash: string,
     hash: string,
+    also?: WithChange,
   ): Promise<boolean> {
-    const { rowCount } = await this.pool.query(
-      `UPDATE users SET password_hash = $3, must_change_password = false, temporary_until = NULL
-       WHERE id = $1 AND must_change_password
-         AND encode(sha256(convert_to(password_hash, 'UTF8')), 'hex') = $2`,
-      [id, credentialHash, hash],
-    );
-    return rowCount === 1;
+    return inTransaction(this.pool, async client => {
+      const { rowCount } = await client.query(
+        `UPDATE users SET password_hash = $3, must_change_password = false, temporary_until = NULL
+         WHERE id = $1 AND must_change_password
+           AND encode(sha256(convert_to(password_hash, 'UTF8')), 'hex') = $2`,
+        [id, credentialHash, hash],
+      );
+      if (rowCount !== 1) return false;
+      await also?.(client);
+      return true;
+    });
   }
 
   setDisabled(id: string, disabled: boolean, also?: WithChange): Promise<'ok' | 'last-admin'> {

@@ -1,5 +1,6 @@
 import { EnvelopeError } from '@mik3dev/auth-envelope';
-import { Controller, Get, Inject, Post, Redirect, Req, Res } from '@nestjs/common';
+import { Controller, Get, Inject, Post, Redirect, Req, Res, UseGuards } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { Public } from '@mik3dev/nestjs-auth';
 import { ENVELOPE, type Envelope } from '@mik3dev/nestjs-auth/envelope';
 import type { Request, Response } from 'express';
@@ -16,6 +17,7 @@ import { claimedAudience, verifyForKnownAudience } from '../tokens/known-audienc
 import { UsersRepository } from '../users/users.repository.js';
 import { CrossSite } from './csrf.guard.js';
 import { PageException } from './error-pages.filter.js';
+import { PAGE_LIMIT, pageLimit } from './page-limit.js';
 import { paramsOf } from './params.js';
 
 /** What a valid `id_token_hint` says. */
@@ -72,6 +74,8 @@ const returnUrl = ({ redirectUri, state }: LogoutRequest): string | undefined =>
 
 /** Where apps send browsers to sign out (OpenID Connect RP-Initiated Logout 1.0). */
 @Public()
+@Throttle(pageLimit('end-session', PAGE_LIMIT))
+@UseGuards(ThrottlerGuard)
 @Controller()
 export class EndSessionController {
   constructor(
