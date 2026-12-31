@@ -3,7 +3,6 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { PG_POOL } from '../db/pool.js';
 import type { OAuthClient } from '../oauth/client.js';
-import { isAudience } from './app-input.js';
 
 export interface AppRecord extends OAuthClient {
   name: string;
@@ -62,14 +61,15 @@ export class AppsRepository {
     return rows;
   }
 
-  /** Whether it is the audience of an enabled app. */
-  async isKnownAudience(aud: string): Promise<boolean> {
-    return isAudience(aud) && this.exists('audience = $1', aud);
-  }
-
   /** Whether an enabled public app has a redirect URI at this origin. */
   async isPublicOrigin(origin: string): Promise<boolean> {
-    return isOrigin(origin) && this.exists(`type = 'public' AND $1 = ANY(cors_origins)`, origin);
+    if (!isOrigin(origin)) return false;
+    const { rows } = await this.pool.query<{ found: boolean }>(
+      `SELECT EXISTS (SELECT FROM apps
+         WHERE NOT disabled AND type = 'public' AND $1 = ANY(cors_origins)) AS found`,
+      [origin],
+    );
+    return rows[0]?.found === true;
   }
 
   private async select(
@@ -83,13 +83,5 @@ export class AppsRepository {
       [id],
     );
     return rows[0];
-  }
-
-  private async exists(condition: string, value: string): Promise<boolean> {
-    const { rows } = await this.pool.query<{ found: boolean }>(
-      `SELECT EXISTS (SELECT FROM apps WHERE NOT disabled AND ${condition}) AS found`,
-      [value],
-    );
-    return rows[0]?.found === true;
   }
 }

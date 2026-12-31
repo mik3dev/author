@@ -3,6 +3,7 @@ import { AuthenticationService } from '@mik3dev/nestjs-auth';
 import * as oidc from 'openid-client';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { appInput, editApp } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import {
   clientCredentials,
@@ -228,6 +229,29 @@ describe('/userinfo', () => {
       const error = /error="(\w+)"/.exec(challenge)?.[1] ?? 'invalid_request';
       expect(res.body).toEqual({ error });
     }
+  });
+
+  it('refuses the old audience of an app, also when another app has it now', async () => {
+    const audience = `https://${randomUUID()}.example`;
+    const { scene, token } = await signedIn(['openid'], audience);
+    await userinfo(bearer(token)).expect(200);
+    const service = server.app.get(AppsService);
+    await editApp(service, scene.app.clientId, appInput({ audience: API }));
+    const other = await signedIn(['openid'], audience);
+    await userinfo(bearer(other.token)).expect(200);
+    await userinfo(bearer(token)).expect(401);
+    await userinfo(bearer(await issue(scene, API))).expect(200);
+    await userinfo(bearer(await issue(scene, null))).expect(401); // the issuer: not its audience
+  });
+
+  it('asks the database nothing about a token that we did not sign', async () => {
+    const { token } = await signedIn(['openid'], API);
+    await userinfo(bearer(token)).expect(200); // and the keys are in memory
+    const [header, claims, signature] = token.split('.');
+    const forged = [header, claims, `${signature!.slice(0, -4)}AAAA`].join('.');
+    const queries = [vi.spyOn(server.pool, 'query'), vi.spyOn(server.pool, 'connect')];
+    await userinfo(bearer(forged)).expect(401);
+    for (const query of queries) expect(query).not.toHaveBeenCalled();
   });
 
   it('refuses a token once it has expired', async () => {
