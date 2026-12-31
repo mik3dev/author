@@ -81,7 +81,7 @@ installs the library from npm, like any other user.
 
 [The table of gaps](docs/library-gaps.md) has 25 rows, each with its evidence and its outcome. 21 were
 reported to the library, in the issues [#48](https://github.com/mik3dev/nestjs-authentication-module/issues/48) to [#55](https://github.com/mik3dev/nestjs-authentication-module/issues/55), [#65](https://github.com/mik3dev/nestjs-authentication-module/issues/65), [#66](https://github.com/mik3dev/nestjs-authentication-module/issues/66), [#70](https://github.com/mik3dev/nestjs-authentication-module/issues/70) and [#77](https://github.com/mik3dev/nestjs-authentication-module/issues/77).
-By version `1.0.0-alpha.8`, on 30 December 2026, the library had fixed 19 of the 25 and 1 more in
+By version `1.0.0-alpha.9`, on 31 December 2026, the library had fixed 19 of the 25 and 1 more in
 part. 1 is planned for after `1.0.0`. The other 4 are not its job, or would be a new package. Three examples:
 
 - **G3**, fixed: a refresh token was used up before anybody could check which app sent it.
@@ -89,7 +89,7 @@ part. 1 is planned for after `1.0.0`. The other 4 are not its job, or would be a
 - **G5**, fixed: one key store could not sign with Ed25519 and RS256, and OpenID Connect needs RS256.
 
 `author` was built on `1.0.0-alpha.3`, with a workaround for each gap that touched it. It now runs on
-`1.0.0-alpha.8`, and most of them are gone. For the 2 gaps that are still open, fully or in part,
+`1.0.0-alpha.9`, and most of them are gone. For the 2 gaps that are still open, fully or in part,
 [a test](apps/server/test/library-gaps.spec.ts) pins what the installed version does. When the library
 changes that, the test fails, and says which gap to look at again.
 

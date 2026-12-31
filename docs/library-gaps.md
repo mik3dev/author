@@ -2,9 +2,9 @@
 
 Gaps found in `@mik3dev/*` while building `author`. The criteria and the process are in section 5 of the [design](superpowers/specs/2026-12-26-author-v1-design.md).
 
-G1 to G24 were found with `1.0.0-alpha.3`, by reading the library's source and types and by using it. G25 came with the upgrade to `1.0.0-alpha.6`. `author` runs on `1.0.0-alpha.8` now. **Evidence** describes the version in which the gap was found.
+G1 to G24 were found with `1.0.0-alpha.3`, by reading the library's source and types and by using it. G25 came with the upgrade to `1.0.0-alpha.6`. `author` runs on `1.0.0-alpha.9` now. **Evidence** describes the version in which the gap was found.
 
-**Evidence test** names the test that pins what the installed version does while a gap is open. When the library closes the gap, the test fails, and it goes away with the workaround: that is *removed* in the table. **Outcome** says whether it is fixed in the library, planned, or declared not the library's job (with the reason). *Proposed* means that nobody has decided it yet. It was checked on 30 December 2026 in the published packages, up to `1.0.0-alpha.8`.
+**Evidence test** names the test that pins what the installed version does while a gap is open. When the library closes the gap, the test fails, and it goes away with the workaround: that is *removed* in the table. **Outcome** says whether it is fixed in the library, planned, or declared not the library's job (with the reason). *Proposed* means that nobody has decided it yet. It was checked on 31 December 2026 in the published packages, up to `1.0.0-alpha.9`.
 
 | Id | Gap | Evidence | Goes to | Workaround in `author` | Evidence test | Outcome |
 |---|---|---|---|---|---|---|
