@@ -254,6 +254,21 @@ describe('/userinfo', () => {
     for (const query of queries) expect(query).not.toHaveBeenCalled();
   });
 
+  it('answers one address 1200 times per minute, and the pages of other sites apart', async () => {
+    const ask = async (origin?: string) => {
+      const from = { 'x-forwarded-for': '10.4.0.3', ...(origin !== undefined && { origin }) };
+      return (await userinfo(from)).status;
+    };
+    for (const origin of ['https://evil.example', undefined]) {
+      for (let sent = 0; sent < 1200; sent += 100) {
+        const turn = Array.from({ length: 100 }, () => ask(origin));
+        expect(await Promise.all(turn)).not.toContain(429);
+      }
+      expect(await ask(origin)).toBe(429);
+    }
+    await userinfo({}).expect(401); // another address
+  });
+
   it('refuses a token once it has expired', async () => {
     const { token } = await signedIn();
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 301_000 });

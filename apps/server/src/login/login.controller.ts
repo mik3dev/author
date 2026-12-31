@@ -10,11 +10,13 @@ import {
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { Public } from '@mik3dev/nestjs-auth';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import type { Request, Response } from 'express';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { logEvent } from '../events.js';
+import { PAGE_LIMIT, pageLimit } from '../http/page-limit.js';
 import { formField } from '../http/params.js';
 import { nextStep } from '../oauth/authorize-request.js';
 import { sha256Hex } from '../opaque.js';
@@ -43,6 +45,9 @@ const NOTICES = new Map([['admin-created', 'Administrator created. Sign in to co
 // 32 random bytes in base64url, like every opaque value of this server.
 const REQUEST_ID = /^[A-Za-z0-9_-]{43}$/;
 
+// What takes no password. The forms with one have the limits of LoginThrottlerGuard.
+const LOGIN_PAGES = pageLimit('login', PAGE_LIMIT);
+
 /** The authorization request that a login belongs to. */
 type Pending = PendingRequest & { id: string };
 
@@ -70,6 +75,8 @@ export class LoginController {
   ) {}
 
   @Get()
+  @Throttle(LOGIN_PAGES)
+  @UseGuards(ThrottlerGuard)
   async show(@Req() req: Request, @Query() query: object, @Res() res: Response): Promise<void> {
     const pending = await this.pendingOf(query);
     const session = await this.sso.find(readSsoCookie(req, this.config));
@@ -111,8 +118,10 @@ export class LoginController {
     await this.finish(res, pending, session, user.isAdmin);
   }
 
-  /** Yes to a native app, from a user who is signed in. No password, so no limits of a login. */
+  /** Yes to a native app, from a user who is signed in. No password, so not the limits of a login. */
   @Post('confirm')
+  @Throttle(LOGIN_PAGES)
+  @UseGuards(ThrottlerGuard)
   async confirm(
     @Req() req: Request,
     @Body() body: object = {},
@@ -126,6 +135,8 @@ export class LoginController {
   }
 
   @Get('password')
+  @Throttle(LOGIN_PAGES)
+  @UseGuards(ThrottlerGuard)
   async showPassword(
     @Req() req: Request,
     @Query() query: object,

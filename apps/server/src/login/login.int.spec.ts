@@ -12,6 +12,7 @@ import {
   openBrowser,
 } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { expectPageLimit } from '../../test/page-limit.js';
 import { setPassword } from '../../test/passwords.js';
 import { newOpaque } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
@@ -366,6 +367,24 @@ describe('a temporary password', () => {
     ]);
     later(100 * WEEK);
     await login(open(), account).expect(303).expect('location', '/login/password');
+  });
+});
+
+describe('the limit of the login pages', () => {
+  it('answers one address 600 times per minute, and embedded requests apart', async () => {
+    await expectPageLimit(server, '10.4.0.1', [
+      ['get', '/login'],
+      ['get', '/login/password'],
+      ['post', '/login/confirm'],
+    ]);
+    await open().get('/login').expect(200); // another address
+  });
+
+  it('is not that of the form with the password', async () => {
+    const account = await addAccount(server);
+    const browser = open();
+    for (let i = 0; i < 25; i++) await browser.get('/login').expect(200);
+    await login(browser, account).expect(303);
   });
 });
 

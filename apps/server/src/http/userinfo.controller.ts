@@ -8,12 +8,15 @@ import {
   Post,
   Req,
   UseFilters,
+  UseGuards,
 } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { fromBearerHeader, Public } from '@mik3dev/nestjs-auth';
 import type { Request, Response } from 'express';
 import { AccessTokens } from '../tokens/known-audience.js';
 import { type User, UsersRepository } from '../users/users.repository.js';
 import { CrossSite } from './csrf.guard.js';
+import { TOKEN_LIMIT } from './token.controller.js';
 
 interface UserInfo {
   sub: string;
@@ -59,6 +62,8 @@ const userInfoOf = ({ id, name, email }: User, scope: readonly string[]): UserIn
 
 /** Who the user of an access token is, as they are now. */
 @Public()
+@Throttle(TOKEN_LIMIT)
+@UseGuards(ThrottlerGuard)
 @Controller('userinfo')
 @UseFilters(BearerErrorFilter)
 export class UserinfoController {

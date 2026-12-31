@@ -1,13 +1,4 @@
-import {
-  Controller,
-  type ExecutionContext,
-  Get,
-  Inject,
-  Post,
-  Req,
-  Res,
-  UseGuards,
-} from '@nestjs/common';
+import { Controller, Get, Inject, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { Public } from '@mik3dev/nestjs-auth';
 import type { Request, Response } from 'express';
@@ -18,39 +9,15 @@ import { authorizationResponseUrl, validateAuthorizeRequest } from '../oauth/aut
 import type { OAuthClient } from '../oauth/client.js';
 import { CrossSite } from './csrf.guard.js';
 import { PageException } from './error-pages.filter.js';
+import { pageLimit } from './page-limit.js';
 import { paramsOf } from './params.js';
-
-/**
- * Whether a browser asks without anybody going there: for an image, a frame or a script's request
- * inside a page, or for a page that it prefetches. Such a page may be anybody's. Clients that are no
- * browser do not say.
- */
-function isEmbedded(context: ExecutionContext): boolean {
-  const { headers } = context.switchToHttp().getRequest<Request>();
-  const destination = headers['sec-fetch-dest'];
-  if (headers['sec-purpose'] !== undefined) return true; // the destination of a prefetch is `document`
-  return destination !== undefined && destination !== 'document';
-}
-
-// Per address, because every request stores a row. One budget for both methods: the default key has
-// the name of the handler. And another for embedded requests, or a page of 60 images pointing here
-// would keep everybody at the address of its reader from signing in. They are not refused: an app
-// that asks with `prompt=none` in a hidden frame gets its `login_required` that way.
-const AUTHORIZE_LIMIT = {
-  default: {
-    limit: 60,
-    ttl: 60_000,
-    generateKey: (context: ExecutionContext, address: string) =>
-      `authorize-${isEmbedded(context) ? 'embedded-' : ''}${address}`,
-  },
-};
 
 /**
  * Where apps send browsers to sign in. It never looks at the session: a POST from another site does
  * not carry its cookie, so the login page does.
  */
 @Public()
-@Throttle(AUTHORIZE_LIMIT)
+@Throttle(pageLimit('authorize', 60)) // because every request stores a row
 @UseGuards(ThrottlerGuard)
 @Controller('authorize')
 export class AuthorizeController {
