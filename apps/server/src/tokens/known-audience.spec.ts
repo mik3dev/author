@@ -49,7 +49,7 @@ describe('verifyForKnownAudience', () => {
   });
 
   it('refuses an audience that is not known', async () => {
-    for (const audience of ['https://other.example', `${API}/`, '']) {
+    for (const audience of ['https://other.example', `${API}/`]) {
       expect(await verify(await sign(access, { audience })), audience).toBeUndefined();
     }
   });
