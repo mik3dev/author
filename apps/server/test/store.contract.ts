@@ -5,7 +5,7 @@ import type {
 } from '@mik3dev/nestjs-auth';
 import { describe, expect, it } from 'vitest';
 
-// Copied from the library example's `src/storage/store.contract.ts` (1.0.0-alpha.6), without the
+// Copied from the library example's `src/storage/store.contract.ts` (1.0.0-alpha.9), without the
 // users part, and with a login id that is a uuid, like every one of this server.
 
 const T0 = 1_800_000_000_000;
@@ -174,6 +174,15 @@ export function refreshTokenStoreContract(make: () => Promise<RefreshTokenStore>
       expect(await store.consume(used.tokenHash, now)).toEqual(reused);
       await store.revokeFamily(used.familyId);
       expect(await store.consume(used.tokenHash, now)).toEqual({ status: 'invalid' });
+    });
+
+    it('refuses to save a token with a non-finite expiresAt', async () => {
+      const store = await make();
+      for (const expiresAt of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        await expect(store.save(record({ expiresAt }))).rejects.toThrow(
+          'expiresAt must be a finite number',
+        );
+      }
     });
 
     it('does not burn a token on a non-finite clock', async () => {
