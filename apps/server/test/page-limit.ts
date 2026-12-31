@@ -12,6 +12,7 @@ const TURN = 100;
 const SOURCES = {
   embedded: { 'sec-fetch-dest': 'image', 'sec-fetch-site': 'cross-site' },
   'led there by another site': { 'sec-fetch-dest': 'document', 'sec-fetch-site': 'cross-site' },
+  'led there by a sibling site': { 'sec-fetch-dest': 'document', 'sec-fetch-site': 'same-site' },
   'our own page': { 'sec-fetch-dest': 'document', 'sec-fetch-site': 'same-origin' },
 };
 

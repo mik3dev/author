@@ -59,11 +59,21 @@ export function corsFor(apps: Pick<AppsRepository, 'isPublicOrigin'>): Middlewar
 }
 
 /**
+ * Which other site makes a browser ask, when one does. `same-site` is another host of our domain.
+ * Undefined for a page of ours, for an address that somebody typed, for a browser extension, and for
+ * clients that are no browser.
+ */
+export function otherSiteOf(headers: Request['headers']): 'cross-site' | 'same-site' | undefined {
+  const site = headers['sec-fetch-site'];
+  return site === 'cross-site' || site === 'same-site' ? site : undefined;
+}
+
+/**
  * Whether the page of a site that is no public app asks, by what `corsFor` has answered. A browser
- * sends no `Origin` with an image or a `no-cors` fetch, but it does say that it is one. Clients that
- * are no browser send neither header.
+ * sends no `Origin` with an image or a `no-cors` fetch, but it does say that another site asks.
+ * Clients that are no browser send neither header.
  */
 export function isForeignPage({ headers }: Request, res: Response): boolean {
-  const isBrowser = headers.origin !== undefined || headers['sec-fetch-site'] !== undefined;
-  return isBrowser && !res.hasHeader('Access-Control-Allow-Origin');
+  const isPage = headers.origin !== undefined || otherSiteOf(headers) !== undefined;
+  return isPage && !res.hasHeader('Access-Control-Allow-Origin');
 }

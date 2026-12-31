@@ -1,18 +1,19 @@
 import type { ExecutionContext } from '@nestjs/common';
 import type { ThrottlerOptions } from '@nestjs/throttler';
 import type { Request } from 'express';
+import { otherSiteOf } from './cors.js';
 
 /**
  * Who makes a browser ask. `embedded`: a page that has us as an image or a frame, or that fetches or
- * prefetches us. `cross-site`: a page of another site sends the browser here, and it can do so in a
- * loop without anybody clicking. Empty for a page of ours, for an address that somebody typed, and
- * for clients that are no browser.
+ * prefetches us. Another site: a page of it sends the browser here, and it can do so in a loop
+ * without anybody clicking. Empty for the rest.
  */
-function sourceOf({ headers }: Request): 'embedded-' | 'cross-site-' | '' {
+function sourceOf({ headers }: Request): string {
   if (headers['sec-purpose'] !== undefined) return 'embedded-'; // its destination is `document`
   const destination = headers['sec-fetch-dest'];
   if (destination !== undefined && destination !== 'document') return 'embedded-';
-  return headers['sec-fetch-site'] === 'cross-site' ? 'cross-site-' : '';
+  const site = otherSiteOf(headers);
+  return site === undefined ? '' : `${site}-`;
 }
 
 /**
@@ -23,7 +24,7 @@ function sourceOf({ headers }: Request): 'embedded-' | 'cross-site-' | '' {
  * that way.
  *
  * Known limit: a login or a logout that starts in an app also comes from another site, so such a page
- * can still hold those up while it is open. It cannot do that to the pages opened here.
+ * can still hold those up. It cannot do that to the pages opened here.
  */
 export const pageLimit = (
   name: string,

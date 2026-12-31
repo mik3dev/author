@@ -319,8 +319,8 @@ database and a new KEK, where you create the users and the apps again.
   in, to sign out and to set up take 600 requests a minute each, and `/token`, `/revoke` and
   `/userinfo` 1200 each. An IPv6 address counts by its /56.
 - A web page that somebody at your address has open can use up what other sites may ask for, and hold
-  up the logins and logouts that start in an app until it is closed. The pages of `author` itself,
-  opened directly, go on.
+  up the logins and logouts that start in an app, until a minute after it is closed. The pages of
+  `author` itself, opened directly, go on.
 - At most 50 logins are checked or wait at a time, and the next one gets “The server is busy”. About
   70 networks at once (more on a faster computer), or one customer with an IPv6 /48, can keep all the
   places taken.
