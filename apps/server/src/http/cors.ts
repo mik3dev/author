@@ -1,4 +1,3 @@
-import type { ExecutionContext } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
 import type { AppsRepository } from '../apps/apps.repository.js';
 
@@ -60,13 +59,11 @@ export function corsFor(apps: Pick<AppsRepository, 'isPublicOrigin'>): Middlewar
 }
 
 /**
- * Whether the page of a site that is no public app asks, by what `corsFor` has answered. Clients that
- * are no browser send no `Origin`.
+ * Whether the page of a site that is no public app asks, by what `corsFor` has answered. A browser
+ * sends no `Origin` with an image or a `no-cors` fetch, but it does say that it is one. Clients that
+ * are no browser send neither header.
  */
-export function isForeignPage(context: ExecutionContext): boolean {
-  const http = context.switchToHttp();
-  const { origin } = http.getRequest<Request>().headers;
-  return (
-    origin !== undefined && !http.getResponse<Response>().hasHeader('Access-Control-Allow-Origin')
-  );
+export function isForeignPage({ headers }: Request, res: Response): boolean {
+  const isBrowser = headers.origin !== undefined || headers['sec-fetch-site'] !== undefined;
+  return isBrowser && !res.hasHeader('Access-Control-Allow-Origin');
 }

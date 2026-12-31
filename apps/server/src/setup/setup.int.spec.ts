@@ -216,7 +216,7 @@ describe('/setup', () => {
     expect(await userRows()).toEqual([]);
   });
 
-  it('answers one address 600 times per minute, and embedded requests apart', async () => {
+  it('answers one address 600 times per minute, and what other sites cause apart', async () => {
     await open();
     await expectPageLimit(server, '10.9.9.8', [['get', '/setup']]);
     await post('/setup', { code: 'wrong' }, '10.9.9.8').expect(400); // with a limit of its own

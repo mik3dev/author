@@ -371,20 +371,15 @@ describe('a temporary password', () => {
 });
 
 describe('the limit of the login pages', () => {
-  it('answers one address 600 times per minute, and embedded requests apart', async () => {
+  it('answers one address 600 times per minute, and what other sites cause apart', async () => {
     await expectPageLimit(server, '10.4.0.1', [
       ['get', '/login'],
       ['get', '/login/password'],
       ['post', '/login/confirm'],
     ]);
     await open().get('/login').expect(200); // another address
-  });
-
-  it('is not that of the form with the password', async () => {
     const account = await addAccount(server);
-    const browser = open();
-    for (let i = 0; i < 25; i++) await browser.get('/login').expect(200);
-    await login(browser, account).expect(303);
+    await login(open(), account).set('x-forwarded-for', '10.4.0.1').expect(303); // its own limits
   });
 });
 

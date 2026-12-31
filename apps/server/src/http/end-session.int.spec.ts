@@ -69,7 +69,7 @@ const logout = (cookieValue: string | undefined, params: ParamChanges = {}) =>
     .send(toParams(params).toString());
 
 describe('the limit of /end-session', () => {
-  it('answers one address 600 times per minute, and embedded requests apart', async () => {
+  it('answers one address 600 times per minute, and what other sites cause apart', async () => {
     await expectPageLimit(server, '10.4.0.2', [
       ['get', '/end-session'],
       ['post', '/end-session'],

@@ -255,16 +255,17 @@ describe('/userinfo', () => {
   });
 
   it('answers one address 1200 times per minute, and the pages of other sites apart', async () => {
-    const ask = async (origin?: string) => {
-      const from = { 'x-forwarded-for': '10.4.0.3', ...(origin !== undefined && { origin }) };
-      return (await userinfo(from)).status;
-    };
-    for (const origin of ['https://evil.example', undefined]) {
+    const ask = async (headers: Record<string, string>) =>
+      (await userinfo({ 'x-forwarded-for': '10.4.0.3', ...headers })).status;
+    // An image, or a `no-cors` fetch: a browser sends no `Origin` with it.
+    const image = { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'image' };
+    for (const headers of [image, {}]) {
       for (let sent = 0; sent < 1200; sent += 100) {
-        const turn = Array.from({ length: 100 }, () => ask(origin));
+        const turn = Array.from({ length: 100 }, () => ask(headers));
         expect(await Promise.all(turn)).not.toContain(429);
       }
-      expect(await ask(origin)).toBe(429);
+      expect(await ask(headers)).toBe(429);
+      expect(await ask({ origin: 'https://evil.example' })).toBe(429); // the same as the image
     }
     await userinfo({}).expect(401); // another address
   });

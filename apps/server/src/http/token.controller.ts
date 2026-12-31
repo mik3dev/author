@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { Public } from '@mik3dev/nestjs-auth';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { AppRecord } from '../apps/apps.repository.js';
 import { AppsService } from '../apps/apps.service.js';
 import { logEvent } from '../events.js';
@@ -44,8 +44,11 @@ export const TOKEN_LIMIT = {
   default: {
     limit: 1200,
     ttl: 60_000,
-    generateKey: (context: ExecutionContext, address: string) =>
-      `${context.getClass().name}-${isForeignPage(context) ? 'foreign-' : ''}${address}`,
+    generateKey: (context: ExecutionContext, address: string) => {
+      const http = context.switchToHttp();
+      const isForeign = isForeignPage(http.getRequest<Request>(), http.getResponse<Response>());
+      return `${context.getClass().name}-${isForeign ? 'foreign-' : ''}${address}`;
+    },
   },
 };
 
