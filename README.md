@@ -167,7 +167,8 @@ The comments at the top of [compose.yaml](compose.yaml) say what to change. In s
 - **HTTPS.** Put a reverse proxy in front, and set `AUTHOR_ISSUER` to the public `https://` address.
   The server does not start with an `http` issuer, except on localhost.
 - **HSTS and health.** `author` does not send the HSTS header, so let the proxy do it. `/healthz`
-  answers 200 while Postgres answers, and 503 when it does not.
+  answers 200 while Postgres answers, and 503 when it does not. It has no rate limit and asks Postgres
+  every time, so do not let the proxy pass it on to the internet.
 - **`TRUST_PROXY_HOPS`** is the number of proxies in front. With 0 behind a proxy, all visitors share
   one address, and one limit of 30 logins a minute. With a number too high, a visitor can choose the
   address that the limits see.
@@ -193,6 +194,9 @@ The comments at the top of [compose.yaml](compose.yaml) say what to change. In s
 - **Passwords** have 15 to 64 characters. No digits or symbols are asked for.
 - **The log holds personal data.** `login.succeeded` and `login.failed` have the address of the
   client and, when it is known, the id of the user. The email that was typed is never logged.
+- **TLS to Postgres.** The connection is not encrypted unless `DATABASE_URL` asks for it. If Postgres
+  is on another machine, add `?sslmode=verify-full`, and `&sslrootcert=/path/to/ca.pem` when its
+  certificate is from a private CA.
 - **PgBouncer** refuses the connection, because it does not know the parameter `statement_timeout`
   that the server sends. Add it to `ignore_startup_parameters`. Then nobody applies that time limit,
   so set it in Postgres: `ALTER ROLE author SET statement_timeout = '10s'`. The migrations and the
@@ -299,6 +303,8 @@ database and a new KEK, where you create the users and the apps again.
 ## Known limits
 
 - There is no MFA, sign-up, password reset by email or consent screen, and only one organization.
+- `prompt=consent` is ignored: there is nothing to ask. OpenID Connect wants the error
+  `consent_required` then, but some clients always send that value, and they could not sign in.
 - Nobody can change their own password, except a temporary one: an administrator has to reset it.
 - The name and email of a user cannot be changed. Users cannot be deleted, only disabled.
 - Every user can sign in to every app.
@@ -309,8 +315,9 @@ database and a new KEK, where you create the users and the apps again.
   somebody at your own address, or at some 20 others, can keep you from signing in for as long as
   they go on. Sessions that are open go on.
 - Everybody behind one address, such as an office, shares 30 logins a minute, right or wrong, and 60
-  requests a minute to `/authorize`: one for each time that an app asks for a login. An IPv6 address
-  counts by its /56.
+  requests a minute to `/authorize`: one for each time that an app asks for a login. The pages to sign
+  in, to sign out and to set up take 600 requests a minute each, and `/token`, `/revoke` and
+  `/userinfo` 1200 each. An IPv6 address counts by its /56.
 - At most 50 logins are checked or wait at a time, and the next one gets “The server is busy”. About
   70 networks at once (more on a faster computer), or one customer with an IPv6 /48, can keep all the
   places taken.
