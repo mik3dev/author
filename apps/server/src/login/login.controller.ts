@@ -291,11 +291,14 @@ export class LoginController {
     password: string,
   ): Promise<SsoSession | undefined> {
     const passwordHash = await this.passwords.hash(password);
-    if (!(await this.users.replaceTemporaryPassword(userId, credentialHash, passwordHash))) {
-      return undefined;
-    }
+    const replaced = await this.users.replaceTemporaryPassword(
+      userId,
+      credentialHash,
+      passwordHash,
+      client => this.sso.endAllForUser(userId, client),
+    );
+    if (!replaced) return undefined;
     logEvent('password.changed', { userId });
-    await this.sso.endAllForUser(userId);
     return this.startSession(req, res, { id: userId, passwordHash, mustChangePassword: false });
   }
 

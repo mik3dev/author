@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setPassword } from '../../test/passwords.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { sha256Hex } from '../opaque.js';
-import { parseEmail, type User, UsersRepository } from './users.repository.js';
+import { parseEmail, type User, UsersRepository, type WithChange } from './users.repository.js';
 
 const db = usePgTestDb();
 
@@ -118,6 +118,22 @@ describe('UsersRepository', () => {
       passwordHash: 'own',
       mustChangePassword: false,
     });
+  });
+
+  it('replaces a temporary password together with what goes with it, or not at all', async () => {
+    const { id } = await add('ada@example.com');
+    await setPassword(pool, id, 'temporary', true);
+    const replace = (temporary: string, also: WithChange) =>
+      users.replaceTemporaryPassword(id, sha256Hex(temporary), 'own', also);
+    const gone = new Error('database gone');
+    await expect(replace('temporary', () => Promise.reject(gone))).rejects.toBe(gone);
+    const kept = { passwordHash: 'temporary', mustChangePassword: true };
+    expect(await users.findById(id)).toMatchObject(kept);
+    const also = vi.fn(async () => {});
+    expect(await replace('another', also)).toBe(false);
+    expect(also).not.toHaveBeenCalled();
+    expect(await replace('temporary', also)).toBe(true);
+    expect(also).toHaveBeenCalledOnce();
   });
 
   it('knows whether there is an admin', async () => {
