@@ -13,12 +13,13 @@ import {
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import type { Response } from 'express';
 import type { PoolClient } from 'pg';
+import type { Action } from '../audit/audit-event.js';
+import { recordEvent } from '../audit/record.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { logEvent } from '../events.js';
 import { PageException } from '../http/error-pages.filter.js';
 import { formField } from '../http/params.js';
 import { newOpaque } from '../opaque.js';
-import type { AdminRequest } from '../sso/admin.guard.js';
+import { actorOf, type AdminRequest } from '../sso/admin.guard.js';
 import { setSsoCookie } from '../sso/cookie.js';
 import { type KeptSession, SsoService } from '../sso/sso.service.js';
 import { type User, UsersRepository } from '../users/users.repository.js';
@@ -52,14 +53,18 @@ const NOTICES = new Map([
 ]);
 
 /** The value of the admin form's button, and what it does. */
-const ADMIN = new Map([
+const ADMIN = new Map<string, { isAdmin: boolean; action: Action; notice: string }>([
   ['grant', { isAdmin: true, action: 'user.grant-admin', notice: 'granted' }],
   ['revoke', { isAdmin: false, action: 'user.revoke-admin', notice: 'revoked' }],
 ]);
 
-/** Never emails, names or passwords. */
-const audit = ({ admin }: AdminRequest, action: string, userId: string): void =>
-  logEvent('admin.action', { action, userId, adminId: admin.id });
+/** The event of a change, in its transaction. Never emails, names or passwords. */
+const record = (
+  client: PoolClient,
+  req: AdminRequest,
+  action: Action,
+  { id }: Pick<User, 'id'>,
+): Promise<void> => recordEvent(client, { ...actorOf(req), action, userId: id });
 
 function newPage(
   res: Response,
@@ -115,14 +120,11 @@ export class UsersController {
     const parsed = parseUser(typed);
     if (!parsed.ok) return refuse(400, parsed.errors);
     const { password, passwordHash } = await this.temporaryPassword();
-    const user = await this.users.create({
-      ...parsed.value,
-      passwordHash,
-      isAdmin: false,
-      mustChangePassword: true,
-    });
+    const input = { ...parsed.value, passwordHash, isAdmin: false, mustChangePassword: true };
+    const user = await this.users.create(input, (client, created) =>
+      record(client, req, 'user.create', created),
+    );
     if (user === 'duplicate') return refuse(409, EMAIL_IN_USE, EMAIL_IN_USE_LEAD);
-    audit(req, 'user.create', user.id);
     const page = { title: 'User created', notice: 'User created.', password };
     detailPage(pushUrl(res.status(201), pathOf(user)), req, user, page);
   }
@@ -154,9 +156,11 @@ export class UsersController {
     @Res() res: Response,
   ): Promise<void> {
     const user = await this.existing(id);
-    const done = await this.users.setDisabled(user.id, true, this.endAll(user));
+    const done = await this.users.setDisabled(user.id, true, async client => {
+      await this.sso.endAllForUser(user.id, client);
+      await record(client, req, 'user.disable', user);
+    });
     if (done === 'last-admin') return this.refuse(res, req, user, 'be disabled');
-    audit(req, 'user.disable', user.id);
     res.redirect(303, `${pathOf(user)}?notice=disabled`);
   }
 
@@ -167,8 +171,9 @@ export class UsersController {
     @Res() res: Response,
   ): Promise<void> {
     const user = await this.existing(id);
-    await this.users.setDisabled(user.id, false);
-    audit(req, 'user.enable', user.id);
+    await this.users.setDisabled(user.id, false, client =>
+      record(client, req, 'user.enable', user),
+    );
     res.redirect(303, `${pathOf(user)}?notice=enabled`);
   }
 
@@ -192,15 +197,17 @@ export class UsersController {
       user.id === req.admin.id
         ? { sid: req.adminSid, cookieValue: req.adminCookie, newCookieValue: newOpaque() }
         : undefined;
-    const end = this.endAll(user, kept);
-    const changed = await this.users.resetPassword(user.id, user.passwordHash, passwordHash, end);
+    const also = async (client: PoolClient): Promise<void> => {
+      await this.sso.endAllForUser(user.id, client, kept);
+      await record(client, req, 'user.reset-password', user);
+    };
+    const changed = await this.users.resetPassword(user.id, user.passwordHash, passwordHash, also);
     if (changed === undefined) {
       const current = await this.existing(user.id);
       const refusal = `The password of ${current.name} was changed meanwhile, so nothing was done. Try again.`;
       return detailPage(res.status(409), req, current, { refusal });
     }
     if (kept !== undefined) setSsoCookie(res, this.config, kept.newCookieValue);
-    audit(req, 'user.reset-password', user.id);
     detailPage(stay, req, changed, { title: 'Temporary password', password });
   }
 
@@ -211,8 +218,7 @@ export class UsersController {
     @Res() res: Response,
   ): Promise<void> {
     const user = await this.existing(id);
-    await this.sso.endAllForUser(user.id);
-    audit(req, 'user.end-sessions', user.id);
+    await this.sso.endAllBy(user.id, actorOf(req));
     res.redirect(303, `${pathOf(user)}?notice=sessions`);
   }
 
@@ -226,9 +232,10 @@ export class UsersController {
     const user = await this.existing(id);
     const change = ADMIN.get(formField(body, 'admin') ?? '');
     if (change === undefined) throw new BadRequestException();
-    const done = await this.users.setAdmin(user.id, change.isAdmin);
+    const done = await this.users.setAdmin(user.id, change.isAdmin, client =>
+      record(client, req, change.action, user),
+    );
     if (done === 'last-admin') return this.refuse(res, req, user, 'stop being an administrator');
-    audit(req, change.action, user.id);
     // The console is closed to them now; the sign-in page says that they are still signed in.
     if (!change.isAdmin && user.id === req.admin.id) return res.redirect(303, '/login');
     res.redirect(303, `${pathOf(user)}?notice=${change.notice}`);
@@ -241,11 +248,6 @@ export class UsersController {
       title: 'User not found',
       text: 'There is no such user. Go back to the list of users.',
     });
-  }
-
-  /** Every session but `kept`, refresh token and unused code, in the transaction of the change. */
-  private endAll({ id }: User, kept?: KeptSession): (client: PoolClient) => Promise<void> {
-    return client => this.sso.endAllForUser(id, client, kept);
   }
 
   private async temporaryPassword(): Promise<{ password: string; passwordHash: string }> {

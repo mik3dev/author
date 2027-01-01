@@ -9,6 +9,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { isPublic } from '@mik3dev/nestjs-auth';
 import type { Request } from 'express';
+import type { Actor } from '../audit/audit-event.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { SignInRedirect } from '../http/error-pages.filter.js';
 import { type User, UsersRepository } from '../users/users.repository.js';
@@ -17,6 +18,12 @@ import { SsoService } from './sso.service.js';
 
 /** What a route behind `AdminGuard` receives. */
 export type AdminRequest = Request & { admin: User; adminSid: string; adminCookie: string };
+
+/** Who makes the change, for its event. */
+export const actorOf = ({ admin, adminSid }: AdminRequest): Actor => ({
+  actorId: admin.id,
+  sid: adminSid,
+});
 
 /** Global: every route needs a signed-in admin, unless the library's `@Public()` marks it. */
 @Injectable()

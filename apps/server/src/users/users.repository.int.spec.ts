@@ -166,6 +166,31 @@ describe('UsersRepository', () => {
     expect(await users.list()).toEqual([]);
   });
 
+  it('creates a user together with what goes with it, or not at all', async () => {
+    const gone = new Error('database gone');
+    const email = 'ada@example.com';
+    await expect(users.create(input(email), () => Promise.reject(gone))).rejects.toBe(gone);
+    expect(await users.list()).toEqual([]);
+    const also = vi.fn(async () => {});
+    const user = await users.create(input(email), also);
+    expect(also.mock.calls).toEqual([[expect.anything(), user]]);
+    expect(await users.create(input(email), also)).toBe('duplicate');
+    expect(also).toHaveBeenCalledOnce();
+  });
+
+  it('changes an administrator together with what goes with it, or not at all', async () => {
+    const { id } = await add('a@example.com', true);
+    const also = vi.fn(async () => {});
+    expect(await users.setAdmin(id, false, also)).toBe('last-admin');
+    expect(also).not.toHaveBeenCalled();
+    await add('b@example.com', true);
+    const gone = new Error('database gone');
+    await expect(users.setAdmin(id, false, () => Promise.reject(gone))).rejects.toBe(gone);
+    expect(await users.findById(id)).toMatchObject({ isAdmin: true });
+    expect(await users.setAdmin(id, false, also)).toBe('ok');
+    expect(also).toHaveBeenCalledOnce();
+  });
+
   it('refuses to disable or demote the last active admin, also when two requests race', async () => {
     for (let round = 0; round < 5; round++) {
       await pool.query('DELETE FROM users');

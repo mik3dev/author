@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { addApp } from '../../test/apps.js';
+import { eventsIn } from '../../test/audit.js';
 import {
   type Account,
   addAccount,
@@ -517,6 +518,32 @@ describe('resetting a password', () => {
     const account = await addAccount(server);
     const { text } = await act(account, 'reset-password').expect(200);
     expect(text).toMatch(/<form[^>]*reset-password" hx-sync="this:drop">/);
+  });
+});
+
+describe('what is refused, or only asked', () => {
+  /** A reset whose password somebody replaces while the new one is hashed. */
+  const resetTooLate = async () => {
+    const account = await addAccount(server);
+    vi.spyOn(server.app.get(PasswordService), 'hash').mockImplementationOnce(async () => {
+      await setPassword(server.pool, account.id, 'changed meanwhile', false);
+      return 'too late';
+    });
+    return act(account, 'reset-password', { confirm: 'yes' });
+  };
+
+  it.each<[string, number, () => PromiseLike<{ status: number }>]>([
+    ['the last administrator disables themselves', 409, () => act(ada, 'disable')],
+    ['the last one stops being one', 409, () => act(ada, 'admin', { admin: 'revoke' })],
+    ['the form says neither grant nor revoke', 400, () => act(ada, 'admin')],
+    ['the email is taken', 409, () => post('/console/users', { name: 'X', email: ada.email })],
+    ['the email is wrong', 400, () => post('/console/users', { name: 'X', email: 'x' })],
+    ['a reset only asks to confirm', 200, () => act(ada, 'reset-password')],
+    ['the password was changed meanwhile', 409, resetTooLate],
+  ])('leaves no event when %s', async (_, status, run) => {
+    const before = await eventsIn(server.pool);
+    expect((await run()).status).toBe(status);
+    expect(await eventsIn(server.pool)).toEqual(before);
   });
 });
 

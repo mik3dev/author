@@ -49,8 +49,8 @@ export function parseEmail(value: string | undefined): string | undefined {
   return email.length <= EMAIL_MAX && EMAIL.test(email) ? email : undefined;
 }
 
-async function insert(db: Pool | PoolClient, user: NewUser): Promise<User> {
-  const { rows } = await db.query<User>(
+async function insert(client: PoolClient, user: NewUser): Promise<User> {
+  const { rows } = await client.query<User>(
     `INSERT INTO users
        (id, email, name, password_hash, is_admin, must_change_password, temporary_until)
      VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${COLUMNS}`,
@@ -99,8 +99,14 @@ async function isLastActiveAdmin(client: PoolClient, id: string): Promise<boolea
 export class UsersRepository {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
-  create(input: NewUser): Promise<User | 'duplicate'> {
-    return unlessTaken(insert(this.pool, input));
+  create(input: NewUser, also?: WithNewUser): Promise<User | 'duplicate'> {
+    return unlessTaken(
+      inTransaction(this.pool, async client => {
+        const user = await insert(client, input);
+        await also?.(client, user);
+        return user;
+      }),
+    );
   }
 
   async findByEmail(value: string | undefined): Promise<User | undefined> {
@@ -187,8 +193,8 @@ export class UsersRepository {
     return this.setFlag(id, 'disabled', disabled, disabled, also);
   }
 
-  setAdmin(id: string, isAdmin: boolean): Promise<'ok' | 'last-admin'> {
-    return this.setFlag(id, 'is_admin', isAdmin, !isAdmin);
+  setAdmin(id: string, isAdmin: boolean, also?: WithChange): Promise<'ok' | 'last-admin'> {
+    return this.setFlag(id, 'is_admin', isAdmin, !isAdmin, also);
   }
 
   hasAdmin(): Promise<boolean> {

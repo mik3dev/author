@@ -1,9 +1,8 @@
-import type { NestExpressApplication } from '@nestjs/platform-express';
-import type { Express } from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { addAccount, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { layersOf, routesOf } from '../../test/routes.js';
 import { UsersRepository } from '../users/users.repository.js';
 
 // Written by hand on purpose. A new public route needs a line here, and a reason.
@@ -49,15 +48,6 @@ beforeAll(async () => {
   server = await startServer();
 });
 afterAll(() => server.close());
-
-const layersOf = (app: NestExpressApplication) =>
-  (app.getHttpAdapter().getInstance() as Express).router.stack;
-
-/** Every registered route, as `METHOD /path`. */
-const routesOf = (app: NestExpressApplication): string[] =>
-  layersOf(app)
-    .flatMap(({ route }) => (route ? [route] : []))
-    .flatMap(route => route.stack.map(({ method }) => `${method.toUpperCase()} ${route.path}`));
 
 async function signedIn(options: { isAdmin: boolean }) {
   const account = await addAccount(server, options);

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
+import type { Actor } from '../audit/audit-event.js';
+import { recordEvent } from '../audit/record.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { changeMany, inTransaction, PG_POOL } from '../db/pool.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
@@ -316,6 +318,14 @@ export class SsoService {
       await endWhere(client, 'user_id', [userId], revoke, keptSid);
     };
     return db === undefined ? inTransaction(this.pool, run) : run(db);
+  }
+
+  /** The same, because an administrator asked for it: with its event, or not at all. */
+  endAllBy(userId: string, actor: Actor): Promise<void> {
+    return inTransaction(this.pool, async client => {
+      await this.endAllForUser(userId, client);
+      await recordEvent(client, { ...actor, action: 'user.end-sessions', userId });
+    });
   }
 
   private async endIf(
