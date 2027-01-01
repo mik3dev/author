@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
+import type { AppRecord } from '../apps/apps.repository.js';
 import type { Actor } from '../audit/audit-event.js';
 import { recordEvent } from '../audit/record.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
@@ -49,7 +50,12 @@ interface StartOptions {
   passwordHash: string;
   previous?: string;
   restricted?: boolean;
+  /** The full session that follows a new password. Only for its event. */
+  afterPasswordChange?: boolean;
 }
+
+/** The app that asked for a logout. */
+type AskingApp = Pick<AppRecord, 'clientId'>;
 
 /**
  * The sessions of one browser. A login form sent twice over a session of the same user makes two,
@@ -184,6 +190,34 @@ async function renew(
   return renewed;
 }
 
+/**
+ * The events of a login, last in its transaction, when everything is locked. First the logout of
+ * `replaced`, the sessions of somebody else that it ended: with no actor, because their user did not
+ * ask for it.
+ */
+async function recordLogin(
+  client: PoolClient,
+  { userId, sid, restricted }: SsoSession,
+  { afterPasswordChange, replaced }: { afterPasswordChange: boolean; replaced?: BrowserSessions },
+): Promise<void> {
+  if (replaced !== undefined) {
+    await recordEvent(client, {
+      action: 'logout',
+      userId: replaced.userId,
+      sid: replaced.currentSid,
+      details: { sids: replaced.sids, replaced: true },
+    });
+  }
+  await recordEvent(client, {
+    action: 'login.succeeded',
+    actorId: userId,
+    userId,
+    sid,
+    ...(restricted && { details: { temporary: true } }),
+    ...(afterPasswordChange && { details: { afterPasswordChange: true } }),
+  });
+}
+
 /** The browser sessions of this server: an opaque cookie, stored as its hash. */
 @Injectable()
 export class SsoService {
@@ -225,10 +259,12 @@ export class SsoService {
    * Throws `SessionRefused` for a disabled user, when `passwordHash` is not the stored one any more,
    * and when `restricted` does not match whether the password is temporary. The last one does not
    * notice a temporary password replaced by another temporary one: `passwordHash` does.
+   *
+   * With its event, after the one of the sessions of somebody else that it ends, or not at all.
    */
   async start(
     userId: string,
-    { passwordHash, previous, restricted = false }: StartOptions,
+    { passwordHash, previous, restricted = false, afterPasswordChange = false }: StartOptions,
   ): Promise<{ cookieValue: string; session: SsoSession }> {
     const cookieValue = newOpaque();
     const session = await inTransaction(this.pool, async client => {
@@ -242,7 +278,8 @@ export class SsoService {
       );
       if (rowCount === 0) return undefined;
       const same = before?.userId === userId ? before : undefined;
-      if (before !== undefined && same === undefined) await this.endBrowser(client, before);
+      const replaced = same === undefined ? before : undefined;
+      if (replaced !== undefined) await this.endBrowser(client, replaced);
       // Who signs in needs no old cookie to repeat a reset with: none opens anything from now on.
       await client.query(
         'UPDATE sso_sessions SET previous_cookie_until = NULL WHERE browser_id = $1',
@@ -263,6 +300,7 @@ export class SsoService {
         previousCookieHash: same && previous !== undefined ? sha256Hex(previous) : null,
         credentialHash: restricted ? sha256Hex(passwordHash) : null,
       });
+      await recordLogin(client, started, { afterPasswordChange, replaced });
       return started;
     });
     if (session === undefined) throw new SessionRefused();
@@ -293,15 +331,20 @@ export class SsoService {
   /**
    * Ends the sessions of the browser that has the cookie, or had it until a login replaced it, with
    * every refresh token issued under them, in all apps. Also expired or restricted ones, because
-   * those tokens may live longer. Undefined when there is none.
+   * those tokens may live longer. With the event of the logout, which names the `app` that asked for
+   * it, or not at all. Undefined when there is none.
    */
-  end(cookieValue: string | undefined): Promise<EndedSession | undefined> {
-    return this.endIf(cookieValue, () => true);
+  end(cookieValue: string | undefined, app?: AskingApp): Promise<EndedSession | undefined> {
+    return this.endIf(cookieValue, () => true, app);
   }
 
   /** The same, for an app that knows a sid: only if it is still that of one of those sessions. */
-  endHinted(cookieValue: string | undefined, sid: string): Promise<EndedSession | undefined> {
-    return this.endIf(cookieValue, sids => sids.includes(sid));
+  endHinted(
+    cookieValue: string | undefined,
+    sid: string,
+    app?: AskingApp,
+  ): Promise<EndedSession | undefined> {
+    return this.endIf(cookieValue, sids => sids.includes(sid), app);
   }
 
   /**
@@ -329,13 +372,23 @@ export class SsoService {
   private async endIf(
     cookieValue: string | undefined,
     condition: (sids: string[]) => boolean,
+    app: AskingApp | undefined,
   ): Promise<EndedSession | undefined> {
     if (cookieValue === undefined) return undefined;
     return inTransaction(this.pool, async client => {
       const browser = await lockBrowser(client, cookieValue);
       if (browser === undefined || !condition(browser.sids)) return undefined;
       await this.endBrowser(client, browser);
-      return { userId: browser.userId };
+      const { userId, currentSid, sids } = browser;
+      await recordEvent(client, {
+        action: 'logout',
+        actorId: userId,
+        userId,
+        clientId: app?.clientId,
+        sid: currentSid,
+        details: { sids },
+      });
+      return { userId };
     });
   }
 

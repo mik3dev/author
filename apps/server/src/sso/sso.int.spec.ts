@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Logger } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
@@ -13,6 +14,7 @@ import { type KeptSession, SessionChanged, SessionRefused, SsoService } from './
 
 const HOUR = 3_600_000;
 const db = usePgTestDb();
+Logger.overrideLogger(false); // each login and logout logs a line
 
 let pool: Pool;
 let users: UsersRepository;

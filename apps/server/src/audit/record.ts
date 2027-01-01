@@ -44,3 +44,30 @@ export async function recordEvent(client: PoolClient, event: AuditEvent): Promis
   afterCommit(client, () => stored.forEach(one => logStored(one)));
   stored.push(await insertEvent(client, event));
 }
+
+/**
+ * `app.sign-in`, in the transaction that makes the code. Nothing when there is one of the same user,
+ * app and sid in the last minute: a repeat within it is the same sign-in.
+ *
+ * Two at once would both see none, so the second waits here until the first has committed, and only
+ * then looks, in a statement of its own. That lock cannot be part of a deadlock: only this function
+ * takes it, as the last one of its transaction (`AuthorizationFlow.complete`), and who has it waits
+ * for nobody any more. The event has no foreign keys, and the name of the app is read without a lock.
+ */
+export async function recordAppSignIn(
+  client: PoolClient,
+  { userId, clientId, sid }: { userId: string; clientId: string; sid: string },
+): Promise<void> {
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+    `${userId} ${clientId} ${sid}`,
+  ]);
+  // The clock of `at`. `now()` is when the transaction began, which may be before the wait.
+  const { rows } = await client.query<{ found: boolean }>(
+    `SELECT EXISTS (SELECT FROM audit_events
+       WHERE action = 'app.sign-in' AND user_id = $1 AND client_id = $2 AND sid = $3
+         AND at > clock_timestamp() - interval '1 minute') AS found`,
+    [userId, clientId, sid],
+  );
+  if (rows[0]?.found === true) return;
+  await recordEvent(client, { action: 'app.sign-in', actorId: userId, userId, clientId, sid });
+}

@@ -12,6 +12,7 @@ import {
   openBrowser,
 } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { captureLogs } from '../../test/logs.js';
 import { expectPageLimit } from '../../test/page-limit.js';
 import { setPassword } from '../../test/passwords.js';
 import { inTransaction } from '../db/pool.js';
@@ -204,6 +205,7 @@ describe('POST /login', () => {
     await users.setDisabled(blocked.id, true);
     const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
     const ip = '2001:db8:7::1';
+    const stored = { at: expect.any(String), auditId: expect.any(String) };
     const from = (typed: Parameters<typeof login>[1]) =>
       login(open(), typed).set('x-forwarded-for', ip);
     await from(ada).expect(303);
@@ -212,7 +214,7 @@ describe('POST /login', () => {
     await from(blocked).expect(401);
     const lines = log.mock.calls.map(([line]) => String(line));
     expect(lines.map(line => JSON.parse(line))).toEqual([
-      { event: 'login.succeeded', userId: ada.id, ip },
+      { event: 'login.succeeded', userId: ada.id, ip, ...stored },
       { event: 'login.failed', reason: 'wrong_password', userId: ada.id, ip },
       { event: 'login.failed', reason: 'unknown_user', ip },
       { event: 'login.failed', reason: 'disabled', userId: blocked.id, ip },
@@ -539,13 +541,16 @@ describe('/login/password', () => {
     expect((await findById(account.id))?.passwordHash).toBe(second);
   });
 
-  it('logs password.changed once, without the password', async () => {
+  it('logs password.changed once, and then the login, without the password', async () => {
     const { account, browser } = await withTemporaryPassword();
-    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    const log = captureLogs();
     await changePassword(browser, 'short').expect(400);
     await changePassword(browser, NEW_PASSWORD).expect(303);
-    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
-      { event: 'password.changed', userId: account.id },
+    const any = expect.any(String);
+    const fields = { userId: account.id, at: any, ip: any, auditId: any };
+    expect(log.raw()).toEqual([
+      { event: 'password.changed', ...fields },
+      { event: 'login.succeeded', ...fields },
     ]);
   });
 

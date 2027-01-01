@@ -43,6 +43,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await pool.query(`TRUNCATE ${Object.keys(TABLES).join(', ')}`);
   errors = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+  vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {}); // each login logs a line
 });
 afterEach(() => {
   vi.useRealTimers();

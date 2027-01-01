@@ -14,6 +14,7 @@ import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { Public } from '@mik3dev/nestjs-auth';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import type { Request, Response } from 'express';
+import { recordEvent } from '../audit/record.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { logEvent } from '../events.js';
 import { PAGE_LIMIT, pageLimit } from '../http/page-limit.js';
@@ -111,7 +112,6 @@ export class LoginController {
       return this.formPage(res.status(401), 'login', pending, { email, failed: true });
     }
     const { user, session } = signedIn;
-    logEvent('login.succeeded', { userId: user.id, ip: req.ip });
     if (user.mustChangePassword) {
       return res.redirect(303, withRequest('/login/password', pending?.id));
     }
@@ -257,12 +257,14 @@ export class LoginController {
     req: Request,
     res: Response,
     user: Pick<User, 'id' | 'passwordHash' | 'mustChangePassword'>,
+    afterPasswordChange = false,
   ): Promise<SsoSession | undefined> {
     try {
       const { cookieValue, session } = await this.sso.start(user.id, {
         passwordHash: user.passwordHash,
         previous: readSsoCookie(req, this.config),
         restricted: user.mustChangePassword,
+        afterPasswordChange,
       });
       setSsoCookie(res, this.config, cookieValue);
       return session;
@@ -298,7 +300,7 @@ export class LoginController {
   private async replacePassword(
     req: Request,
     res: Response,
-    { userId, credentialHash }: RestrictedSession,
+    { userId, sid, credentialHash }: RestrictedSession,
     password: string,
   ): Promise<SsoSession | undefined> {
     const passwordHash = await this.passwords.hash(password);
@@ -306,11 +308,14 @@ export class LoginController {
       userId,
       credentialHash,
       passwordHash,
-      client => this.sso.endAllForUser(userId, client),
+      async client => {
+        await this.sso.endAllForUser(userId, client);
+        await recordEvent(client, { action: 'password.changed', actorId: userId, userId, sid });
+      },
     );
     if (!replaced) return undefined;
-    logEvent('password.changed', { userId });
-    return this.startSession(req, res, { id: userId, passwordHash, mustChangePassword: false });
+    const changed = { id: userId, passwordHash, mustChangePassword: false };
+    return this.startSession(req, res, changed, true);
   }
 
   /**

@@ -58,6 +58,12 @@ const expectOpen = (scene: Scene) => expectSessionOpen(server, scene);
 const expectEnded = (scene: Scene) => expectSessionEnded(server, scene);
 const emailOf = (scene: Scene) => emailOfUser(server, scene);
 
+/** The one line of a logout that the app of the scene asked for. */
+const logoutLine = ({ grant: { userId, clientId } }: Scene) => ({
+  ...{ event: 'logout', userId, clientId },
+  ...{ at: expect.any(String), ip: expect.any(String), auditId: expect.any(String) },
+});
+
 const endSession = (cookieValue: string | undefined, params: ParamChanges = {}) =>
   browser(cookieValue).get(`/end-session?${toParams(params).toString()}`);
 /** Sends the form of the question. */
@@ -112,7 +118,7 @@ async function strangersHint({ hint }: SignedIn): Promise<string> {
 describe('/end-session with a hint for this session', () => {
   it('logs out directly with a hint for this session and returns to the app with state', async () => {
     const scene = await signIn();
-    const { lines } = captureLogs();
+    const { raw } = captureLogs();
     const params = {
       id_token_hint: scene.hint,
       client_id: scene.app.clientId,
@@ -123,9 +129,8 @@ describe('/end-session with a hint for this session', () => {
     expect(res.headers.location).toBe(`${OUT}?state=a+b%26c%3D%C3%A9`);
     expect(res.headers['set-cookie']).toEqual(CLEARED);
     await expectEnded(scene);
-    // Exactly this: neither the hint, the state nor the address.
-    const { userId, clientId } = scene.grant;
-    expect(lines().map(line => JSON.parse(line))).toEqual([{ event: 'logout', userId, clientId }]);
+    // Exactly this: neither the hint, the state nor the address of the app.
+    expect(raw()).toEqual([logoutLine(scene)]);
   });
 
   it('says that the user is signed out when the app gives no address', async () => {
@@ -303,7 +308,7 @@ describe('/end-session that has to ask', () => {
   it('after confirming, returns only to a URI registered for client_id', async () => {
     const scene = await signIn();
     const other = await addApp(server, { postLogoutRedirectUris: ['https://other.example/'] });
-    const { lines } = captureLogs();
+    const { raw } = captureLogs();
     const params = { client_id: scene.app.clientId, post_logout_redirect_uri: OUT, state: 'a&b' };
     const fields = hiddenFields(await endSession(scene.cookieValue, params).expect(200));
     // A hidden field is input.
@@ -326,8 +331,7 @@ describe('/end-session that has to ask', () => {
     expect(res.headers).not.toHaveProperty('location');
     expect(res.headers['set-cookie']).toEqual(CLEARED);
     await expectEnded(scene);
-    const { userId, clientId } = scene.grant;
-    expect(lines().map(line => JSON.parse(line))).toEqual([{ event: 'logout', userId, clientId }]);
+    expect(raw()).toEqual([logoutLine(scene)]);
   });
 });
 
@@ -336,7 +340,7 @@ describe('/end-session that has to ask', () => {
 describe('/end-session with a hint that does not verify, and no client_id', () => {
   it('asks after an expired hint, and then ends the session and returns to the app', async () => {
     const scene = await signIn();
-    const { lines } = captureLogs();
+    const { lines, raw } = captureLogs();
     const id_token_hint = await oldHint(scene, 13 * HOUR);
     const params = { id_token_hint, post_logout_redirect_uri: OUT, state: 'a&b' };
     const page = await endSession(scene.cookieValue, params).expect(200);
@@ -357,8 +361,7 @@ describe('/end-session with a hint that does not verify, and no client_id', () =
     expect(res.headers['set-cookie']).toEqual(CLEARED);
     await expectEnded(scene);
     await refresh(server, scene, scene.refreshToken).expect(400);
-    const { userId, clientId } = scene.grant;
-    expect(lines().map(line => JSON.parse(line))).toEqual([{ event: 'logout', userId, clientId }]);
+    expect(raw()).toEqual([logoutLine(scene)]);
   });
 
   it('returns to the app at once when nobody is signed in', async () => {
@@ -672,7 +675,7 @@ describe('/end-session when the session has expired', () => {
 
   it('after confirming, ends it with its refresh tokens and returns to the app', async () => {
     const scene = await signInAndExpire();
-    const { lines } = captureLogs();
+    const { raw } = captureLogs();
     const params = { client_id: scene.app.clientId, post_logout_redirect_uri: OUT };
     const fields = hiddenFields(await endSession(scene.cookieValue, params).expect(200));
     const res = await logout(scene.cookieValue, fields).expect(200);
@@ -680,8 +683,7 @@ describe('/end-session when the session has expired', () => {
     expect(res.headers['set-cookie']).toEqual(CLEARED);
     await expectEnded(scene);
     await refresh(server, scene, scene.refreshToken).expect(400);
-    const { userId, clientId } = scene.grant;
-    expect(lines().map(line => JSON.parse(line))).toEqual([{ event: 'logout', userId, clientId }]);
+    expect(raw()).toEqual([logoutLine(scene)]);
   });
 
   it('a visit, which any site can cause, does not keep a later logout from its tokens', async () => {
