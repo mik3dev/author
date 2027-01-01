@@ -1,8 +1,7 @@
 import { keyStoreResolver, verifyJwt } from '@mik3dev/auth-crypto';
 import * as oidc from 'openid-client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ACTOR } from '../../test/apps.js';
-import type { ParamChanges } from '../../test/apps.js';
+import { ACTOR, type ParamChanges } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { clientCredentials, newScene, newService, partsOf } from '../../test/token-client.js';
 import { AppsService } from '../apps/apps.service.js';

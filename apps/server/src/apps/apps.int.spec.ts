@@ -4,7 +4,10 @@ import type { Pool } from 'pg';
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { ACTOR, appInput, editApp } from '../../test/apps.js';
 import { eventsIn, refuseEvents } from '../../test/audit.js';
+import { untilBlockedBy } from '../../test/locks.js';
 import { usePgTestDb } from '../../test/test-db.js';
+import type { Action } from '../audit/audit-event.js';
+import { inTransaction } from '../db/pool.js';
 import { PageException } from '../http/error-pages.filter.js';
 import type { ClientAuth } from '../oauth/client-auth.js';
 import { OAuthError } from '../oauth/errors.js';
@@ -53,6 +56,9 @@ const codesOf = async (clientId: string): Promise<string[]> => {
   const sql = 'SELECT code_hash FROM authorization_codes WHERE client_id = $1';
   return (await pool.query(sql, [clientId])).rows.map(row => row.code_hash);
 };
+
+const eventsOf = async (clientId: string, action: Action) =>
+  (await eventsIn(pool)).filter(row => row.client_id === clientId && row.action === action);
 
 describe('AppsService.create', () => {
   it('stores the secret as a hash and gives none to public apps', async () => {
@@ -201,6 +207,10 @@ describe('AppsService.update', () => {
     for (const result of all) {
       if (result.status === 'rejected') expect(result.reason).toBeInstanceOf(AppChanged);
     }
+    const events = await eventsOf(app.clientId, 'app.update');
+    expect(events.map(({ details }) => details)).toEqual([
+      { changes: { name: { before: app.name, after: saved!.name } } },
+    ]);
   });
 });
 
@@ -294,6 +304,20 @@ describe('the event of a change', () => {
       expect(await codesOf(app.clientId)).toEqual([code]);
     },
   );
+
+  it('has the app as an edit left it that the deletion waited for', async () => {
+    const { clientId } = (await create()).app;
+    let deleted: Promise<void> | undefined;
+    await inTransaction(pool, async client => {
+      await client.query(`UPDATE apps SET name = 'Renamed' WHERE client_id = $1`, [clientId]);
+      deleted = service.delete(clientId, ACTOR);
+      await untilBlockedBy(pool, client);
+    });
+    await deleted;
+    expect(await eventsOf(clientId, 'app.delete')).toMatchObject([
+      { app_name: 'Renamed', details: { changes: { name: { before: 'Renamed' } } } },
+    ]);
+  });
 
   it('is not written when the change is refused', async () => {
     const { clientId } = (await create({ type: 'public' })).app;
