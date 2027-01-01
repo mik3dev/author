@@ -52,8 +52,9 @@ function logFailed(noted: Noted, error: unknown): void {
  * The warnings: events that nothing else depends on. They are written on their own and no answer
  * waits for them, neither here nor for a connection: they take one at most, one after the other.
  *
- * What the table does not take goes to the log all the same. An event that had to wait has the time
- * at which it was written, because the clock of the table is that of Postgres.
+ * What the table does not take goes to the log all the same. A stored event that had to wait has the
+ * time at which it was written, because the clock of the table is that of Postgres. One that was lost
+ * keeps the time of its warning.
  *
  * The limits are in the memory of this process, like those of the login.
  */

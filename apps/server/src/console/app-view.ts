@@ -53,18 +53,17 @@ export const formOf = (app: AppRecord): FormValues => ({
   settings: settingsDigest(app),
 });
 
-/** The stored settings in words, for who may not change them. */
+/** The stored settings in words, for who may not change them. Without the type, which the page has above. */
 export function settingsView(app: AppRecord) {
-  const settings: Record<keyof AppInput, string | readonly string[]> = {
+  const settings: Record<Exclude<keyof AppInput, 'type'>, string | readonly string[]> = {
     name: app.name,
-    type: TYPES[app.type].label,
     redirectUris: app.redirectUris,
     postLogoutRedirectUris: app.postLogoutRedirectUris,
     audience: app.audience === null ? [] : [app.audience],
     extraScopes: app.extraScopes,
     refreshEnabled: app.refreshEnabled ? 'Yes' : 'No',
   };
-  return (Object.keys(settings) as (keyof AppInput)[]).map(field => {
+  return (Object.keys(settings) as (keyof typeof settings)[]).map(field => {
     const value = settings[field];
     const label = LABELS[field];
     return typeof value === 'string' ? { label, text: value } : { label, values: value };

@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { addAccount, changePassword, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { captureWarnings } from '../../test/logs.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { newOpaque } from '../opaque.js';
 import { UsersRepository } from '../users/users.repository.js';
 
@@ -158,7 +159,8 @@ describe('the log of the login limits', () => {
   let event: Record<string, unknown>;
   let throttled: () => Promise<Record<string, unknown>[]>;
   const from = (request: Test) => request.set('x-forwarded-for', ip);
-  beforeEach(() => {
+  beforeEach(async () => {
+    await server.app.get(AuditLog).settled(); // the warnings of the test before
     ip = `2001:db8:${++ips}::1`;
     event = { event: 'login.failed', reason: 'throttled', ip };
     const events = captureWarnings(server, 'login.failed');

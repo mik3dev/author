@@ -73,9 +73,10 @@ describe('the routes of the console', () => {
     ...{ postLogoutRedirectUris: '', audience: '', extraScopes: '' },
     ...{ confirm: 'yes', admin: 'grant', auditor: 'grant' },
   };
-  const ask = async (browser: Browser, route: string) => {
+  const ask = async (browser: Browser, route: string, as?: 'HEAD') => {
     const [method, path] = route.split(' ') as [string, string];
     const url = path.replace(':id', path.includes('/apps/') ? app.clientId : target.id);
+    if (as === 'HEAD') return browser.head(url);
     return method === 'GET' ? browser.get(url) : post(browser, url, form);
   };
   const consoleRoutes = () => routesOf(server.app).filter(route => / \/console(\/|$)/.test(route));
@@ -100,6 +101,8 @@ describe('the routes of the console', () => {
       const { status } = await ask(auditor, route);
       expect(status, route).toBe(FOR_AUDITORS[route] ?? 403);
       if (!route.startsWith('GET ')) expect(status, route).toBe(403);
+      // Express answers HEAD with the route of GET.
+      else expect((await ask(auditor, route, 'HEAD')).status, `HEAD ${route}`).toBe(status);
     }
     expect(await everything()).toEqual(before);
   });
@@ -158,10 +161,11 @@ describe('the pages of an auditor', () => {
     const plain = settings.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
     expect(plain.trim()).toBe(
       [
-        ...['Name App', 'Type Web', `Redirect URIs ${CALLBACK}`, 'Post-logout redirect URIs None'],
+        ...['Name App', `Redirect URIs ${CALLBACK}`, 'Post-logout redirect URIs None'],
         ...['API audience None', 'Extra scopes notes:read notes:write', 'Issue refresh tokens Yes'],
       ].join(' '),
     );
+    expect(text.match(/<dt>Type<\/dt>\s*<dd>Web<\/dd>/g)).toHaveLength(1); // above the settings
     expect(await pageFor(admin, `/console/apps/${app.clientId}`)).toContain('<textarea');
   });
 

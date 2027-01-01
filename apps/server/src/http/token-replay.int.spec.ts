@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACTOR, editApp, type ParamChanges } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
@@ -14,6 +14,7 @@ import {
   type Scene,
 } from '../../test/token-client.js';
 import { AppsService } from '../apps/apps.service.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { prune } from '../db/prune.js';
 import { newOpaque } from '../opaque.js';
 import { type KeptSession, SsoService } from '../sso/sso.service.js';
@@ -28,6 +29,9 @@ beforeAll(async () => {
   server = await startServer({ accessSec: 3600 }); // longer than any grace of the pruning
 });
 afterAll(() => server.close());
+beforeEach(async () => {
+  await server.app.get(AuditLog).settled(); // the warnings of the test before
+});
 afterEach(() => {
   vi.restoreAllMocks();
 });

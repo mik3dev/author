@@ -17,6 +17,7 @@ import {
 import { addAccount, changePassword, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { captureWarnings } from '../../test/logs.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { UsersRepository } from '../users/users.repository.js';
 
 let server: TestServer;
@@ -27,7 +28,10 @@ beforeAll(async () => {
   await addAccount(server, { isAdmin: true }); // without one, /login leads to /setup
 });
 afterAll(() => server.close());
-beforeEach(() => void vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {}));
+beforeEach(async () => {
+  await server.app.get(AuditLog).settled(); // the warnings of the test before
+  vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+});
 afterEach(() => vi.restoreAllMocks());
 
 const open = () => openBrowser(server);

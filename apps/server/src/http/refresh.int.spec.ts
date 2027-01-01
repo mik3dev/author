@@ -25,7 +25,8 @@ beforeAll(async () => {
   server = await startServer();
 });
 afterAll(() => server.close());
-beforeEach(() => {
+beforeEach(async () => {
+  await server.app.get(AuditLog).settled(); // the warnings of the test before
   vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {}); // the library's, on reuse
 });
 afterEach(() => {
