@@ -22,9 +22,13 @@ const FOR_AUDITORS: Record<string, number> = {
   'GET /console/apps': 200,
   'GET /console/apps/:id': 200,
   'GET /console/audit': 200, // what the role is for
+  'GET /console/audit/export': 303, // only sends to the page
+  'POST /console/audit/export': 200, // changes nothing but the log that says so
   'GET /console/users': 200,
   'GET /console/users/:id': 200,
 };
+/** Of those, the only ones that are not to read. */
+const EXPORTS = ['POST /console/audit/export'];
 const HINT = 'An auditor can read the audit log, the apps and the users, and change nothing.';
 
 let server: TestServer;
@@ -85,15 +89,15 @@ describe('the routes of the console', () => {
   const everything = () =>
     Promise.all(
       TABLES.map(async name =>
-        // A refusal is an event too: only what somebody did counts.
+        // A refusal is an event too, and so is an export: only what somebody changed counts.
         (await server.pool.query(`SELECT to_jsonb(t) AS row FROM ${name} t`)).rows
           .map(({ row }) => JSON.stringify(row))
-          .filter(row => !row.includes('console.refused'))
+          .filter(row => !/console\.refused|audit\.exported/.test(row))
           .sort(),
       ),
     );
 
-  it('are open to an auditor only as listed here, and to read', async () => {
+  it('are open to an auditor only as listed here, to read and to export', async () => {
     const routes = consoleRoutes();
     expect(routes).toEqual(expect.arrayContaining(Object.keys(FOR_AUDITORS)));
     expect(routes.length).toBeGreaterThan(20);
@@ -101,7 +105,7 @@ describe('the routes of the console', () => {
     for (const route of routes) {
       const { status } = await ask(auditor, route);
       expect(status, route).toBe(FOR_AUDITORS[route] ?? 403);
-      if (!route.startsWith('GET ')) expect(status, route).toBe(403);
+      if (!route.startsWith('GET ')) expect(status === 200, route).toBe(EXPORTS.includes(route));
       // Express answers HEAD with the route of GET.
       else expect((await ask(auditor, route, 'HEAD')).status, `HEAD ${route}`).toBe(status);
     }

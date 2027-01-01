@@ -21,6 +21,7 @@ import { AppsRepository } from './apps/apps.repository.js';
 import { AppsService } from './apps/apps.service.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuditReader } from './audit/audit.reader.js';
+import { AuditExport } from './audit/export.js';
 import { SERVER_CONFIG, type ServerConfig } from './config.js';
 import { AppsController } from './console/apps.controller.js';
 import { AuditController } from './console/audit.controller.js';
@@ -103,8 +104,9 @@ const throttlerModule = (): DynamicModule =>
   });
 
 // Global guards run in the order listed: a forged post is refused before the session is read.
-// Rate limits are route guards, which Nest runs later, but only public routes have them, and
-// AdminGuard lets those through without touching the database.
+// Rate limits are route guards, which Nest runs later. Nearly all the routes with one are public, and
+// AdminGuard lets those through without touching the database. The exports are not: there it reads
+// the session also past the limit, and who has none spends nothing of it.
 const guards = ({ issuer }: ServerConfig) => [
   {
     provide: APP_GUARD,
@@ -240,6 +242,7 @@ export class AppModule {
         AppsRepository,
         AppsService,
         AuditReader,
+        AuditExport,
         CodeStore,
         AuthorizationFlow,
         LoginQueue,

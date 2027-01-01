@@ -1,5 +1,12 @@
 <div class="page-head">
   <h1 tabindex="-1"{{#if boosted}}{{#unless problems}} autofocus{{/unless}}{{/if}}>Audit</h1>
+  {{#if searched}}
+  {{!-- Not boosted: htmx would put the file in the page. --}}
+  <form method="post" action="/console/audit/export" hx-boost="false">
+    {{#each searched}}<input type="hidden" name="{{this.[0]}}" value="{{this.[1]}}">{{/each}}
+    <button type="submit" class="secondary">Export CSV</button>
+  </form>
+  {{/if}}
 </div>
 {{#if problems}}
 {{> error-summary lead="Nothing was searched."}}

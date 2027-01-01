@@ -46,8 +46,8 @@ function conditionsOf(search: Search, before: string | undefined, param: Param):
     .map(([condition, value]) => `${condition} ${param(value)}`);
 }
 
-/** The newest `limit` events of a search. Every value is a parameter. */
-function queryOf(search: Search, limit: number, before?: string) {
+/** The ids at one end of a search. Every value is a parameter, and the limit is the last one. */
+function idsOf(search: Search, order: 'ASC' | 'DESC', limit: number, before?: string) {
   const values: unknown[] = [];
   const param: Param = value => `$${values.push(value)}`;
   const conditions = conditionsOf(search, before, param);
@@ -55,15 +55,21 @@ function queryOf(search: Search, limit: number, before?: string) {
   const most = param(limit);
   const found = people.map(
     who => `(SELECT id FROM audit_events WHERE ${[who, ...conditions].join(' AND ')}
-      ORDER BY id DESC LIMIT ${most})`,
+      ORDER BY id ${order} LIMIT ${most})`,
   );
+  return { text: found.join(' UNION '), values };
+}
+
+/** The newest `limit` events of a search. */
+function queryOf(search: Search, limit: number, before?: string) {
+  const ids = idsOf(search, 'DESC', limit, before);
   const text = `SELECT ${COLUMNS}
-    FROM (${found.join(' UNION ')}) AS found
+    FROM (${ids.text}) AS found
       JOIN audit_events e USING (id)
       LEFT JOIN users actor ON actor.id = e.actor_id
       LEFT JOIN users subject ON subject.id = e.user_id
-    ORDER BY e.id DESC LIMIT ${most}`;
-  return { text, values };
+    ORDER BY e.id DESC LIMIT $${ids.values.length}`;
+  return { text, values: ids.values };
 }
 
 const withoutNulls = (row: object): object =>
@@ -88,5 +94,15 @@ export class AuditReader {
   /** The id of the newest event of a search. */
   async newest(search: Search): Promise<string | undefined> {
     return (await this.page(search, 1)).rows[0]?.id;
+  }
+
+  /** The id of the oldest event of a search. */
+  async oldest(search: Search): Promise<string | undefined> {
+    const { text, values } = idsOf(search, 'ASC', 1);
+    const found = await this.pool.query<{ id: string }>(
+      `SELECT id FROM (${text}) AS found ORDER BY id LIMIT 1`,
+      values,
+    );
+    return found.rows[0]?.id;
   }
 }

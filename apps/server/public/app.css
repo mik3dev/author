@@ -262,7 +262,8 @@ body:has(> .console) {
   overflow-wrap: anywhere;
 }
 
-.page-head .button {
+.page-head .button,
+.page-head form {
   margin-left: auto;
 }
 

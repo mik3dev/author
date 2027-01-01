@@ -6,6 +6,7 @@ import {
   type Account,
   addAccount,
   type Browser,
+  hiddenFields,
   login,
   openBrowser,
   unescapeHtml,
@@ -405,6 +406,38 @@ describe('the way to the events', () => {
   });
 
   it('has no button for what is not there yet', async () => {
-    expect(await open(PAGE)).not.toMatch(/Export CSV|My activity/);
+    expect(await open(PAGE)).not.toContain('My activity');
+  });
+});
+
+describe('the button to export', () => {
+  const formIn = (html: string): string | undefined =>
+    /<form method="post" action="\/console\/audit\/export"[^]*?<\/form>/.exec(html)?.[0];
+  const sentBy = (html: string) => hiddenFields({ text: formIn(html)! });
+
+  it('sends the filters of the search that the page shows, each of them', async () => {
+    const none = { user: '', app: '', action: '', from: '', to: '' };
+    expect(sentBy(await open(PAGE))).toEqual(none);
+    const all = {
+      ...{ user: eve.id, app: randomUUID(), action: 'logout' },
+      ...{ from: '2026-03-04', to: '2999-12-31' },
+    };
+    expect(sentBy(await open(search(all)))).toEqual(all);
+    expect(sentBy(await open(search({ ...all, before: '1' })))).toEqual(all);
+  });
+
+  // It would put the file in the page.
+  it('is not one of htmx', async () => {
+    expect(formIn(await open(PAGE))).toContain('hx-boost="false"');
+  });
+
+  it('is not there after a search that was refused', async () => {
+    const html = await open(`${PAGE}?user=x`, 400);
+    expect(formIn(html)).toBeUndefined();
+    expect(html).not.toContain('Export CSV');
+  });
+
+  it('has an address that leads back to the page', async () => {
+    await auditor.get(`${PAGE}/export`).expect(303).expect('location', PAGE);
   });
 });

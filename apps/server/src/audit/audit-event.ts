@@ -72,5 +72,6 @@ export function lineOf(event: AuditEvent): { name: EventName; fields: Fields } {
     const { accessKid, idKid } = (event.details ?? {}) as { accessKid?: string; idKid?: string };
     return { name: action, fields: { adminId: actorId, accessKid, idKid } };
   }
+  if (action === 'audit.exported') return { name: action, fields: { actorId, userId } };
   return { name: action, fields: { reason, userId, clientId } };
 }

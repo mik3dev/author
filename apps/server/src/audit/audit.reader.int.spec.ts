@@ -164,3 +164,17 @@ describe('the newest event', () => {
     expect(await reader.newest({ action: 'keys.rotated' })).toBeUndefined();
   });
 });
+
+describe('the oldest event', () => {
+  it('is the one of the search, or none', async () => {
+    expect(await reader.oldest({})).toBeUndefined();
+    const first = await add({ actor_id: ADA });
+    const second = await add({ action: 'logout', user_id: ADA });
+    await add({ user_id: GRACE });
+    expect(await reader.oldest({})).toBe(first);
+    expect(await reader.oldest({ user: ADA })).toBe(first);
+    expect(await reader.oldest({ ownOf: ADA })).toBe(second);
+    expect(await reader.oldest({ action: 'logout' })).toBe(second);
+    expect(await reader.oldest({ action: 'keys.rotated' })).toBeUndefined();
+  });
+});

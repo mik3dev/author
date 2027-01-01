@@ -37,6 +37,8 @@ let adminSid: string;
 let target: Account;
 /** The app that a case is about, new for each test. */
 let app: AppRecord;
+/** The files that the exports of these tests have sent. */
+let files: string[] = [];
 
 const sidOf = async ({ id }: Account): Promise<string> =>
   (
@@ -87,6 +89,12 @@ const updateApp = (): Promise<Response> =>
 const deleteApp = (): Promise<Response> => actOnApp('delete', { confirm: 'yes' });
 const regenerateSecret = (): Promise<Response> => actOnApp('secret', { confirm: 'yes' });
 
+const exportEvents = async (): Promise<Response> => {
+  const answer = await post('/console/audit/export', { app: app.clientId });
+  if (answer.type === 'text/csv') files = [...files, answer.text];
+  return answer;
+};
+
 const signingKid = async (line: KeyLine): Promise<string> =>
   (await server.app.get(DbKeyStore).list()).find(
     key => key.line === line && key.status === 'active',
@@ -101,6 +109,8 @@ interface Case {
   about(): Promise<Partial<EventRow>>;
   /** What the change would change. */
   unchanged(): Promise<unknown>;
+  /** The field of the log line that says who did it, when it is not `adminId`. */
+  who?: 'actorId';
 }
 
 const ofTarget = {
@@ -214,6 +224,14 @@ const CASES: Record<string, Case> = {
     unchanged: async () =>
       (await server.pool.query('SELECT * FROM signing_keys ORDER BY kid')).rows,
   },
+  // Changes nothing, but sends a file.
+  'POST /console/audit/export': {
+    action: 'audit.exported',
+    run: exportEvents,
+    about: async () => ({ user_id: null, client_id: null }),
+    unchanged: async () => files,
+    who: 'actorId', // an auditor may be the one
+  },
 };
 
 describe('what an administrator does', () => {
@@ -241,7 +259,7 @@ describe('what an administrator does', () => {
       ...(await one.about()),
     });
     expect(log.raw()).toMatchObject([
-      { adminId: ada.id, at: row!.at.toISOString(), ip: ADDRESS, auditId: row!.id },
+      { [one.who ?? 'adminId']: ada.id, at: row!.at.toISOString(), ip: ADDRESS, auditId: row!.id },
     ]);
   });
 
