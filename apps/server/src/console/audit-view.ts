@@ -8,6 +8,9 @@ import { secondsView } from './page.js';
 
 export const AUDIT = '/console/audit';
 
+/** An app that is not there: an id alone does not say whether it ever was. */
+const NO_APP = 'Deleted or unknown app';
+
 /** The events whose address is not that of a browser: on `/token`, the app itself asks. */
 const ASKED_BY_APP = new Set<Action>(['refresh.reused', 'code.replayed']);
 
@@ -70,15 +73,20 @@ export function filterView(
     all,
     choices: choices.map(one => ({ ...one, selected: one.value === typed[name] })),
   });
+  // A date input is empty for a date that does not exist, and the next search would go without it.
+  const day = (name: 'from' | 'to') => ({
+    ...field(name),
+    type: errors[name] === undefined ? 'date' : 'text',
+  });
   const user = errors.user === undefined ? typed.user : '';
   const app = errors.app === undefined ? typed.app : '';
   return {
     lists: [
       list('user', 'Everybody', withMissing(users.map(userChoice), user, 'Unknown user')),
-      list('app', 'All apps', withMissing(apps.map(appChoice), app, 'Deleted app')),
+      list('app', 'All apps', withMissing(apps.map(appChoice), app, NO_APP)),
       list('action', 'All actions', ACTION_CHOICES),
     ],
-    days: [field('from'), field('to')],
+    days: [day('from'), day('to')],
   };
 }
 
@@ -95,7 +103,7 @@ function whoOf(row: AuditRow) {
 function appOf({ clientId, appName }: AuditRow, existing: ReadonlySet<string>) {
   if (clientId === undefined) return undefined;
   const href = searchPath({ app: clientId });
-  if (appName === undefined) return { name: 'Deleted app', detail: clientId, href };
+  if (appName === undefined) return { name: NO_APP, detail: clientId, href };
   return { name: appName, deleted: !existing.has(clientId), href };
 }
 

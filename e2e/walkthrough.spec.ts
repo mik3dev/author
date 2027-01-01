@@ -89,6 +89,28 @@ test('the console says so when the server gives no answer', async ({
   await compose('unpause', 'author');
 });
 
+test('the audit page never searches without a date that is wrong', async ({ page, setupCode }) => {
+  await createAdministrator(page, setupCode);
+  await page.goto(`${AUTHOR}/console/audit`);
+  const searches: string[] = [];
+  page.on('request', request => searches.push(new URL(request.url()).search));
+  const from = page.getByLabel('From (UTC)');
+  await from.pressSequentially('02302027'); // a browser has no value for it
+  await press(page, 'Filter');
+  await from.fill('2027-01-31');
+  await press(page, 'Filter');
+  await expect(page).toHaveURL(/from=2027-01-31/);
+  expect(searches.filter(search => search.includes('from='))).toEqual([
+    '?user=&app=&action=&from=2027-01-31&to=',
+  ]);
+
+  await page.goto(`${AUTHOR}/console/audit?from=2027-02-30`);
+  await press(page, 'Filter');
+  await expect(page).toHaveURL(/user=&app=&action=&from=2027-02-30/);
+  await expect(page.getByText('Nothing was searched.')).toBeVisible();
+  await expect(from).toHaveValue('2027-02-30');
+});
+
 test.describe('without JavaScript', () => {
   test.use({ javaScriptEnabled: false });
 

@@ -23,6 +23,8 @@ type NewUser = Pick<User, 'email' | 'name' | 'passwordHash' | 'isAdmin' | 'mustC
 
 /** What else a change of a user does, in its transaction and after the `users` row is written. */
 export type WithChange = (client: PoolClient) => Promise<void>;
+/** The same for a flag. `unchanged`: it had that value already. */
+export type WithFlag = (client: PoolClient, unchanged: boolean) => Promise<void>;
 /** The same for a new user. */
 export type WithNewUser = (client: PoolClient, user: User) => Promise<void>;
 
@@ -190,16 +192,16 @@ export class UsersRepository {
     });
   }
 
-  setDisabled(id: string, disabled: boolean, also?: WithChange): Promise<'ok' | 'last-admin'> {
+  setDisabled(id: string, disabled: boolean, also?: WithFlag): Promise<'ok' | 'last-admin'> {
     return this.setFlag(id, 'disabled', disabled, disabled, also);
   }
 
-  setAdmin(id: string, isAdmin: boolean, also?: WithChange): Promise<'ok' | 'last-admin'> {
+  setAdmin(id: string, isAdmin: boolean, also?: WithFlag): Promise<'ok' | 'last-admin'> {
     return this.setFlag(id, 'is_admin', isAdmin, !isAdmin, also);
   }
 
   /** Never refused: an auditor does not count as an administrator. */
-  async setAuditor(id: string, isAuditor: boolean, also?: WithChange): Promise<void> {
+  async setAuditor(id: string, isAuditor: boolean, also?: WithFlag): Promise<void> {
     await this.setFlag(id, 'is_auditor', isAuditor, false, also);
   }
 
@@ -227,13 +229,17 @@ export class UsersRepository {
     column: 'disabled' | 'is_admin' | 'is_auditor',
     value: boolean,
     removes: boolean,
-    also?: WithChange,
+    also?: WithFlag,
   ): Promise<'ok' | 'last-admin'> {
     if (!UUID.test(id)) return 'ok';
     return this.serialized(async client => {
       if (removes && (await isLastActiveAdmin(client, id))) return 'last-admin';
+      const { rows } = await client.query<{ differs: boolean }>(
+        `SELECT ${column} <> $2 AS differs FROM users WHERE id = $1 FOR NO KEY UPDATE`,
+        [id, value],
+      );
       await client.query(`UPDATE users SET ${column} = $2 WHERE id = $1`, [id, value]);
-      await also?.(client);
+      await also?.(client, rows[0]?.differs !== true);
       return 'ok';
     });
   }

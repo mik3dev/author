@@ -1,3 +1,4 @@
+import { parse } from 'node:querystring';
 import type { Request } from 'express';
 import { OAuthError } from '../oauth/errors.js';
 import { sentOnce } from '../oauth/params.js';
@@ -9,6 +10,15 @@ export function formField(body: unknown, name: string): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+const rawQueryOf = ({ originalUrl }: Request): string => {
+  const start = originalUrl.indexOf('?');
+  return start === -1 ? '' : originalUrl.slice(start + 1);
+};
+
+/** All of the query, for `formField`: Express's parser drops what comes after 1,000 parameters. */
+export const queryOf = (req: Request): object =>
+  parse(rawQueryOf(req), undefined, undefined, { maxKeys: 0 });
+
 /**
  * The OAuth parameters of a request: the query of a GET, only the form of a POST. Repeated ones stay
  * repeated, so that the protocol rules can refuse them.
@@ -16,8 +26,7 @@ export function formField(body: unknown, name: string): string | undefined {
 export function paramsOf(req: Request): URLSearchParams {
   if (req.method !== 'POST') {
     // The raw query: Express's parser would merge or rename some names.
-    const start = req.originalUrl.indexOf('?');
-    return new URLSearchParams(start === -1 ? '' : req.originalUrl.slice(start + 1));
+    return new URLSearchParams(rawQueryOf(req));
   }
   // The parser makes a string of each value, or an array when the name is repeated. Forms are all
   // that it reads: for any other body there is nothing here.

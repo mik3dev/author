@@ -1,7 +1,9 @@
 import type { Pool } from 'pg';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { untilBlockedBy } from '../../test/locks.js';
 import { setPassword } from '../../test/passwords.js';
 import { usePgTestDb } from '../../test/test-db.js';
+import { inTransaction } from '../db/pool.js';
 import { sha256Hex } from '../opaque.js';
 import { parseEmail, type User, UsersRepository, type WithChange } from './users.repository.js';
 
@@ -190,6 +192,26 @@ describe('UsersRepository', () => {
     expect(await users.findById(id)).toMatchObject({ isAdmin: true });
     expect(await users.setAdmin(id, false, also)).toBe('ok');
     expect(also).toHaveBeenCalledOnce();
+  });
+
+  it('says whether a flag had the value already, as the change before it left it', async () => {
+    const { id } = await add('a@example.com');
+    const also = vi.fn(async () => {});
+    await users.setAuditor(id, true, also);
+    await users.setAuditor(id, true, also);
+    let revoked: Promise<void> | undefined;
+    await inTransaction(pool, async client => {
+      await client.query('UPDATE users SET is_auditor = false WHERE id = $1', [id]);
+      revoked = users.setAuditor(id, false, also);
+      await untilBlockedBy(pool, client);
+    });
+    await revoked;
+    const client = expect.anything();
+    expect(also.mock.calls).toEqual([
+      [client, false],
+      [client, true],
+      [client, true],
+    ]);
   });
 
   it('refuses to disable or demote the last active admin, also when two requests race', async () => {

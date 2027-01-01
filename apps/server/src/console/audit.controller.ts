@@ -1,8 +1,9 @@
-import { Controller, Get, Query, Res } from '@nestjs/common';
-import type { Response } from 'express';
+import { Controller, Get, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { AppsRepository } from '../apps/apps.repository.js';
 import { AuditReader } from '../audit/audit.reader.js';
 import { parseBefore, parseFilter } from '../audit/audit-filter.js';
+import { queryOf } from '../http/params.js';
 import { AccessFor } from '../sso/access.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { AUDIT, eventViews, filterProblems, filterView, searchPath } from './audit-view.js';
@@ -22,7 +23,8 @@ export class AuditController {
 
   @Get()
   @AccessFor('auditor')
-  async search(@Query() query: object, @Res() res: Response): Promise<void> {
+  async search(@Req() req: Request, @Res() res: Response): Promise<void> {
+    const query = queryOf(req);
     const parsed = parseFilter(query);
     const before = parseBefore(query);
     // Before the lists: an app that is made in between would look deleted in its own event.

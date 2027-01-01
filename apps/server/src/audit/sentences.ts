@@ -29,7 +29,7 @@ const ACTION_LABELS: Record<Action, string> = {
   'refresh.reused': 'Refresh token used twice',
   'code.replayed': 'Sign-in code used twice',
   'console.refused': 'Refused a page of the console',
-  'login.failures-skipped': 'Too many failed sign-ins: the rest of the hour is only in the log',
+  'login.failures-skipped': 'Too many failed sign-ins: some of this hour are only in the log',
 };
 
 const RESULTS: Partial<Record<string, string>> = {
@@ -60,11 +60,32 @@ export const labelOf = (action: Action): string => textOf(ACTION_LABELS, action)
 export const resultOf = ({ reason }: AuditRow): string =>
   reason === undefined ? 'OK' : textOf(RESULTS, reason);
 
-/** Whom it is about, unless they did it, and what it changed. */
+/** What the other details mean, when they are true. */
+const DETAILS = {
+  unchanged: 'Nothing changed',
+  replaced: 'Somebody else signed in on that browser',
+  temporary: 'With a temporary password',
+  afterPasswordChange: 'After choosing a new password',
+};
+
+/** The button was pressed, and everything was so already. */
+const isUnchanged = ({ action, details }: AuditRow): boolean =>
+  details?.unchanged === true ||
+  (action === 'app.update' && JSON.stringify(details?.changes) === '{}');
+
+function linesOfDetails(row: AuditRow): string[] {
+  const details: Record<string, unknown> = { ...row.details, unchanged: isUnchanged(row) };
+  return Object.entries(DETAILS)
+    .filter(([name]) => details[name] === true)
+    .map(([, line]) => line);
+}
+
+/** Whom it is about, unless they did it, what it changed, and how. */
 export function linesOf(row: AuditRow): string[] {
   const { userId, actorId, details } = row;
   const about = userId === undefined || userId === actorId ? [] : [`of ${subjectOf(row)}`];
-  return [...about, ...changesOf(details?.changes).flatMap(linesOfField)];
+  const changes = changesOf(details?.changes).flatMap(linesOfField);
+  return [...about, ...changes, ...linesOfDetails(row)];
 }
 
 /** In the order of the form: a `jsonb` has one of its own. What the code does not know goes last. */
@@ -163,5 +184,6 @@ function doerOf({ actorId, userId }: AuditRow): [who: string, you: string] {
 export function ownSentenceOf(row: AuditRow): string {
   const { action } = row;
   const done = find(DONE_TO_YOU, action)?.(...doerOf(row));
-  return done ?? find(YOURS, action)?.(row) ?? labelOf(action);
+  const sentence = done ?? find(YOURS, action)?.(row) ?? labelOf(action);
+  return isUnchanged(row) ? `${sentence} (nothing changed)` : sentence;
 }

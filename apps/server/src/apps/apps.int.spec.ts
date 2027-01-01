@@ -320,6 +320,20 @@ describe('the event of a change', () => {
     ]);
   });
 
+  it('compares with the app as the change before it left it', async () => {
+    const { clientId } = (await create()).app;
+    let disabled: Promise<void> | undefined;
+    await inTransaction(pool, async client => {
+      await client.query('UPDATE apps SET disabled = true WHERE client_id = $1', [clientId]);
+      disabled = service.setDisabled(clientId, true, ACTOR);
+      await untilBlockedBy(pool, client);
+    });
+    await disabled;
+    expect(await eventsOf(clientId, 'app.disable')).toMatchObject([
+      { details: { unchanged: true } },
+    ]);
+  });
+
   it('is not written when the change is refused', async () => {
     const { clientId } = (await create({ type: 'public' })).app;
     const before = await eventsIn(pool);

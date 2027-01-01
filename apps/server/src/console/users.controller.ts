@@ -67,13 +67,20 @@ const AUDITOR = new Map<string, { isAuditor: boolean; action: Action; notice: st
   ['revoke', { isAuditor: false, action: 'user.revoke-auditor', notice: 'auditor-revoked' }],
 ]);
 
-/** The event of a change, in its transaction. Never emails, names or passwords. */
+/**
+ * The event of a change, in its transaction. Never emails, names or passwords. `unchanged`: there was
+ * nothing to change, and the event says so.
+ */
 const record = (
   client: PoolClient,
   req: ViewerRequest,
   action: Action,
   { id }: Pick<User, 'id'>,
-): Promise<void> => recordEvent(client, { ...actorOf(req), action, userId: id });
+  unchanged = false,
+): Promise<void> => {
+  const details = unchanged ? { unchanged } : undefined;
+  return recordEvent(client, { ...actorOf(req), action, userId: id, details });
+};
 
 function newPage(
   res: Response,
@@ -170,9 +177,9 @@ export class UsersController {
     @Res() res: Response,
   ): Promise<void> {
     const user = await this.existing(id);
-    const done = await this.users.setDisabled(user.id, true, async client => {
+    const done = await this.users.setDisabled(user.id, true, async (client, unchanged) => {
       await this.sso.endAllForUser(user.id, client);
-      await record(client, req, 'user.disable', user);
+      await record(client, req, 'user.disable', user, unchanged);
     });
     if (done === 'last-admin') return this.refuse(res, req, user, 'be disabled');
     res.redirect(303, `${pathOf(user)}?notice=disabled`);
@@ -185,8 +192,8 @@ export class UsersController {
     @Res() res: Response,
   ): Promise<void> {
     const user = await this.existing(id);
-    await this.users.setDisabled(user.id, false, client =>
-      record(client, req, 'user.enable', user),
+    await this.users.setDisabled(user.id, false, (client, unchanged) =>
+      record(client, req, 'user.enable', user, unchanged),
     );
     res.redirect(303, `${pathOf(user)}?notice=enabled`);
   }
@@ -247,8 +254,8 @@ export class UsersController {
     const user = await this.existing(id);
     const change = ADMIN.get(formField(body, 'admin') ?? '');
     if (change === undefined) throw new BadRequestException();
-    const done = await this.users.setAdmin(user.id, change.isAdmin, client =>
-      record(client, req, change.action, user),
+    const done = await this.users.setAdmin(user.id, change.isAdmin, (client, unchanged) =>
+      record(client, req, change.action, user, unchanged),
     );
     if (done === 'last-admin') return this.refuse(res, req, user, 'stop being an administrator');
     // This page is closed to them now. The sign-in page says that they are still signed in, or leads
@@ -267,8 +274,8 @@ export class UsersController {
     const user = await this.existing(id);
     const change = AUDITOR.get(formField(body, 'auditor') ?? '');
     if (change === undefined) throw new BadRequestException();
-    await this.users.setAuditor(user.id, change.isAuditor, client =>
-      record(client, req, change.action, user),
+    await this.users.setAuditor(user.id, change.isAuditor, (client, unchanged) =>
+      record(client, req, change.action, user, unchanged),
     );
     res.redirect(303, `${pathOf(user)}?notice=${change.notice}`);
   }

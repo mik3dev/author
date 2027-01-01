@@ -45,7 +45,7 @@ describe('the audit page', () => {
     ['refresh.reused', 'Refresh token used twice'],
     ['code.replayed', 'Sign-in code used twice'],
     ['console.refused', 'Refused a page of the console'],
-    ['login.failures-skipped', 'Too many failed sign-ins: the rest of the hour is only in the log'],
+    ['login.failures-skipped', 'Too many failed sign-ins: some of this hour are only in the log'],
   ])('says what %s is', (action, label) => {
     expect(labelOf(action)).toBe(label);
   });
@@ -166,6 +166,21 @@ describe('the lines of an event', () => {
     ).toEqual(['Type: Web → toString', 'constructor: 1 → {"a":2}']);
   });
 
+  it.each([
+    ['unchanged', 'Nothing changed'],
+    ['replaced', 'Somebody else signed in on that browser'],
+    ['temporary', 'With a temporary password'],
+    ['afterPasswordChange', 'After choosing a new password'],
+  ])('say what this detail means, when it is so: %s', (detail, line) => {
+    expect(linesOf(rowOf({ details: { sids: [], [detail]: true } }))).toEqual(['of Grace', line]);
+    expect(linesOf(rowOf({ details: { [detail]: false } }))).toEqual(['of Grace']);
+  });
+
+  it('say that an edit changed nothing, and nothing else does', () => {
+    expect(ofChanges('app.update', {})).toEqual(['Nothing changed']);
+    expect(ofChanges('app.create', {})).toEqual([]);
+  });
+
   it.each([null, 'x', 7, [], { name: null }, { name: 'x' }, { name: {} }])(
     'are none for changes that say nothing: %j',
     changes => expect(ofChanges('app.update', changes)).toEqual([]),
@@ -201,6 +216,11 @@ describe('one’s own activity', () => {
     expect(ownSentenceOf(rowOf({ action, ...byNobody, details: { recovery: true } }))).toBe(
       byAnother.replace('An administrator', 'Somebody with access to the database'),
     );
+  });
+
+  it('says that nothing changed', () => {
+    const row = rowOf({ action: 'user.grant-admin', details: { unchanged: true } });
+    expect(ownSentenceOf(row)).toBe('An administrator made you an administrator (nothing changed)');
   });
 
   const app = { appName: 'Notes', clientId: 'an-id' };

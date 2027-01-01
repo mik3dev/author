@@ -260,6 +260,24 @@ describe('what an administrator does', () => {
   });
 });
 
+describe('a flag', () => {
+  const flags = Object.entries(CASES).filter(([, { action }]) =>
+    /\.(disable|enable|grant-.*|revoke-.*)$/.test(action),
+  );
+
+  it('is one of eight', () => expect(flags).toHaveLength(8));
+
+  it.each(flags)('that has the value already says so in its event: %s', async (_, one) => {
+    await one.prepare?.();
+    const earlier = await eventsIn(server.pool);
+    for (let i = 0; i < 2; i++) expect((await one.run()).status).toBe(303);
+    expect((await eventsIn(server.pool)).slice(earlier.length)).toMatchObject([
+      { action: one.action, details: null },
+      { action: one.action, details: { unchanged: true } },
+    ]);
+  });
+});
+
 describe('the event of an app', () => {
   const lastDetails = async () => (await eventsIn(server.pool)).at(-1)!.details;
 
@@ -306,7 +324,6 @@ describe('the event of an app', () => {
   it.each([
     ['app.secret', regenerateSecret],
     ['app.disable', () => actOnApp('disable')],
-    ['app.enable', () => actOnApp('enable')],
   ])('has no details: %s', async (action, run) => {
     await run();
     expect((await eventsIn(server.pool)).at(-1)).toMatchObject({ action, details: null });

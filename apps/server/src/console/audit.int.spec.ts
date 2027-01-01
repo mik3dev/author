@@ -198,6 +198,30 @@ describe('a search', () => {
     expect(unescapeHtml(typedIn(html, 'from')!)).toBe(`">${XSS}`);
   });
 
+  // An empty date input would make the next search one of all dates.
+  it.each([
+    ['from=2027-02-30', 'from', '2027-02-30'],
+    ['from=2027-01-02&to=2027-01-01', 'to', '2027-01-01'],
+  ])('leaves a wrong date where a browser shows it: %s', async (query, field, typed) => {
+    const html = await open(`${PAGE}?${query}`, 400);
+    const [input] = new RegExp(`<input id="${field}"[^>]*>`).exec(html)!;
+    expect(input).toContain('type="text"');
+    expect(typedIn(html, field)).toBe(typed);
+    expect(html.match(/type="date"/g)).toHaveLength(1);
+  });
+
+  it('lets the browser refuse half a date, which it would send as none', async () => {
+    expect(await open(PAGE)).not.toContain('novalidate');
+  });
+
+  it('has the filters that come after a thousand parameters', async () => {
+    const many = 'a&'.repeat(1001);
+    await open(`${PAGE}?${many}user=x`, 400);
+    await open(`${PAGE}?${many}before=x`, 400);
+    const { app } = await addOwn({});
+    expect(rowsOf(await open(`${PAGE}?${many}app=${app}`))).toHaveLength(1);
+  });
+
   it('that finds nothing says so', async () => {
     const html = await open(search({ action: 'keys.rotated' }));
     expect(html).toContain('No events match.');
@@ -313,6 +337,18 @@ describe('an event', () => {
     });
   });
 
+  it('of a change that was none says so', async () => {
+    const { clientId } = await addApp(server, { name: 'Notes' });
+    const service = server.app.get(AppsService);
+    await editApp(service, clientId, appInput({ name: 'Notes' }));
+    await admin.post(`/console/apps/${clientId}/enable`).expect(303);
+    expect(await rowsAt({ app: clientId })).toMatchObject([
+      { What: 'Enabled an app app.enable Nothing changed' },
+      { What: 'Changed an app app.update Nothing changed' },
+      { What: expect.stringMatching(/^Created an app/) },
+    ]);
+  });
+
   it('names nobody when nobody was signed in', async () => {
     await login(openBrowser(server), { email: 'no@example.com', password: 'x' }).expect(401);
     await server.app.get(AuditLog).settled();
@@ -331,7 +367,7 @@ describe('a deleted app', () => {
       .send({ confirm: 'yes' })
       .expect(303);
     const html = await open(search({ app: app.clientId }));
-    expect(chosen(html, 'app')).toEqual([`Deleted app (${app.clientId})`]);
+    expect(chosen(html, 'app')).toEqual([`Deleted or unknown app (${app.clientId})`]);
     expect(rowsOf(html)).toMatchObject(
       [
         { App: 'Old notes Deleted', What: /^Deleted an app/ },
@@ -342,9 +378,9 @@ describe('a deleted app', () => {
     expect(html).toContain(`href="${PAGE}?app&#x3D;${app.clientId}"`);
   });
 
-  it('without a name is still one', async () => {
+  it('without a name may be one that never was', async () => {
     const { app, row } = await addOwn({});
-    expect((await row()).App).toBe(`Deleted app ${app}`);
+    expect((await row()).App).toBe(`Deleted or unknown app ${app}`);
   });
 });
 

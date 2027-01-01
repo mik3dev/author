@@ -4,8 +4,9 @@
 {{#if problems}}
 {{> error-summary lead="Nothing was searched."}}
 {{/if}}
-{{!-- A GET form, so that a search has an address. The server validates: see `user-form`. --}}
-<form class="panel filters" method="get" action="/console/audit" novalidate>
+{{!-- A GET form, so that a search has an address. No `novalidate` here: with it, a browser
+  sends half a date, or a day that does not exist, as an empty field, and the search goes without it. --}}
+<form class="panel filters" method="get" action="/console/audit">
   {{#each form.lists}}
   <div class="field">
     <label for="{{name}}">{{label}}</label>
@@ -19,7 +20,7 @@
   {{#each form.days}}
   <div class="field">
     <label for="{{name}}">{{label}}</label>
-    <input id="{{name}}" name="{{name}}" type="date" value="{{value}}"{{#if error}} aria-invalid="true" aria-describedby="{{name}}-error"{{/if}}>
+    <input id="{{name}}" name="{{name}}" type="{{type}}" value="{{value}}"{{#if error}} aria-invalid="true" aria-describedby="{{name}}-error"{{/if}}>
     {{#if error}}<p class="error" id="{{name}}-error">{{error}}</p>{{/if}}
   </div>
   {{/each}}

@@ -102,6 +102,8 @@ Table `audit_events`:
 
 An attempt that changes nothing because it is refused (a wrong field, the only administrator) is not recorded [call].
 
+A change that finds everything as it should be is recorded, because somebody did press the button, and it says so: `details.unchanged` for disabling, enabling and the roles, an empty `changes` for `app.update`, and "Nothing changed" on the pages [call].
+
 **People.** Also in the transaction of what they describe.
 
 | Action | When |

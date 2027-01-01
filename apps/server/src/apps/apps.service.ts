@@ -189,10 +189,13 @@ export class AppsService {
 
   setDisabled(id: string, disabled: boolean, actor: Actor): Promise<void> {
     return inTransaction(this.pool, async client => {
+      const before = await this.apps.lock(client, id);
+      if (before === undefined) throw notFound();
       await write(client, id, 'UPDATE apps SET disabled = $2 WHERE client_id = $1', [disabled]);
       if (disabled) await this.dropIssued(client, id, true);
       const action = disabled ? 'app.disable' : 'app.enable';
-      await recordEvent(client, { ...actor, action, clientId: id });
+      const details = before.disabled === disabled ? { unchanged: true } : undefined;
+      await recordEvent(client, { ...actor, action, clientId: id, details });
     });
   }
 
