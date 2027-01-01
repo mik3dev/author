@@ -67,7 +67,13 @@ interface BrowserSessions {
   sids: string[];
   /** The one that the cookie opens. None when a login replaced that cookie. */
   currentSid: string | undefined;
+  /** Whether any of them is still good: with expired ones only, nobody is signed in. */
+  live: boolean;
 }
+
+/** The sid of the event when they end: the current one, or the only one there is. */
+const sidOfLogout = ({ currentSid, sids }: BrowserSessions): string | undefined =>
+  currentSid ?? (sids.length === 1 ? sids[0] : undefined);
 
 /** The user was disabled, or their password replaced, since the login read them. */
 export class SessionRefused extends UnauthorizedException {}
@@ -140,14 +146,15 @@ async function lockBrowser(
     browser?.userId,
   ]);
   if (browser === undefined) return undefined;
-  const { rows } = await client.query<{ sid: string; current: boolean }>(
-    `SELECT sid, cookie_hash = $2 AS current FROM sso_sessions
+  const { rows } = await client.query<{ sid: string; current: boolean; live: boolean }>(
+    `SELECT sid, cookie_hash = $2 AS current, expires_at > $3 AS live FROM sso_sessions
       WHERE browser_id = $1 ORDER BY sid FOR UPDATE`,
-    [browser.id, cookieHash],
+    [browser.id, cookieHash, Date.now()],
   );
   if (rows.length === 0) return undefined; // ended meanwhile
   const currentSid = rows.find(({ current }) => current)?.sid;
-  return { ...browser, sids: rows.map(({ sid }) => sid), currentSid };
+  const live = rows.some(row => row.live);
+  return { ...browser, sids: rows.map(({ sid }) => sid), currentSid, live };
 }
 
 /**
@@ -204,7 +211,7 @@ async function recordLogin(
     await recordEvent(client, {
       action: 'logout',
       userId: replaced.userId,
-      sid: replaced.currentSid,
+      sid: sidOfLogout(replaced),
       details: { sids: replaced.sids, replaced: true },
     });
   }
@@ -379,13 +386,13 @@ export class SsoService {
       const browser = await lockBrowser(client, cookieValue);
       if (browser === undefined || !condition(browser.sids)) return undefined;
       await this.endBrowser(client, browser);
-      const { userId, currentSid, sids } = browser;
+      const { userId, sids, live } = browser;
       await recordEvent(client, {
         action: 'logout',
-        actorId: userId,
+        actorId: live ? userId : undefined,
         userId,
         clientId: app?.clientId,
-        sid: currentSid,
+        sid: sidOfLogout(browser),
         details: { sids },
       });
       return { userId };

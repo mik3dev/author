@@ -198,6 +198,27 @@ describe('a logout', () => {
     expectEvents(rows, ['logout', { ...by(ada), sid: session.sid, details: { sids } }]);
   });
 
+  // The browser got its new cookie in another tab, or the answer with it was lost.
+  it('with a cookie that a later login replaced has the one session that ends as its own', async () => {
+    const sso = server.app.get(SsoService);
+    const { passwordHash } = ada;
+    const { cookieValue: previous } = await sso.start(ada.id, { passwordHash });
+    const { session } = await sso.start(ada.id, { passwordHash, previous });
+    const rows = await eventsOf(() => logout(browserWith(server, previous)).expect(200));
+    const { sid } = session;
+    expectEvents(rows, ['logout', { ...by(ada), sid, details: { sids: [sid] } }]);
+  });
+
+  it('of a session that has expired has its user and no actor: nobody was signed in', async () => {
+    await login(browser, ada).expect(303);
+    const sid = await sidOf(ada);
+    await server.pool.query('UPDATE sso_sessions SET expires_at = 1 WHERE sid = $1', [sid]);
+    const log = captureLogs();
+    const rows = await eventsOf(() => logout(browser).expect(200));
+    expectEvents(rows, ['logout', { user_id: ada.id, sid, details: { sids: [sid] } }]);
+    expect(log.raw()).toMatchObject([{ event: 'logout', userId: ada.id, auditId: rows[0]!.id }]);
+  });
+
   it('leaves none when there is no session', async () => {
     const log = captureLogs();
     const rows = await eventsOf(async () => {
@@ -235,13 +256,18 @@ describe('a sign-in to an app', () => {
     ]);
   });
 
-  /** One like that of `signInToApp`, but for `changes`. */
-  const earlier = (secondsAgo: number, changes: Partial<EventRow> = {}) =>
-    addEvent(server.pool, {
+  /** One like that of `signInToApp`, but for `changes`. By the clock of Postgres, which decides. */
+  async function earlier(secondsAgo: number, changes: Partial<EventRow> = {}): Promise<void> {
+    const { rows } = await server.pool.query<{ at: Date }>(
+      'SELECT clock_timestamp() - make_interval(secs => $1) AS at',
+      [secondsAgo],
+    );
+    await addEvent(server.pool, {
       ...{ action: 'app.sign-in', ...by(ada), client_id: app.clientId, sid },
-      at: new Date(Date.now() - secondsAgo * 1000),
+      at: rows[0]!.at,
       ...changes,
     });
+  }
 
   it('leaves another one after a minute', async () => {
     await earlier(61);
