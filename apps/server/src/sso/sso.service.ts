@@ -306,18 +306,16 @@ export class SsoService {
 
   /**
    * With every refresh token of the user, also those that outlived their session, and every unused
-   * code. With `db`, as part of its transaction. The session `kept` stays, under a new sid and with
-   * its new cookie, and nothing that was issued under it.
+   * code. Only in the transaction of `client`, which also records why: no event is written here. The
+   * session `kept` stays, under a new sid and with its new cookie, and nothing that was issued under
+   * it.
    */
-  endAllForUser(userId: string, db?: PoolClient, kept?: KeptSession): Promise<void> {
-    const run = async (client: PoolClient): Promise<void> => {
-      // The user first, like `start`: a login that is starting commits, and its session ends too.
-      await client.query('SELECT FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
-      const keptSid = kept === undefined ? null : await renew(client, userId, kept);
-      const revoke = () => this.refreshTokens.revokeSubject(userId, client);
-      await endWhere(client, 'user_id', [userId], revoke, keptSid);
-    };
-    return db === undefined ? inTransaction(this.pool, run) : run(db);
+  async endAllForUser(userId: string, client: PoolClient, kept?: KeptSession): Promise<void> {
+    // The user first, like `start`: a login that is starting commits, and its session ends too.
+    await client.query('SELECT FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
+    const keptSid = kept === undefined ? null : await renew(client, userId, kept);
+    const revoke = () => this.refreshTokens.revokeSubject(userId, client);
+    await endWhere(client, 'user_id', [userId], revoke, keptSid);
   }
 
   /** The same, because an administrator asked for it: with its event, or not at all. */

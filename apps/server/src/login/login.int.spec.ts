@@ -14,6 +14,7 @@ import {
 import { startServer, type TestServer } from '../../test/harness.js';
 import { expectPageLimit } from '../../test/page-limit.js';
 import { setPassword } from '../../test/passwords.js';
+import { inTransaction } from '../db/pool.js';
 import { newOpaque } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
@@ -261,7 +262,9 @@ describe('a login that races a change of the account', () => {
     const events = failures();
     during(async () => {
       await setPassword(server.pool, account.id, second, true);
-      await server.app.get(SsoService).endAllForUser(account.id);
+      await inTransaction(server.pool, client =>
+        server.app.get(SsoService).endAllForUser(account.id, client),
+      );
     });
     const res = await login(open(), account).expect(401);
     expect(cookiesOf(res)).toEqual([]);

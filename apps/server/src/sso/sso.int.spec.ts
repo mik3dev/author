@@ -5,10 +5,11 @@ import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
 import { setPassword } from '../../test/passwords.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
+import { inTransaction } from '../db/pool.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
 import { UsersRepository } from '../users/users.repository.js';
-import { SessionChanged, SessionRefused, SsoService } from './sso.service.js';
+import { type KeptSession, SessionChanged, SessionRefused, SsoService } from './sso.service.js';
 
 const HOUR = 3_600_000;
 const db = usePgTestDb();
@@ -43,6 +44,9 @@ async function addUser(mustChangePassword = false): Promise<string> {
 /** `start` after a login that verified the hash of `addUser`. */
 const start = (userId: string, options: Partial<Parameters<SsoService['start']>[1]> = {}) =>
   sso.start(userId, { passwordHash: 'hash', ...options });
+
+const endAll = (userId: string, kept?: KeptSession): Promise<void> =>
+  inTransaction(pool, client => sso.endAllForUser(userId, client, kept));
 
 async function addCode(userId: string, sid: string, usedAt: number | null = null) {
   const hash = randomUUID();
@@ -444,9 +448,9 @@ describe('a login form sent more than once', () => {
       await Promise.all([
         ...cookies.map(cookie => sso.end(cookie)),
         ...cookies.map(previous => start(ada.userId, { previous })),
-        sso.endAllForUser(ada.userId),
+        endAll(ada.userId),
       ]);
-      await Promise.all([ada, eve].map(({ userId }) => sso.endAllForUser(userId)));
+      await Promise.all([ada, eve].map(({ userId }) => endAll(userId)));
       await expectAllEnded(ada);
       await expectAllEnded(eve);
     }
@@ -615,15 +619,14 @@ describe('the cookie that a reset of the own password replaced', () => {
     const userId = await addUser();
     const { cookieValue: old, session } = await start(userId);
     const next = newOpaque();
-    await sso.endAllForUser(userId, undefined, {
+    await endAll(userId, {
       sid: session.sid,
       cookieValue: old,
       newCookieValue: next,
     });
     const { sid } = (await sso.find(old))!;
     const last = newOpaque();
-    const resetAgain = () =>
-      sso.endAllForUser(userId, undefined, { sid, cookieValue: old, newCookieValue: last });
+    const resetAgain = () => endAll(userId, { sid, cookieValue: old, newCookieValue: last });
     return { userId, old, next, last, sid, resetAgain };
   }
 
@@ -726,18 +729,14 @@ describe('SsoService.end and endAllForUser', () => {
       await addRefreshToken(ada, randomUUID()),
     ];
     const kept = await addRefreshToken(eve, (await start(eve)).session.sid);
-    await sso.endAllForUser(ada);
+    await endAll(ada);
     for (const token of tokens) expect(await isAlive(token)).toBe(false);
     expect(await isAlive(kept)).toBe(true);
   });
 
   it.each([
     ['end', 'revokeBySid', ({ cookieValue }: { cookieValue: string }) => sso.end(cookieValue)],
-    [
-      'endAllForUser',
-      'revokeSubject',
-      ({ userId }: { userId: string }) => sso.endAllForUser(userId),
-    ],
+    ['endAllForUser', 'revokeSubject', ({ userId }: { userId: string }) => endAll(userId)],
     [
       'the login of another user',
       'revokeBySid',
@@ -764,7 +763,7 @@ describe('SsoService.end and endAllForUser', () => {
   it.each<[string, (login: Awaited<ReturnType<typeof start>>) => Promise<unknown>]>([
     ['end', ({ cookieValue }) => sso.end(cookieValue)],
     ['endHinted', ({ cookieValue, session }) => sso.endHinted(cookieValue, session.sid)],
-    ['endAllForUser', ({ session }) => sso.endAllForUser(session.userId)],
+    ['endAllForUser', ({ session }) => endAll(session.userId)],
   ])('%s waits for a login of the same user in progress, and ends it too', async (_, end) => {
     const userId = await addUser();
     const first = await start(userId);
@@ -798,7 +797,7 @@ describe('SsoService.end and endAllForUser', () => {
     const kept = await start(eve);
     await addCode(ada, sessions[0]!.session.sid);
     const keptCode = await addCode(eve, kept.session.sid);
-    await sso.endAllForUser(ada);
+    await endAll(ada);
     expect(await sessionsOf(ada)).toEqual([]);
     expect(await codesOf(ada)).toEqual([]);
     expect(await sso.find(kept.cookieValue)).toEqual(kept.session);

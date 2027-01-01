@@ -62,7 +62,8 @@ const afterCommits = new WeakMap<PoolClient, (() => void)[]>();
 
 /**
  * Runs once the transaction that `inTransaction` opened on `client` has committed. Throws outside of
- * one, and that is also where these callbacks run.
+ * one, and that is also where these callbacks run. `run` must be synchronous: nobody waits for it, so
+ * the rejection of an async one would be lost.
  */
 export function afterCommit(client: PoolClient, run: () => void): void {
   const waiting = afterCommits.get(client);
