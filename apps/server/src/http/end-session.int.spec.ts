@@ -3,7 +3,7 @@ import { signJwt, StaticKeyStore } from '@mik3dev/auth-crypto';
 import { Logger } from '@nestjs/common';
 import * as oidc from 'openid-client';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { addApp, type ParamChanges, toParams } from '../../test/apps.js';
+import { ACTOR, addApp, type ParamChanges, toParams } from '../../test/apps.js';
 import { addAccount, continuation, hiddenFields, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import {
@@ -111,8 +111,8 @@ async function strangersHint({ hint }: SignedIn): Promise<string> {
 
 describe('/end-session with a hint for this session', () => {
   it('logs out directly with a hint for this session and returns to the app with state', async () => {
-    const { lines } = captureLogs();
     const scene = await signIn();
+    const { lines } = captureLogs();
     const params = {
       id_token_hint: scene.hint,
       client_id: scene.app.clientId,
@@ -219,8 +219,8 @@ describe('/end-session with a hint for this session', () => {
   });
 
   it('takes both to the app when two arrive at the same time', async () => {
-    const { lines } = captureLogs();
     const scene = await signIn();
+    const { lines } = captureLogs();
     const params = { id_token_hint: scene.hint, post_logout_redirect_uri: OUT };
     const both = [1, 2].map(async () => endSession(scene.cookieValue, params));
     for (const { status, headers } of await Promise.all(both)) {
@@ -251,8 +251,8 @@ describe('/end-session that has to ask', () => {
     ['access token as hint', async scene => (await firstTokens(server, scene)).access_token],
     ['hint that is no token', () => 'x'],
   ])('asks first with %s', async (_, hintOf) => {
-    const { lines } = captureLogs();
     const scene = await signIn();
+    const { lines } = captureLogs();
     const fields = {
       client_id: scene.app.clientId,
       post_logout_redirect_uri: OUT,
@@ -293,7 +293,7 @@ describe('/end-session that has to ask', () => {
 
   it('does not take the word of a disabled app', async () => {
     const scene = await signIn();
-    await server.app.get(AppsService).setDisabled(scene.app.clientId, true);
+    await server.app.get(AppsService).setDisabled(scene.app.clientId, true, ACTOR);
     const res = await endSession(scene.cookieValue, { id_token_hint: scene.hint }).expect(200);
     expect(res.text).not.toContain('Notes');
     expect(hiddenFields(res)).toEqual({});
@@ -301,9 +301,9 @@ describe('/end-session that has to ask', () => {
   });
 
   it('after confirming, returns only to a URI registered for client_id', async () => {
-    const { lines } = captureLogs();
     const scene = await signIn();
     const other = await addApp(server, { postLogoutRedirectUris: ['https://other.example/'] });
+    const { lines } = captureLogs();
     const params = { client_id: scene.app.clientId, post_logout_redirect_uri: OUT, state: 'a&b' };
     const fields = hiddenFields(await endSession(scene.cookieValue, params).expect(200));
     // A hidden field is input.
@@ -335,8 +335,8 @@ describe('/end-session that has to ask', () => {
 // app of such a hint is worth as much as a `client_id`, which anybody can write, and no more.
 describe('/end-session with a hint that does not verify, and no client_id', () => {
   it('asks after an expired hint, and then ends the session and returns to the app', async () => {
-    const { lines } = captureLogs();
     const scene = await signIn();
+    const { lines } = captureLogs();
     const id_token_hint = await oldHint(scene, 13 * HOUR);
     const params = { id_token_hint, post_logout_redirect_uri: OUT, state: 'a&b' };
     const page = await endSession(scene.cookieValue, params).expect(200);
@@ -362,8 +362,8 @@ describe('/end-session with a hint that does not verify, and no client_id', () =
   });
 
   it('returns to the app at once when nobody is signed in', async () => {
-    const { lines } = captureLogs();
     const scene = await signIn();
+    const { lines } = captureLogs();
     const id_token_hint = await oldHint(scene, 13 * HOUR);
     const params = { id_token_hint, post_logout_redirect_uri: OUT, state: 's' };
     for (const cookie of [undefined, newOpaque()]) {
@@ -397,8 +397,8 @@ describe('/end-session with a hint that does not verify, and no client_id', () =
     ['with a signature of another token', ({ hint }) => withClaims(hint, { sub: 'somebody' })],
     ['that is not signed', ({ hint }) => withClaims(hint, {}).split('.').with(2, '').join('.')],
   ])('ends nothing on the word of a hint %s', async (_, hintOf) => {
-    const { lines } = captureLogs();
     const scene = await signIn();
+    const { lines } = captureLogs();
     const id_token_hint = await hintOf(scene);
     expect(partsOf(id_token_hint).claims).toMatchObject({
       aud: scene.app.clientId,
@@ -452,7 +452,7 @@ describe('/end-session with a hint that does not verify, and no client_id', () =
     [
       'a disabled app',
       async scene => {
-        await server.app.get(AppsService).setDisabled(scene.app.clientId, true);
+        await server.app.get(AppsService).setDisabled(scene.app.clientId, true, ACTOR);
         return oldHint(scene, 13 * HOUR);
       },
     ],
@@ -495,7 +495,7 @@ describe('a request that is not right', () => {
     [
       'client_id of a disabled app',
       async ({ app }) => {
-        await server.app.get(AppsService).setDisabled(app.clientId, true);
+        await server.app.get(AppsService).setDisabled(app.clientId, true, ACTOR);
         return { ...NO_HINT, post_logout_redirect_uri: null };
       },
     ],
@@ -590,12 +590,12 @@ describe('/end-session when nobody is signed in', () => {
     ['no cookie', () => undefined],
     ['an unknown cookie', () => newOpaque()],
   ])('works with %s', async (_, cookieOf) => {
+    const { clientId } = await addApp(server, { postLogoutRedirectUris: [OUT] });
     const { lines } = captureLogs();
     const page = await endSession(cookieOf()).expect(200);
     expect(page.text).toContain('You are signed out');
     expect(page.text).toContain('<a href="/login">Sign in</a>');
     expect(page.headers['set-cookie']).toEqual(CLEARED);
-    const { clientId } = await addApp(server, { postLogoutRedirectUris: [OUT] });
     const params = { client_id: clientId, post_logout_redirect_uri: OUT, state: 's' };
     const res = await endSession(cookieOf(), params).expect(303);
     expect(res.headers.location).toBe(`${OUT}?state=s`);
@@ -609,8 +609,8 @@ describe('/end-session when nobody is signed in', () => {
     ['a restricted', [RESTRICT]],
     ['a restricted, expired', [RESTRICT, EXPIRE]],
   ])('has nothing to ask with %s session', async (_, changes) => {
-    const { lines } = captureLogs();
     const scene = await signIn();
+    const { lines } = captureLogs();
     for (const change of changes) await server.pool.query(change, [scene.session.sid]);
     const elsewhere = await oldHint(scene, 0, { sid: randomUUID() });
     const page = await endSession(scene.cookieValue, { id_token_hint: elsewhere }).expect(200);
@@ -652,8 +652,8 @@ describe('/end-session when the session has expired', () => {
     ['an expired hint', scene => oldHint(scene, 13 * HOUR)],
     ['a hint from another session', scene => oldHint(scene, 0, { sid: randomUUID() })],
   ])('asks with %s, and ends nothing yet', async (_, hintOf) => {
-    const { lines } = captureLogs();
     const scene = await signInAndExpire();
+    const { lines } = captureLogs();
     const fields = { client_id: scene.app.clientId, post_logout_redirect_uri: OUT, state: 's' };
     const params = { ...fields, id_token_hint: await hintOf(scene) };
     const res = await endSession(scene.cookieValue, params).expect(200);
@@ -671,8 +671,8 @@ describe('/end-session when the session has expired', () => {
   });
 
   it('after confirming, ends it with its refresh tokens and returns to the app', async () => {
-    const { lines } = captureLogs();
     const scene = await signInAndExpire();
+    const { lines } = captureLogs();
     const params = { client_id: scene.app.clientId, post_logout_redirect_uri: OUT };
     const fields = hiddenFields(await endSession(scene.cookieValue, params).expect(200));
     const res = await logout(scene.cookieValue, fields).expect(200);

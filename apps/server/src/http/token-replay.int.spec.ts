@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { editApp, type ParamChanges } from '../../test/apps.js';
+import { ACTOR, editApp, type ParamChanges } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
 import {
@@ -214,8 +214,8 @@ describe('a change that lands while the code is being exchanged', () => {
         return users().resetPassword(grant.userId, 'hash', 'temporary', endAll(grant, kept));
       },
     ],
-    ['a disabled app', ({ app }) => apps().setDisabled(app.clientId, true)],
-    ['a deleted app', ({ app }) => apps().delete(app.clientId)],
+    ['a disabled app', ({ app }) => apps().setDisabled(app.clientId, true, ACTOR)],
+    ['a deleted app', ({ app }) => apps().delete(app.clientId, ACTOR)],
     [
       'a deleted code',
       ({ app }) =>

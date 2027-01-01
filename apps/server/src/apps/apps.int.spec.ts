@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { Logger } from '@nestjs/common';
 import type { Pool } from 'pg';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { appInput, editApp } from '../../test/apps.js';
+import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { ACTOR, appInput, editApp } from '../../test/apps.js';
+import { eventsIn, refuseEvents } from '../../test/audit.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { PageException } from '../http/error-pages.filter.js';
 import type { ClientAuth } from '../oauth/client-auth.js';
@@ -13,6 +15,7 @@ import { AppsRepository } from './apps.repository.js';
 import { AppChanged, AppsService, settingsDigest } from './apps.service.js';
 
 const db = usePgTestDb();
+Logger.overrideLogger(false); // each change of an app logs a line
 
 let pool: Pool;
 let apps: AppsRepository;
@@ -23,7 +26,7 @@ beforeAll(async () => {
   service = new AppsService(pool, apps, new PgRefreshTokenStore(pool));
 });
 
-const create = (changes: Partial<AppInput> = {}) => service.create(appInput(changes));
+const create = (changes: Partial<AppInput> = {}) => service.create(appInput(changes), ACTOR);
 const createService = () =>
   create({ type: 'service', redirectUris: [], audience: 'https://api.example' });
 const statusOf = (promise: Promise<unknown>) =>
@@ -73,7 +76,7 @@ describe('AppsService.create', () => {
       extraScopes: ['notes:read'],
       refreshEnabled: false,
     });
-    const { app } = await service.create(input);
+    const { app } = await service.create(input, ACTOR);
     expect(app).toEqual({
       ...input,
       clientId: expect.any(String),
@@ -128,7 +131,7 @@ describe('AppsRepository', () => {
     ]) {
       expect(await apps.isPublicOrigin(other), other).toBe(false);
     }
-    await service.setDisabled(app.clientId, true);
+    await service.setDisabled(app.clientId, true, ACTOR);
     expect(await apps.isPublicOrigin(`https://${name}.example`)).toBe(false);
 
     const web = await create({ redirectUris: [`https://web-${name}.example/cb`] });
@@ -171,22 +174,24 @@ describe('AppsService.update', () => {
   it('refuses an edit made from other settings than the stored ones, and does nothing', async () => {
     const { app } = await create();
     const opened = settingsDigest(app);
-    const saved = await service.update(app.clientId, appInput({ name: 'First' }), opened);
+    const saved = await service.update(app.clientId, appInput({ name: 'First' }), opened, ACTOR);
     const code = await addCode(app.clientId);
     const input = appInput({ name: 'Second' });
     for (const digest of [opened, '', settingsDigest(app).toUpperCase()]) {
-      await expect(service.update(app.clientId, input, digest)).rejects.toThrow(AppChanged);
+      await expect(service.update(app.clientId, input, digest, ACTOR)).rejects.toThrow(AppChanged);
     }
     expect(await apps.findByClientId(app.clientId)).toEqual(saved);
     expect(await codesOf(app.clientId)).toEqual([code]);
-    await service.update(app.clientId, input, settingsDigest(saved));
+    await service.update(app.clientId, input, settingsDigest(saved), ACTOR);
   });
 
   it('saves one of two edits made from the same settings at once', async () => {
     const { app } = await create();
     const names = ['One', 'Two', 'Three', 'Four'];
     const all = await Promise.allSettled(
-      names.map(name => service.update(app.clientId, appInput({ name }), settingsDigest(app))),
+      names.map(name =>
+        service.update(app.clientId, appInput({ name }), settingsDigest(app), ACTOR),
+      ),
     );
     const [saved, ...others] = all.flatMap(result =>
       result.status === 'fulfilled' ? [result.value] : [],
@@ -215,8 +220,8 @@ describe('settingsDigest', () => {
     ];
     const digests = changes.map(change => settingsDigest({ ...app, ...change }));
     expect(new Set([digest, ...digests]).size).toBe(changes.length + 1);
-    await service.setDisabled(app.clientId, true);
-    await service.regenerateSecret(app.clientId);
+    await service.setDisabled(app.clientId, true, ACTOR);
+    await service.regenerateSecret(app.clientId, ACTOR);
     expect(settingsDigest(await service.existing(app.clientId))).toBe(digest);
   });
 });
@@ -230,7 +235,7 @@ describe('AppsService', () => {
     const id = app.clientId;
     for (const edit of [
       () => editApp(service, id, appInput()),
-      () => service.setDisabled(id, true),
+      () => service.setDisabled(id, true, ACTOR),
     ]) {
       await addCode(id);
       await edit();
@@ -241,33 +246,65 @@ describe('AppsService', () => {
 
   it('enables a disabled app again', async () => {
     const { app } = await create();
-    await service.setDisabled(app.clientId, true);
+    await service.setDisabled(app.clientId, true, ACTOR);
     expect(await apps.findByClientId(app.clientId)).toMatchObject({ disabled: true });
-    await service.setDisabled(app.clientId, false);
+    await service.setDisabled(app.clientId, false, ACTOR);
     expect(await apps.findByClientId(app.clientId)).toEqual(app);
   });
 
   it('deletes an app with its codes', async () => {
     const { app } = await create();
     await addCode(app.clientId, 1);
-    await service.delete(app.clientId);
+    await service.delete(app.clientId, ACTOR);
     expect(await apps.findByClientId(app.clientId)).toBeUndefined();
     expect(await codesOf(app.clientId)).toEqual([]);
   });
 
   it('answers 404 for an unknown id', async () => {
     for (const id of [randomUUID(), 'nope', '\u0000']) {
-      expect(await statusOf(service.update(id, appInput(), 'x'))).toBe(404);
-      expect(await statusOf(service.regenerateSecret(id))).toBe(404);
-      expect(await statusOf(service.setDisabled(id, true))).toBe(404);
-      expect(await statusOf(service.delete(id))).toBe(404);
+      expect(await statusOf(service.update(id, appInput(), 'x', ACTOR))).toBe(404);
+      expect(await statusOf(service.regenerateSecret(id, ACTOR))).toBe(404);
+      expect(await statusOf(service.setDisabled(id, true, ACTOR))).toBe(404);
+      expect(await statusOf(service.delete(id, ACTOR))).toBe(404);
     }
   });
 
   it('gives a public app no secret, also later', async () => {
     const { app } = await create({ type: 'public' });
-    expect(await statusOf(service.regenerateSecret(app.clientId))).toBe(400);
+    expect(await statusOf(service.regenerateSecret(app.clientId, ACTOR))).toBe(400);
     expect(await apps.findByClientId(app.clientId)).toEqual(app);
+  });
+});
+
+describe('the event of a change', () => {
+  const edit = (id: string) => editApp(service, id, appInput({ name: 'Renamed' }));
+
+  it.each([
+    ['app.update', edit],
+    ['app.disable', (id: string) => service.setDisabled(id, true, ACTOR)],
+    ['app.delete', (id: string) => service.delete(id, ACTOR)],
+  ] as const)(
+    'keeps the codes of the app too when it cannot be written: %s',
+    async (action, run) => {
+      const { app } = await create();
+      const code = await addCode(app.clientId);
+      onTestFinished(await refuseEvents(pool, action));
+      await expect(run(app.clientId)).rejects.toThrow('violates check constraint');
+      expect(await apps.findByClientId(app.clientId)).toEqual(app);
+      expect(await codesOf(app.clientId)).toEqual([code]);
+    },
+  );
+
+  it('is not written when the change is refused', async () => {
+    const { clientId } = (await create({ type: 'public' })).app;
+    const before = await eventsIn(pool);
+    expect(await statusOf(service.regenerateSecret(clientId, ACTOR))).toBe(400);
+    expect(await statusOf(edit(clientId))).toBe(400); // another type
+    for (const id of [randomUUID(), 'nope']) {
+      expect(await statusOf(service.setDisabled(id, true, ACTOR))).toBe(404);
+      expect(await statusOf(service.delete(id, ACTOR))).toBe(404);
+    }
+    expect(await eventsIn(pool)).toEqual(before);
   });
 });
 
@@ -292,7 +329,7 @@ describe('AppsService.authenticate', () => {
 
   it('replaces the secret at once', async () => {
     const { app, secret } = await create();
-    const next = await service.regenerateSecret(app.clientId);
+    const next = await service.regenerateSecret(app.clientId, ACTOR);
     expect(next).not.toBe(secret);
     const auth = { clientId: app.clientId, method: 'basic' as const };
     expect(await failure({ ...auth, secret: secret! })).toEqual(FAILED);
@@ -325,7 +362,7 @@ describe('AppsService.authenticate', () => {
     const wrong = await failure({ clientId, method: 'basic', secret: 'wrong' });
     const unknown = await failure({ clientId: randomUUID(), method: 'basic', secret: 'wrong' });
     const malformed = await failure({ clientId: '\u0000', method: 'none' });
-    await service.setDisabled(clientId, true);
+    await service.setDisabled(clientId, true, ACTOR);
     const disabled = await failure({ clientId, method: 'basic', secret: secret! });
     for (const error of [unknown, malformed, disabled]) expect(error).toEqual(wrong);
   });

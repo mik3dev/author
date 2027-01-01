@@ -3,7 +3,7 @@ import { AuthenticationService } from '@mik3dev/nestjs-auth';
 import * as oidc from 'openid-client';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { appInput, editApp } from '../../test/apps.js';
+import { ACTOR, appInput, editApp } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import {
   clientCredentials,
@@ -177,7 +177,7 @@ describe('/userinfo', () => {
       'disabled app',
       async () => {
         const { scene, token } = await signedIn();
-        await server.app.get(AppsService).setDisabled(scene.app.clientId, true);
+        await server.app.get(AppsService).setDisabled(scene.app.clientId, true, ACTOR);
         return bearer(token);
       },
       401,
@@ -187,7 +187,7 @@ describe('/userinfo', () => {
       'deleted app',
       async () => {
         const { scene, token } = await signedIn();
-        await server.app.get(AppsService).delete(scene.app.clientId);
+        await server.app.get(AppsService).delete(scene.app.clientId, ACTOR);
         return bearer(token);
       },
       401,

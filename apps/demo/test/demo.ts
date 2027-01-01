@@ -3,7 +3,7 @@ import { expect, vi } from 'vitest';
 // The real server, with its own test harness and helpers: the demo is a client of what we ship.
 import type { AppInput } from '../../server/src/apps/app-input.js';
 import { AppsService } from '../../server/src/apps/apps.service.js';
-import { appInput } from '../../server/test/apps.js';
+import { ACTOR, appInput } from '../../server/test/apps.js';
 import {
   type Account,
   addAccount,
@@ -66,6 +66,7 @@ export async function registerDemo(
       audience: `${url}/api`,
       ...changes,
     }),
+    ACTOR,
   );
   return { clientId: app.clientId, secret: secret ?? '' };
 }

@@ -5,7 +5,7 @@ import { Logger } from '@nestjs/common';
 import { getStorageToken, type ThrottlerStorage } from '@nestjs/throttler';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { addApp, authorizeUrl } from '../../test/apps.js';
+import { ACTOR, addApp, authorizeUrl } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { AppsRepository } from '../apps/apps.repository.js';
 import { AppsService } from '../apps/apps.service.js';
@@ -117,7 +117,7 @@ describe('CORS', () => {
     const own = `https://${randomUUID()}.example`;
     const app = await addApp(server, { type: 'public', redirectUris: [`${own}/cb`] });
     expectAllowed(await send('GET', PATHS[3], { origin: own }), own);
-    await server.app.get(AppsService).setDisabled(app.clientId, true);
+    await server.app.get(AppsService).setDisabled(app.clientId, true, ACTOR);
     expectNotAllowed(await send('GET', PATHS[3], { origin: own }));
   });
 
