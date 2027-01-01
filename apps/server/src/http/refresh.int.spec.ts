@@ -283,14 +283,15 @@ describe('a failure of ours', () => {
     const scene = await newScene(server);
     const { refresh_token } = await firstTokens(server, scene);
     const store = server.app.get(PgRefreshTokenStore);
-    for (const method of ['find', 'consume'] as const) {
+    for (const method of ['find', 'save', 'consume'] as const) {
       vi.spyOn(store, method).mockRejectedValueOnce(new Error('database gone'));
       const { status, body } = await refresh(server, scene, refresh_token);
       expect(status).toBe(500);
       expect(body).toEqual({ error: 'server_error' });
     }
-    expect(logged).toHaveBeenCalledTimes(2);
+    expect(logged).toHaveBeenCalledTimes(3);
     await refresh(server, scene, refresh_token).expect(200);
+    expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 0 });
   });
 
   it('leaves no token in the logs, and neither does a replay', async () => {

@@ -5,7 +5,7 @@ import type {
 } from '@mik3dev/nestjs-auth';
 import { describe, expect, it } from 'vitest';
 
-// Copied from the library example's `src/storage/store.contract.ts` (1.0.0), without the
+// Copied from the library example's `src/storage/store.contract.ts` (1.0.1), without the
 // users part, and with a login id that is a uuid, like every one of this server.
 
 const T0 = 1_800_000_000_000;
@@ -47,6 +47,18 @@ export function refreshTokenStoreContract(make: () => Promise<RefreshTokenStore>
         subject: 'user-1',
         clientId: 'app-1',
       });
+    });
+
+    // A refresh saves the new token before it uses up the old one.
+    it('saving a successor leaves the token before it usable, and using that one leaves the successor', async () => {
+      const store = await make();
+      const old = record();
+      const next = record({ familyId: old.familyId });
+      await store.save(old);
+      await store.save(next);
+      expect(await store.find(old.tokenHash, T0)).toEqual({ status: 'ok', record: old });
+      expect(await store.consume(old.tokenHash, T0)).toEqual({ status: 'ok', record: old });
+      expect(await store.consume(next.tokenHash, T0)).toEqual({ status: 'ok', record: next });
     });
 
     it('a used token of a session without a client brings back none', async () => {
