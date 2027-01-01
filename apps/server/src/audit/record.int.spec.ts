@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import request from 'supertest';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { eventsIn } from '../../test/audit.js';
 import { startServer } from '../../test/harness.js';
 import { captureLogs } from '../../test/logs.js';
@@ -102,8 +102,11 @@ describe('recordEvent', () => {
 
   it('refuses a client that is in no transaction of inTransaction', async () => {
     const client = await pool.connect();
-    await expect(recordEvent(client, ENABLE)).rejects.toThrow('inTransaction');
-    client.release();
+    try {
+      await expect(recordEvent(client, ENABLE)).rejects.toThrow('inTransaction');
+    } finally {
+      client.release(); // or `pool.end()` would wait for it
+    }
     let late: PoolClient | undefined;
     await inTransaction(pool, async used => {
       late = used;
@@ -128,6 +131,7 @@ describe('recordEvent', () => {
 describe('the address of an event', () => {
   it('is that of the request, through awaits and queries', async () => {
     const server = await startServer();
+    onTestFinished(() => server.close());
     log = captureLogs(); // the harness ends the one of before
     await request(server.address)
       .post('/setup')
@@ -145,7 +149,6 @@ describe('the address of an event', () => {
       { action: 'setup.completed', ip: '10.9.8.7' },
     ]);
     expect(log.raw()).toMatchObject([{ event: 'setup.completed', ip: '10.9.8.7' }]);
-    await server.close();
   });
 });
 

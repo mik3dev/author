@@ -60,11 +60,26 @@ export function limited(text: string, limitMs: number, values?: unknown[]): Quer
 // it is only here while `inTransaction` has it.
 const afterCommits = new WeakMap<PoolClient, (() => void)[]>();
 
-/** Runs once the transaction that `inTransaction` opened on `client` has committed. Throws outside of one. */
+/**
+ * Runs once the transaction that `inTransaction` opened on `client` has committed. Throws outside of
+ * one, and that is also where these callbacks run.
+ */
 export function afterCommit(client: PoolClient, run: () => void): void {
   const waiting = afterCommits.get(client);
   if (waiting === undefined) throw new Error('this client is in no transaction of inTransaction');
   waiting.push(run);
+}
+
+/** The change is saved: one that throws must not report it as failed, nor keep the others from running. */
+function runAfterCommit(callbacks: (() => void)[]): void {
+  for (const callback of callbacks) {
+    try {
+      callback();
+    } catch {
+      // Constant message: the error may hold anything.
+      logger.error('A callback after a commit failed');
+    }
+  }
 }
 
 /**
@@ -88,8 +103,9 @@ export async function inTransaction<T>(
     const result = await run(client);
     const { command } = await client.query('COMMIT');
     failed = false;
+    afterCommits.delete(client); // it is over: one more callback would never run
     // After a query that failed, and whose error `run` caught, Postgres answers ROLLBACK.
-    if (command === 'COMMIT') waiting.forEach(callback => callback());
+    if (command === 'COMMIT') runAfterCommit(waiting);
     return result;
   } finally {
     afterCommits.delete(client);

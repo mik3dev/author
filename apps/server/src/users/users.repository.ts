@@ -30,7 +30,8 @@ const COLUMNS = `id, email, name, password_hash AS "passwordHash", is_admin AS "
   created_at AS "createdAt"`;
 // It travels by chat or email, and stays there.
 const TEMPORARY_PASSWORD_MS = 7 * 24 * 3_600_000;
-const UNIQUE_VIOLATION = '23505';
+// The name that Postgres gave to the UNIQUE of the column.
+const EMAIL_IS_UNIQUE = 'users_email_key';
 // The id column is a uuid: anything else would be a query error instead of "no such user".
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^@\s\p{Cc}]+@[^@\s\p{Cc}]+$/u;
@@ -66,12 +67,12 @@ async function insert(db: Pool | PoolClient, user: NewUser): Promise<User> {
   return rows[0] as User;
 }
 
-/** What `write` gives, or 'duplicate' when another user has the email. */
+/** What `write` gives, or 'duplicate' when another user has the email. Only then: it may write more. */
 async function unlessTaken<T>(write: Promise<T>): Promise<T | 'duplicate'> {
   try {
     return await write;
   } catch (error) {
-    if ((error as { code?: unknown }).code === UNIQUE_VIOLATION) return 'duplicate';
+    if ((error as { constraint?: unknown }).constraint === EMAIL_IS_UNIQUE) return 'duplicate';
     throw error;
   }
 }

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Pool } from 'pg';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { addEvent, eventsIn } from '../../test/audit.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { migrate, migrateFrom } from '../db/migrate.js';
@@ -87,6 +87,7 @@ describe('migration 003', () => {
       await copyFile(join(SERVER, 'migrations', name), join(before003, name));
     }
     const pool = createPool(await db.freshUrl());
+    onTestFinished(() => pool.end());
     await migrateFrom(pool, before003);
 
     const userId = randomUUID();
@@ -114,6 +115,5 @@ describe('migration 003', () => {
     await migrate(pool);
     expect(await data()).toEqual(before);
     expect(await eventsIn(pool)).toEqual([]);
-    await pool.end();
   });
 });

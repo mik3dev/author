@@ -152,6 +152,20 @@ describe('UsersRepository', () => {
     expect(await first('c@example.com')).toBe('exists');
   });
 
+  it('takes only the email for a duplicate, and not what else goes wrong with it', async () => {
+    const first = users.createFirstAdmin(
+      { email: 'ada@example.com', name: 'Ada', passwordHash: 'hash' },
+      async client => {
+        await client.query(`INSERT INTO sealed_secrets VALUES ('same', 'a'), ('same', 'b')`);
+      },
+    );
+    await expect(first).rejects.toMatchObject({
+      code: '23505',
+      constraint: 'sealed_secrets_pkey',
+    });
+    expect(await users.list()).toEqual([]);
+  });
+
   it('refuses to disable or demote the last active admin, also when two requests race', async () => {
     for (let round = 0; round < 5; round++) {
       await pool.query('DELETE FROM users');

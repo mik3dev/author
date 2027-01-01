@@ -8,7 +8,7 @@ import { startServer } from '../../test/harness.js';
 import { silenceNextReply } from '../../test/lost-commit.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { postToken } from '../../test/token-client.js';
-import { changeMany, createPool, inTransaction } from './pool.js';
+import { afterCommit, changeMany, createPool, inTransaction } from './pool.js';
 
 const db = usePgTestDb();
 afterEach(() => vi.restoreAllMocks());
@@ -78,6 +78,52 @@ describe('inTransaction', () => {
     await expect(run).rejects.toThrow('not queryable');
     expect(await pidOf(pool)).toEqual(expect.any(Number));
     await pool.end();
+  });
+});
+
+describe('afterCommit', () => {
+  const count = async (pool: Pool): Promise<unknown> =>
+    (await pool.query('SELECT count(*)::int AS n FROM things')).rows[0].n;
+
+  it('goes on after a callback that throws: the change is saved', async () => {
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const pool = await db.freshPool();
+    await pool.query('CREATE TABLE things (id int)');
+    const ran: string[] = [];
+    const done = inTransaction(pool, async client => {
+      afterCommit(client, () => ran.push('before'));
+      afterCommit(client, () => {
+        throw new Error('ada@example.com');
+      });
+      afterCommit(client, () => ran.push('after'));
+      await client.query('INSERT INTO things VALUES (1)');
+      return 'done';
+    });
+    expect(await done).toBe('done');
+    expect(ran).toEqual(['before', 'after']);
+    expect(await count(pool)).toBe(1);
+    expect(pool.totalCount).toBe(1); // the connection is still good
+    // Whatever the error says stays out of the log: it may hold anything.
+    expect(error.mock.calls).toEqual([['A callback after a commit failed']]);
+  });
+
+  it('refuses one more from inside a callback, where it would never run', async () => {
+    const pool = await db.freshPool();
+    const nested = vi.fn();
+    const refused: unknown[] = [];
+    await inTransaction(pool, async client => {
+      afterCommit(client, () => {
+        try {
+          afterCommit(client, nested);
+        } catch (error) {
+          refused.push(error);
+        }
+      });
+    });
+    expect(refused).toEqual([
+      expect.objectContaining({ message: expect.stringContaining('inTransaction') }),
+    ]);
+    expect(nested).not.toHaveBeenCalled();
   });
 });
 
