@@ -53,6 +53,24 @@ export const formOf = (app: AppRecord): FormValues => ({
   settings: settingsDigest(app),
 });
 
+/** The stored settings in words, for who may not change them. */
+export function settingsView(app: AppRecord) {
+  const settings: Record<keyof AppInput, string | readonly string[]> = {
+    name: app.name,
+    type: TYPES[app.type].label,
+    redirectUris: app.redirectUris,
+    postLogoutRedirectUris: app.postLogoutRedirectUris,
+    audience: app.audience === null ? [] : [app.audience],
+    extraScopes: app.extraScopes,
+    refreshEnabled: app.refreshEnabled ? 'Yes' : 'No',
+  };
+  return (Object.keys(settings) as (keyof AppInput)[]).map(field => {
+    const value = settings[field];
+    const label = LABELS[field];
+    return typeof value === 'string' ? { label, text: value } : { label, values: value };
+  });
+}
+
 /** What was typed, to put it back in a form that was refused. */
 export function typedValues(body: object): FormValues {
   const typed = (name: keyof FormValues): string => formField(body, name) ?? '';

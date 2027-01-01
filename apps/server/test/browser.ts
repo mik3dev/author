@@ -21,10 +21,14 @@ export function openBrowser({ url, address }: Pick<TestServer, 'url' | 'address'
 
 export async function addAccount(
   { app }: Pick<TestServer, 'app'>,
-  options: Partial<Pick<User, 'isAdmin' | 'mustChangePassword'>> = {},
+  {
+    isAuditor = false,
+    ...options
+  }: Partial<Pick<User, 'isAdmin' | 'isAuditor' | 'mustChangePassword'>> = {},
 ): Promise<Account> {
   const password = `pass ${randomUUID()}`;
-  const user = await app.get(UsersRepository).create({
+  const users = app.get(UsersRepository);
+  const user = await users.create({
     email: `${randomUUID()}@example.com`,
     name: 'Ada',
     passwordHash: await app.get(PasswordService).hash(password),
@@ -33,7 +37,8 @@ export async function addAccount(
     ...options,
   });
   if (user === 'duplicate') throw new Error('duplicate');
-  return { ...user, password };
+  if (isAuditor) await users.setAuditor(user.id, true);
+  return { ...user, isAuditor, password };
 }
 
 export const login = (

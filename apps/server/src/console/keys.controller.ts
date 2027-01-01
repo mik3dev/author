@@ -8,7 +8,7 @@ import {
   RotationClockError,
   RotationTooSoonError,
 } from '../keys/db-key-store.js';
-import { actorOf, type AdminRequest } from '../sso/admin.guard.js';
+import { actorOf, type ViewerRequest } from '../sso/admin.guard.js';
 import { consolePages, pushUrl, timeView } from './page.js';
 
 const KEYS = '/console/keys';
@@ -69,7 +69,7 @@ export class KeysController {
   leave(): void {}
 
   @Post('rotate')
-  async rotate(@Req() req: AdminRequest, @Res() res: Response): Promise<void> {
+  async rotate(@Req() req: ViewerRequest, @Res() res: Response): Promise<void> {
     try {
       await this.keys.rotate(actorOf(req));
     } catch (error) {

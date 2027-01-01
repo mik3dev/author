@@ -78,8 +78,8 @@ describe('audit_events', () => {
   });
 });
 
-describe('migration 003', () => {
-  it('leaves what a database has as it is', async () => {
+describe('migrations 003 and 004', () => {
+  it('leave what a database has as it is, and nobody is an auditor', async () => {
     // A place of its own that stays, in what Git ignores: each run copies the same two files to it.
     const before003 = join(SERVER, 'node_modules/.cache/migrations-before-003');
     await mkdir(before003, { recursive: true });
@@ -109,11 +109,11 @@ describe('migration 003', () => {
       ...(await pool.query('SELECT * FROM apps')).rows,
       ...(await pool.query('SELECT * FROM sso_sessions')).rows,
     ];
-    const before = await data();
-    expect(before).toHaveLength(3);
+    const [user, ...others] = await data();
+    expect(others).toHaveLength(2);
 
     await migrate(pool);
-    expect(await data()).toEqual(before);
+    expect(await data()).toEqual([{ ...user, is_auditor: false }, ...others]);
     expect(await eventsIn(pool)).toEqual([]);
   });
 });

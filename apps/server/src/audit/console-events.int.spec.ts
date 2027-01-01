@@ -157,6 +157,17 @@ const CASES: Record<string, Case> = {
     prepare: () => users.setAdmin(target.id, true),
     run: () => act('admin', { admin: 'revoke' }),
   },
+  'POST /console/users/:id/auditor': {
+    ...ofTarget,
+    action: 'user.grant-auditor',
+    run: () => act('auditor', { auditor: 'grant' }),
+  },
+  'POST /console/users/:id/auditor#revoke': {
+    ...ofTarget,
+    action: 'user.revoke-auditor',
+    prepare: () => users.setAuditor(target.id, true),
+    run: () => act('auditor', { auditor: 'revoke' }),
+  },
   'POST /console/apps': {
     ...ofApp,
     action: 'app.create',

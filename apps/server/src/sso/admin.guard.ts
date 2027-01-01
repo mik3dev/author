@@ -8,25 +8,36 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { isPublic } from '@mik3dev/nestjs-auth';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import type { Actor } from '../audit/audit-event.js';
 import { AuditLog } from '../audit/audit-log.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { SignInRedirect } from '../http/error-pages.filter.js';
 import { type User, UsersRepository } from '../users/users.repository.js';
+import { ACCESS, mayOpen } from './access.js';
 import { readSsoCookie } from './cookie.js';
 import { SsoService } from './sso.service.js';
 
+/** Who is signed in, and with which session. */
+export interface Viewer {
+  user: User;
+  sid: string;
+  cookie: string;
+}
+
 /** What a route behind `AdminGuard` receives. */
-export type AdminRequest = Request & { admin: User; adminSid: string; adminCookie: string };
+export type ViewerRequest = Request & { viewer: Viewer };
 
 /** Who makes the change, for its event. */
-export const actorOf = ({ admin, adminSid }: AdminRequest): Actor => ({
-  actorId: admin.id,
-  sid: adminSid,
+export const actorOf = ({ viewer }: ViewerRequest): Actor => ({
+  actorId: viewer.user.id,
+  sid: viewer.sid,
 });
 
-/** Global: every route needs a signed-in admin, unless the library's `@Public()` marks it. */
+/**
+ * Global: every route needs a signed-in administrator, unless `@AccessFor()` says who else may open
+ * it, or the library's `@Public()` opens it to everybody.
+ */
 @Injectable()
 export class AdminGuard implements CanActivate {
   constructor(
@@ -39,28 +50,30 @@ export class AdminGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     if (isPublic(this.reflector, context)) return true;
-    const request = context.switchToHttp().getRequest<Request & Partial<AdminRequest>>();
+    const http = context.switchToHttp();
+    const request = http.getRequest<Request & Partial<ViewerRequest>>();
     const found = await this.signedIn(request);
     if (found === undefined) {
       const navigates = request.method === 'GET' || request.method === 'HEAD';
       throw navigates ? new SignInRedirect() : new UnauthorizedException();
     }
-    if (!found.user.isAdmin) {
+    // Of the route only: a mark on a controller would also open what is added to it later.
+    if (!mayOpen(found.user, this.reflector.get(ACCESS, context.getHandler()))) {
       const { id } = found.user;
       const who = { actorId: id, userId: id, sid: found.sid };
       this.audit.warn({ action: 'console.refused', reason: 'not_allowed', ...who });
       throw new ForbiddenException();
     }
-    request.admin = found.user;
-    request.adminSid = found.sid;
-    request.adminCookie = found.cookie;
+    request.viewer = found;
+    // For the templates, which leave out what the guard would refuse.
+    const { locals } = http.getResponse<Response>();
+    locals.canManage = mayOpen(found.user, 'admin');
+    locals.canAudit = mayOpen(found.user, 'auditor');
     return true;
   }
 
   /** Read on every request, so that a demotion or a block takes effect at once. */
-  private async signedIn(
-    request: Request,
-  ): Promise<{ user: User; sid: string; cookie: string } | undefined> {
+  private async signedIn(request: Request): Promise<Viewer | undefined> {
     const cookie = readSsoCookie(request, this.config);
     if (cookie === undefined) return undefined;
     const session = await this.sso.find(cookie);

@@ -77,7 +77,7 @@ describe('AdminGuard', () => {
     expect(others.map(({ handle }) => handle.name)).toEqual(LAYERS);
   });
 
-  it('opens the console to an admin only', async () => {
+  it('opens the console to an admin, and not to a user without a role', async () => {
     const admin = await signedIn({ isAdmin: true });
     await admin.browser.get('/console').expect(303).expect('location', '/console/apps');
     const other = await signedIn({ isAdmin: false });

@@ -3,6 +3,8 @@
   <h1 tabindex="-1"{{#if boosted}}{{#unless refusal}} autofocus{{/unless}}{{/if}}>{{user.name}}</h1>
   {{#if user.disabled}}<span class="badge">Disabled</span>{{/if}}
 </div>
+{{!-- An auditor changes nothing: what says how a change went is for administrators, like the forms. --}}
+{{#if canManage}}
 {{#if notice}}<p class="notice" role="status">{{notice}}</p>{{/if}}
 {{#if refusal}}<div class="summary" role="alert" tabindex="-1" autofocus><p>{{refusal}}</p></div>{{/if}}
 {{#if password}}
@@ -11,6 +13,7 @@
   <p>Copy it now: it will not be shown again. {{#if self}}You need it to sign in again, and choose a new one then.{{else}}Give it to {{user.name}}, who chooses a new one at the next sign-in.{{/if}}</p>
   <code class="value" id="temporary-password">{{password}}</code>
 </section>
+{{/if}}
 {{/if}}
 <section class="panel" aria-labelledby="account-title">
   <h2 id="account-title">Account</h2>
@@ -21,14 +24,17 @@
     <dd><code class="value">{{user.email}}</code></dd>
     <dt>Administrator</dt>
     <dd>{{#if user.isAdmin}}Yes{{else}}No{{/if}}</dd>
+    <dt>Auditor</dt>
+    <dd>{{#if user.isAuditor}}Yes{{else}}No{{/if}}</dd>
     <dt>Status</dt>
     <dd>{{#if user.disabled}}Disabled{{else}}Enabled{{/if}}</dd>
     <dt>Password</dt>
-    <dd>{{#if user.mustChangePassword}}{{#if user.expired}}Temporary, and it has expired: reset it to make another{{else if user.until}}Temporary, good until <time datetime="{{user.until.iso}}">{{user.until.text}}</time>: a new one is chosen at the next sign-in{{else}}Temporary: a new one is chosen at the next sign-in{{/if}}{{else}}Chosen by the user{{/if}}</dd>
+    <dd>{{#if user.mustChangePassword}}{{#if user.expired}}Temporary, and it has expired{{#if canManage}}: reset it to make another{{/if}}{{else if user.until}}Temporary, good until <time datetime="{{user.until.iso}}">{{user.until.text}}</time>: a new one is chosen at the next sign-in{{else}}Temporary: a new one is chosen at the next sign-in{{/if}}{{else}}Chosen by the user{{/if}}</dd>
     <dt>Created</dt>
     <dd><time datetime="{{user.created.iso}}">{{user.created.text}}</time></dd>
   </dl>
 </section>
+{{#if canManage}}
 {{#if password}}
 {{#if self}}
 {{!-- A button and not the answer itself: if this page is lost, the session is still there to reset again. --}}
@@ -60,6 +66,14 @@
     <button class="secondary" type="submit" name="admin" value="grant">Make administrator</button>
     {{/if}}
   </form>
+  <form class="row" method="post" action="/console/users/{{user.id}}/auditor">
+    <p><strong>{{#if user.isAuditor}}Auditor{{else}}Not an auditor{{/if}}</strong><br><span class="hint">An auditor can read the audit log, the apps and the users, and change nothing.</span></p>
+    {{#if user.isAuditor}}
+    <button class="secondary" type="submit" name="auditor" value="revoke">Remove auditor</button>
+    {{else}}
+    <button class="secondary" type="submit" name="auditor" value="grant">Make auditor</button>
+    {{/if}}
+  </form>
   {{#if user.disabled}}
   <form class="row" method="post" action="/console/users/{{user.id}}/enable">
     <p><strong>Disabled</strong><br><span class="hint">Cannot sign in until enabled again.</span></p>
@@ -72,4 +86,5 @@
   </form>
   {{/if}}
 </section>
+{{/if}}
 {{/if}}

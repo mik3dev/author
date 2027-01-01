@@ -56,6 +56,7 @@ describe('UsersRepository', () => {
       name: 'Ada',
       passwordHash: 'hash',
       isAdmin: false,
+      isAuditor: false,
       disabled: false,
       mustChangePassword: false,
       temporaryUntil: null,

@@ -11,6 +11,7 @@ export interface User {
   name: string;
   passwordHash: string;
   isAdmin: boolean;
+  isAuditor: boolean;
   disabled: boolean;
   mustChangePassword: boolean;
   /** Until when a temporary password is good. Null: no limit, or not a temporary one. */
@@ -26,8 +27,8 @@ export type WithChange = (client: PoolClient) => Promise<void>;
 export type WithNewUser = (client: PoolClient, user: User) => Promise<void>;
 
 const COLUMNS = `id, email, name, password_hash AS "passwordHash", is_admin AS "isAdmin",
-  disabled, must_change_password AS "mustChangePassword", temporary_until AS "temporaryUntil",
-  created_at AS "createdAt"`;
+  is_auditor AS "isAuditor", disabled, must_change_password AS "mustChangePassword",
+  temporary_until AS "temporaryUntil", created_at AS "createdAt"`;
 // It travels by chat or email, and stays there.
 const TEMPORARY_PASSWORD_MS = 7 * 24 * 3_600_000;
 // The name that Postgres gave to the UNIQUE of the column.
@@ -197,6 +198,11 @@ export class UsersRepository {
     return this.setFlag(id, 'is_admin', isAdmin, !isAdmin, also);
   }
 
+  /** Never refused: an auditor does not count as an administrator. */
+  async setAuditor(id: string, isAuditor: boolean, also?: WithChange): Promise<void> {
+    await this.setFlag(id, 'is_auditor', isAuditor, false, also);
+  }
+
   hasAdmin(): Promise<boolean> {
     return adminExists(this.pool);
   }
@@ -218,7 +224,7 @@ export class UsersRepository {
   /** `removes`: the new value takes an active admin away. */
   private async setFlag(
     id: string,
-    column: 'disabled' | 'is_admin',
+    column: 'disabled' | 'is_admin' | 'is_auditor',
     value: boolean,
     removes: boolean,
     also?: WithChange,

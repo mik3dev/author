@@ -22,6 +22,7 @@ import { formField } from '../http/params.js';
 import { nextStep } from '../oauth/authorize-request.js';
 import { sha256Hex } from '../opaque.js';
 import { SetupService } from '../setup/setup.service.js';
+import { mayOpen } from '../sso/access.js';
 import { readSsoCookie, setSsoCookie } from '../sso/cookie.js';
 import {
   type RestrictedSession,
@@ -51,6 +52,9 @@ const LOGIN_PAGES = pageLimit('login', PAGE_LIMIT);
 
 /** The authorization request that a login belongs to. */
 type Pending = PendingRequest & { id: string };
+
+/** Administrators and auditors: `/console` leads each to their first page. */
+const opensConsole = (user: User): boolean => mayOpen(user, 'auditor');
 
 function requestIdOf(params: object): string | undefined {
   if (!Object.hasOwn(params, 'request')) return undefined;
@@ -86,7 +90,7 @@ export class LoginController {
       const notice = NOTICES.get(formField(query, 'notice') ?? '');
       return this.formPage(res, 'login', undefined, { notice });
     }
-    if (user.isAdmin) return res.redirect(303, '/console');
+    if (opensConsole(user)) return res.redirect(303, '/console');
     res.render('message', {
       title: 'You are signed in',
       text: 'You can close this page, or go back to your app.',
@@ -112,7 +116,7 @@ export class LoginController {
     if (user.mustChangePassword) {
       return res.redirect(303, withRequest('/login/password', pending?.id));
     }
-    await this.finish(res, pending, session, user.isAdmin);
+    await this.finish(res, pending, session, opensConsole(user));
   }
 
   /** Yes to a native app, from a user who is signed in. No password, so not the limits of a login. */
@@ -164,7 +168,7 @@ export class LoginController {
       return this.formPage(res.status(400), 'change-password', pending, { email, error });
     }
     const opened = await this.replacePassword(req, res, session, password);
-    await this.finish(res, pending, opened, user.isAdmin);
+    await this.finish(res, pending, opened, opensConsole(user));
   }
 
   /** The request that the page or form names. Throws the "Start again" page when it is not valid. */
@@ -328,10 +332,10 @@ export class LoginController {
     res: Response,
     pending: Pending | undefined,
     session?: SsoSession,
-    isAdmin = false,
+    toConsole = false,
   ): Promise<void> {
     if (pending === undefined) {
-      return res.redirect(303, session !== undefined && isAdmin ? '/console' : '/login');
+      return res.redirect(303, session !== undefined && toConsole ? '/console' : '/login');
     }
     if (session !== undefined) await this.flow.confirm(pending.id, session);
     const next = withRequest('/login', pending.id); // an id that `REQUEST_ID` accepted

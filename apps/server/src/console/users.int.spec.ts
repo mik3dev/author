@@ -19,7 +19,7 @@ import { UsersRepository } from '../users/users.repository.js';
 
 const UNKNOWN = '00000000-0000-4000-8000-000000000000';
 const TEMPORARY = /id="temporary-password">([a-z-]+)</;
-const ACTIONS = ['disable', 'enable', 'reset-password', 'end-sessions', 'admin'];
+const ACTIONS = ['disable', 'enable', 'reset-password', 'end-sessions', 'admin', 'auditor'];
 
 let server: TestServer;
 let users: UsersRepository;

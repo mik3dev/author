@@ -5,13 +5,15 @@ import { type AppRecord, AppsRepository } from '../apps/apps.repository.js';
 import { AppChanged, AppsService } from '../apps/apps.service.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { formField } from '../http/params.js';
-import { actorOf, type AdminRequest } from '../sso/admin.guard.js';
+import { AccessFor } from '../sso/access.js';
+import { actorOf, type ViewerRequest } from '../sso/admin.guard.js';
 import {
   appView,
   EMPTY_FORM,
   formOf,
   type FormValues,
   problemsOf,
+  settingsView,
   typedValues,
   typeChoices,
 } from './app-view.js';
@@ -56,6 +58,7 @@ export class AppsController {
   ) {}
 
   @Get()
+  @AccessFor('auditor')
   async list(@Res() res: Response): Promise<void> {
     const apps = (await this.apps.list()).map(appView);
     render(res, 'apps', { title: 'Apps', apps });
@@ -68,7 +71,7 @@ export class AppsController {
 
   @Post()
   async create(
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Body() body: Record<string, unknown> = {},
     @Res() res: Response,
   ): Promise<void> {
@@ -82,6 +85,7 @@ export class AppsController {
   }
 
   @Get(':id')
+  @AccessFor('auditor')
   async show(@Param('id') id: string, @Query() query: object, @Res() res: Response): Promise<void> {
     const notice = NOTICES.get(formField(query, 'notice') ?? '');
     this.detailPage(res, await this.service.existing(id), { notice });
@@ -99,7 +103,7 @@ export class AppsController {
   @Post(':id')
   async update(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Body() body: Record<string, unknown> = {},
     @Res() res: Response,
   ): Promise<void> {
@@ -121,7 +125,7 @@ export class AppsController {
   @Post(':id/secret')
   async regenerate(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Body() body: object = {},
     @Res() res: Response,
   ): Promise<void> {
@@ -138,19 +142,19 @@ export class AppsController {
   }
 
   @Post(':id/disable')
-  disable(@Param('id') id: string, @Req() req: AdminRequest, @Res() res: Response) {
+  disable(@Param('id') id: string, @Req() req: ViewerRequest, @Res() res: Response) {
     return this.setDisabled(id, true, req, res);
   }
 
   @Post(':id/enable')
-  enable(@Param('id') id: string, @Req() req: AdminRequest, @Res() res: Response) {
+  enable(@Param('id') id: string, @Req() req: ViewerRequest, @Res() res: Response) {
     return this.setDisabled(id, false, req, res);
   }
 
   @Post(':id/delete')
   async delete(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Body() body: object = {},
     @Res() res: Response,
   ): Promise<void> {
@@ -166,7 +170,7 @@ export class AppsController {
   private async setDisabled(
     id: string,
     disabled: boolean,
-    req: AdminRequest,
+    req: ViewerRequest,
     res: Response,
   ): Promise<void> {
     await this.service.setDisabled(id, disabled, actorOf(req));
@@ -184,6 +188,7 @@ export class AppsController {
       errors,
       problems: problemsOf(errors),
       app: view,
+      stored: settingsView(app),
       typeLabel: view.typeLabel,
       issuer: this.config.issuer,
     });

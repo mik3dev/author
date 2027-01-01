@@ -1,6 +1,6 @@
 <div class="page-head">
   <h1 tabindex="-1"{{#if boosted}} autofocus{{/if}}>Apps</h1>
-  <a class="button" href="/console/apps/new">New app</a>
+  {{#if canManage}}<a class="button" href="/console/apps/new">New app</a>{{/if}}
 </div>
 {{#if apps.length}}
 <div class="panel flush">
@@ -25,7 +25,7 @@
 {{else}}
 <div class="panel empty">
   <h2>No apps yet</h2>
-  <p>An app is a program that relies on this server: a website or a mobile app that signs people in, or a service that calls an API on its own. Register one to get the values it needs.</p>
-  <p><a href="/console/apps/new">New app</a></p>
+  <p>An app is a program that relies on this server: a website or a mobile app that signs people in, or a service that calls an API on its own.{{#if canManage}} Register one to get the values it needs.{{/if}}</p>
+  {{#if canManage}}<p><a href="/console/apps/new">New app</a></p>{{/if}}
 </div>
 {{/if}}

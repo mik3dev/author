@@ -4,6 +4,7 @@ import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { Logger } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { addApp } from '../../test/apps.js';
 import { type EventRow, eventsIn, refuseEvents } from '../../test/audit.js';
 import { type Account, addAccount, type Browser, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
@@ -286,6 +287,32 @@ describe('a page of the console', () => {
         { ...line, at: expect.any(String), ip: rows[0]!.ip },
       ]),
     );
+  });
+
+  it('for administrators, refused to an auditor, leaves one too', async () => {
+    const [eve, browser] = [await addAccount(server, { isAuditor: true }), open()];
+    await login(browser, eve).expect(303);
+    const rows = await warningsOf(async () => {
+      await browser.get('/console/keys').expect(403);
+      await browser.post(`/console/users/${eve.id}/admin`).expect(403);
+    });
+    const who = { actor_id: eve.id, user_id: eve.id, sid: await sidOf(eve) };
+    expect(rows).toEqual([warning('console.refused', 'not_allowed', who)]);
+  });
+
+  it('leaves none for an auditor who opens what they may', async () => {
+    const [eve, browser] = [await addAccount(server, { isAuditor: true }), open()];
+    await login(browser, eve).expect(303);
+    const { clientId } = await addApp(server);
+    const log = captureLogs();
+    const rows = await warningsOf(async () => {
+      await browser.get('/console').expect(303);
+      for (const path of ['apps', `apps/${clientId}`, 'users', `users/${eve.id}`]) {
+        await browser.get(`/console/${path}`).expect(200);
+      }
+    });
+    expect(rows).toEqual([]);
+    expect(log.raw()).toEqual([]);
   });
 
   it('leaves none for who is signed out, disabled, replacing a password, or an administrator', async () => {
