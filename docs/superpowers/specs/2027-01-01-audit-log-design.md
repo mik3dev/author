@@ -1,7 +1,7 @@
 # Audit log design
 
 - **Date:** 2027-01-01
-- **Status:** Draft, waiting for the owner's approval
+- **Status:** Approved by the owner on 2027-01-01
 - **Scope:** the `author` repository. Nothing changes in the `@mik3dev/*` libraries.
 - **Part 1 of 6.** The others, in the order the owner approved, each with its own design: replacing the KEK, access and roles per app, MFA, public sign-up, operation and compliance.
 
