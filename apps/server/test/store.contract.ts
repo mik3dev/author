@@ -5,7 +5,7 @@ import type {
 } from '@mik3dev/nestjs-auth';
 import { describe, expect, it } from 'vitest';
 
-// Copied from the library example's `src/storage/store.contract.ts` (1.0.0-alpha.10), without the
+// Copied from the library example's `src/storage/store.contract.ts` (1.0.0), without the
 // users part, and with a login id that is a uuid, like every one of this server.
 
 const T0 = 1_800_000_000_000;
