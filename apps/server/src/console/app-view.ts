@@ -15,13 +15,13 @@ export type FormValues = Record<Exclude<keyof AppInput, 'refreshEnabled'>, strin
   settings: string;
 };
 
-const TYPES: Record<AppType, { label: string; hint: string }> = {
+export const TYPES: Record<AppType, { label: string; hint: string }> = {
   web: { label: 'Web', hint: 'Signs people in, and has a server that can keep a secret.' },
   public: { label: 'SPA / native', hint: 'Signs people in, and cannot keep a secret.' },
   service: { label: 'Service', hint: 'Signs nobody in: it calls an API on its own.' },
 };
 
-const LABELS: Record<keyof AppInput, string> = {
+export const LABELS: Record<keyof AppInput, string> = {
   name: 'Name',
   type: 'Type',
   redirectUris: 'Redirect URIs',

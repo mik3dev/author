@@ -2,6 +2,7 @@
 <div class="page-head">
   <h1 tabindex="-1"{{#if boosted}}{{#unless refusal}} autofocus{{/unless}}{{/if}}>{{user.name}}</h1>
   {{#if user.disabled}}<span class="badge">Disabled</span>{{/if}}
+  {{#if canAudit}}<a class="button secondary" href="/console/audit?user={{user.id}}">Events</a>{{/if}}
 </div>
 {{!-- An auditor changes nothing: what says how a change went is for administrators, like the forms. --}}
 {{#if canManage}}

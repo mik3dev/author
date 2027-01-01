@@ -24,7 +24,7 @@ export async function addAccount(
   {
     isAuditor = false,
     ...options
-  }: Partial<Pick<User, 'isAdmin' | 'isAuditor' | 'mustChangePassword'>> = {},
+  }: Partial<Pick<User, 'name' | 'isAdmin' | 'isAuditor' | 'mustChangePassword'>> = {},
 ): Promise<Account> {
   const password = `pass ${randomUUID()}`;
   const users = app.get(UsersRepository);
@@ -80,7 +80,7 @@ const ENTITIES = new Map([
 ]);
 
 /** What the templates escape, as the browser reads it. */
-const unescapeHtml = (text: string): string =>
+export const unescapeHtml = (text: string): string =>
   text.replace(/&(?:#x(?:3D|27|60)|quot|lt|gt|amp);/g, entity => ENTITIES.get(entity)!);
 
 /** What the form of a page sends without anybody typing. */

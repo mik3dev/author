@@ -21,6 +21,7 @@ const FOR_AUDITORS: Record<string, number> = {
   'GET /console': 303, // only sends to the first page of each role
   'GET /console/apps': 200,
   'GET /console/apps/:id': 200,
+  'GET /console/audit': 200, // what the role is for
   'GET /console/users': 200,
   'GET /console/users/:id': 200,
 };

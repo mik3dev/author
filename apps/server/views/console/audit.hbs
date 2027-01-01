@@ -1,0 +1,54 @@
+<div class="page-head">
+  <h1 tabindex="-1"{{#if boosted}}{{#unless problems}} autofocus{{/unless}}{{/if}}>Audit</h1>
+</div>
+{{#if problems}}
+{{> error-summary lead="Nothing was searched."}}
+{{/if}}
+{{!-- A GET form, so that a search has an address. The server validates: see `user-form`. --}}
+<form class="panel filters" method="get" action="/console/audit" novalidate>
+  {{#each form.lists}}
+  <div class="field">
+    <label for="{{name}}">{{label}}</label>
+    <select id="{{name}}" name="{{name}}"{{#if error}} aria-invalid="true" aria-describedby="{{name}}-error"{{/if}}>
+      <option value="">{{all}}</option>
+      {{#each choices}}<option value="{{value}}"{{#if selected}} selected{{/if}}>{{label}}</option>{{/each}}
+    </select>
+    {{#if error}}<p class="error" id="{{name}}-error">{{error}}</p>{{/if}}
+  </div>
+  {{/each}}
+  {{#each form.days}}
+  <div class="field">
+    <label for="{{name}}">{{label}}</label>
+    <input id="{{name}}" name="{{name}}" type="date" value="{{value}}"{{#if error}} aria-invalid="true" aria-describedby="{{name}}-error"{{/if}}>
+    {{#if error}}<p class="error" id="{{name}}-error">{{error}}</p>{{/if}}
+  </div>
+  {{/each}}
+  <div class="actions">
+    <button type="submit">Filter</button>
+  </div>
+</form>
+{{#if events.length}}
+<div class="panel flush">
+  <table class="events">
+    <thead>
+      <tr><th scope="col">Time (UTC)</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">App</th><th scope="col">Address</th><th scope="col">Result</th></tr>
+    </thead>
+    <tbody>
+      {{#each events}}
+      <tr id="event-{{id}}">
+        <td data-label="Time (UTC)"><time datetime="{{time.iso}}">{{time.text}}</time></td>
+        <td data-label="Who" class="wrap">{{#if who}}{{#if who.href}}<a href="{{who.href}}">{{who.name}}</a>{{else}}{{who.name}}{{/if}}{{#if who.detail}} <span class="hint">{{who.detail}}</span>{{/if}}{{else}}-{{/if}}</td>
+        <td data-label="What" class="wrap">{{label}} <code>{{action}}</code>{{#if lines}}
+          <ul>{{#each lines}}<li>{{this}}</li>{{/each}}</ul>{{/if}}</td>
+        <td data-label="App" class="wrap">{{#if app}}<a href="{{app.href}}">{{app.name}}</a>{{#if app.detail}} <span class="hint">{{app.detail}}</span>{{/if}}{{#if app.deleted}} <span class="badge">Deleted</span>{{/if}}{{else}}-{{/if}}</td>
+        <td data-label="Address" class="wrap">{{#if ip}}{{ip}}{{else}}-{{/if}}{{#if ofApp}} <span class="hint">Address of the app</span>{{/if}}</td>
+        <td data-label="Result" class="wrap{{#if failed}} failed{{/if}}">{{result}}</td>
+      </tr>
+      {{/each}}
+    </tbody>
+  </table>
+</div>
+{{#if older}}<p class="actions"><a class="button secondary" href="{{older}}">Older</a></p>{{/if}}
+{{else unless problems}}
+<p class="panel">No events match.</p>
+{{/if}}

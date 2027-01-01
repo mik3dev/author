@@ -81,6 +81,7 @@ label {
 }
 
 input,
+select,
 textarea {
   width: 100%;
   padding: 0.5rem 0.75rem;
@@ -92,6 +93,7 @@ textarea {
 }
 
 input[aria-invalid='true'],
+select[aria-invalid='true'],
 textarea[aria-invalid='true'] {
   border: 2px solid var(--danger);
 }
@@ -540,6 +542,79 @@ textarea {
 
 .console .danger-zone {
   border-color: var(--danger);
+}
+
+/* Six columns of events, and the top bar goes along. Also without events, or the page would jump. */
+.console:has(.filters) .column {
+  max-width: 76rem;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  align-items: start;
+  gap: 1rem;
+}
+
+.console .filters .field {
+  max-width: none;
+  margin: 0;
+}
+
+/* A date is taller than a list. */
+.filters input,
+.filters select {
+  height: 2.75rem;
+}
+
+.filters .actions {
+  grid-column: 1 / -1;
+}
+
+.events td {
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
+
+.events .badge {
+  white-space: nowrap;
+}
+
+.events ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.events .hint {
+  display: block;
+  margin: 0;
+}
+
+.events .failed {
+  color: var(--danger);
+}
+
+/* Six columns on a tablet. Below that, each event is a block. */
+@media (min-width: 40.01rem) and (max-width: 64rem) {
+  .events th,
+  .events td {
+    padding-inline: 0.5rem;
+  }
+}
+
+/* These wrap anywhere, so they would shrink to a few letters beside a long address of an app. */
+@media (min-width: 48rem) {
+  .events td.wrap {
+    min-width: 6rem;
+  }
+}
+
+@media (min-width: 64rem) {
+  .events td.wrap {
+    min-width: 8rem;
+  }
 }
 
 /* Room for the table: the name wraps, the short columns do not. */
