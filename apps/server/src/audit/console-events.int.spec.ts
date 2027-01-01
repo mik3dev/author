@@ -20,6 +20,7 @@ import { captureLogs } from '../../test/logs.js';
 import { writingRoutes } from '../../test/routes.js';
 import { type AppRecord, AppsRepository } from '../apps/apps.repository.js';
 import { settingsDigest } from '../apps/apps.service.js';
+import { DbKeyStore, type KeyLine } from '../keys/db-key-store.js';
 import { sha256Hex } from '../opaque.js';
 import { UsersRepository } from '../users/users.repository.js';
 import type { Action } from './audit-event.js';
@@ -85,6 +86,11 @@ const updateApp = (): Promise<Response> =>
   post(`/console/apps/${app.clientId}`, { ...appForm, settings: settingsDigest(app) });
 const deleteApp = (): Promise<Response> => actOnApp('delete', { confirm: 'yes' });
 const regenerateSecret = (): Promise<Response> => actOnApp('secret', { confirm: 'yes' });
+
+const signingKid = async (line: KeyLine): Promise<string> =>
+  (await server.app.get(DbKeyStore).list()).find(
+    key => key.line === line && key.status === 'active',
+  )!.kid;
 
 interface Case {
   action: Action;
@@ -181,15 +187,28 @@ const CASES: Record<string, Case> = {
     prepare: () => actOnApp('disable'),
     run: () => actOnApp('enable'),
   },
+  'POST /console/keys/rotate': {
+    action: 'keys.rotated',
+    // Or it is too soon after the one of the test before.
+    prepare: () =>
+      server.pool.query('UPDATE signing_keys SET retired_at_ms = retired_at_ms - $1', [
+        15 * 60_000,
+      ]),
+    run: () => post('/console/keys/rotate'),
+    about: async () => ({
+      user_id: null,
+      client_id: null,
+      details: { accessKid: await signingKid('access'), idKid: await signingKid('id') },
+    }),
+    unchanged: async () =>
+      (await server.pool.query('SELECT * FROM signing_keys ORDER BY kid')).rows,
+  },
 };
-
-/** They leave no event yet. */
-const PENDING = ['POST /console/keys/rotate'];
 
 describe('what an administrator does', () => {
   it('has a case for every route', () => {
     const routes = Object.keys(CASES).map(name => name.split('#')[0]!);
-    expect([...new Set([...routes, ...PENDING])].sort()).toEqual(writingRoutes(server.app));
+    expect([...new Set(routes)].sort()).toEqual(writingRoutes(server.app));
   });
 
   it.each(Object.entries(CASES))('%s leaves one event', async (_, one) => {
