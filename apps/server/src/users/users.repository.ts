@@ -22,6 +22,8 @@ type NewUser = Pick<User, 'email' | 'name' | 'passwordHash' | 'isAdmin' | 'mustC
 
 /** What else a change of a user does, in its transaction and after the `users` row is written. */
 export type WithChange = (client: PoolClient) => Promise<void>;
+/** The same for a new user. */
+export type WithNewUser = (client: PoolClient, user: User) => Promise<void>;
 
 const COLUMNS = `id, email, name, password_hash AS "passwordHash", is_admin AS "isAdmin",
   disabled, must_change_password AS "mustChangePassword", temporary_until AS "temporaryUntil",
@@ -194,13 +196,15 @@ export class UsersRepository {
 
   createFirstAdmin(
     input: Pick<NewUser, 'email' | 'name' | 'passwordHash'>,
+    also?: WithNewUser,
   ): Promise<User | 'exists' | 'duplicate'> {
     return unlessTaken(
-      this.serialized(async client =>
-        (await adminExists(client))
-          ? 'exists'
-          : insert(client, { ...input, isAdmin: true, mustChangePassword: false }),
-      ),
+      this.serialized(async client => {
+        if (await adminExists(client)) return 'exists';
+        const user = await insert(client, { ...input, isAdmin: true, mustChangePassword: false });
+        await also?.(client, user);
+        return user;
+      }),
     );
   }
 

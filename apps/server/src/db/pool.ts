@@ -6,7 +6,7 @@ import {
   Module,
   type OnApplicationShutdown,
 } from '@nestjs/common';
-import { Pool, type PoolClient, type QueryConfig } from 'pg';
+import { Pool, type PoolClient, type QueryConfig, type QueryResult, type QueryResultRow } from 'pg';
 
 /** Injection token of the app's Postgres pool. */
 export const PG_POOL = Symbol('PG_POOL');
@@ -25,6 +25,14 @@ export const REPLY_MS = 1000;
 export const NO_LIMIT_MS = 2 ** 31 - 1;
 
 const logger = new Logger('Postgres');
+
+/** What can run a query: the pool, or the client of a transaction. */
+export interface Querier {
+  query<R extends QueryResultRow = QueryResultRow>(
+    text: string,
+    values?: unknown[],
+  ): Promise<QueryResult<R>>;
+}
 
 export function createPool(url: string): Pool {
   const pool = new Pool({
@@ -48,6 +56,17 @@ export function limited(text: string, limitMs: number, values?: unknown[]): Quer
   return config;
 }
 
+// What each transaction under way does after its commit. The pool gives a client out again and again:
+// it is only here while `inTransaction` has it.
+const afterCommits = new WeakMap<PoolClient, (() => void)[]>();
+
+/** Runs once the transaction that `inTransaction` opened on `client` has committed. Throws outside of one. */
+export function afterCommit(client: PoolClient, run: () => void): void {
+  const waiting = afterCommits.get(client);
+  if (waiting === undefined) throw new Error('this client is in no transaction of inTransaction');
+  waiting.push(run);
+}
+
 /**
  * Runs `run` in one transaction. Read committed: after waiting for a lock it sees the new data.
  * When it fails at COMMIT, nobody knows whether the transaction happened.
@@ -61,14 +80,19 @@ export async function inTransaction<T>(
   // queries would end the process. The next query fails and reports it.
   const onError = (): void => undefined;
   client.on('error', onError);
+  const waiting: (() => void)[] = [];
+  afterCommits.set(client, waiting);
   let failed = true;
   try {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
     const result = await run(client);
-    await client.query('COMMIT');
+    const { command } = await client.query('COMMIT');
     failed = false;
+    // After a query that failed, and whose error `run` caught, Postgres answers ROLLBACK.
+    if (command === 'COMMIT') waiting.forEach(callback => callback());
     return result;
   } finally {
+    afterCommits.delete(client);
     client.off('error', onError);
     // A failed client is closed, which also rolls its transaction back.
     client.release(failed);

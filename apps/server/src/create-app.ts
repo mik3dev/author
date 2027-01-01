@@ -7,6 +7,7 @@ import { ExpressAdapter, type NestExpressApplication } from '@nestjs/platform-ex
 import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module.js';
 import { AppsRepository } from './apps/apps.repository.js';
+import { withRequestAddress } from './audit/request-address.js';
 import type { ServerConfig } from './config.js';
 import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
@@ -65,6 +66,8 @@ function configure(app: NestExpressApplication, config: ServerConfig): void {
   app.set('env', 'production');
   app.useBodyParser('urlencoded', { extended: false, limit: BODY_LIMIT });
   app.set('trust proxy', config.trustProxyHops);
+  // After the parser, which goes on from an event of the socket, and not from here.
+  app.use(withRequestAddress);
   app.disable('x-powered-by');
   app.useGlobalFilters(new ErrorPagesFilter());
 }

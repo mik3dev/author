@@ -51,8 +51,12 @@ afterEach(() => {
 
 const [USER, OTHER_USER] = [randomUUID(), randomUUID()];
 /** What `prune` needs of a connection. */
-const clientOf = (query: (statement: string | QueryConfig) => Promise<void>) => {
+const clientOf = (run: (statement: string | QueryConfig) => Promise<void>) => {
   const nothing = (): void => undefined;
+  const query = async (statement: string | QueryConfig) => {
+    await run(statement);
+    return { command: 'COMMIT' }; // `inTransaction` reads what COMMIT answered
+  };
   return { query, on: nothing, off: nothing, release: nothing };
 };
 type Row = Record<string, unknown>;

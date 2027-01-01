@@ -3,8 +3,10 @@ import { Logger } from '@nestjs/common';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addApp, authorizeUrl } from '../../test/apps.js';
+import { eventsIn, refuseEvents } from '../../test/audit.js';
 import { addAccount, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { captureLogs } from '../../test/logs.js';
 import { expectPageLimit } from '../../test/page-limit.js';
 import { MIN_PASSWORD_LENGTH } from '../users/passwords.js';
 import { UsersRepository } from '../users/users.repository.js';
@@ -35,14 +37,15 @@ const userRows = async () => (await server.pool.query('SELECT * FROM users')).ro
 describe('/setup', () => {
   it('needs the code, creates the admin, then disappears', async () => {
     const { setupCode: code } = await open();
-    const log = vi.spyOn(Logger.prototype, 'log'); // after start: the harness spies on it too
+    const log = captureLogs(); // after start: the harness spies on it too
     expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const page = await get('/setup').expect(200);
     expect(page.text).toContain('name="code"');
     expect(page.text).not.toContain(code);
 
     await post('/setup', { ...form, code: 'wrong' }).expect(400);
-    await post('/setup', { ...form, code })
+    const ip = '10.9.8.7';
+    await post('/setup', { ...form, code }, ip)
       .expect(303)
       .expect('location', '/login?notice=admin-created');
     await get('/setup').expect(404);
@@ -56,10 +59,34 @@ describe('/setup', () => {
     expect(await userRows()).toMatchObject([
       { email: 'ada@example.com', name: 'Ada', is_admin: true, must_change_password: false },
     ]);
-    const events = log.mock.calls.map(([message]) => String(message));
-    const [{ id }] = await userRows();
-    expect(events).toContain(JSON.stringify({ userId: id, event: 'setup.completed' }));
-    expect(events.join()).not.toMatch(/ada@example\.com|correct horse/);
+    const [{ id: userId }] = await userRows();
+    const events = await eventsIn(server.pool);
+    expect(events).toMatchObject([
+      { action: 'setup.completed', outcome: 'ok', actor_id: null, user_id: userId, ip },
+    ]);
+    const { at, id: auditId } = events[0]!;
+    expect(log.raw()).toEqual([
+      { event: 'setup.completed', userId, at: at.toISOString(), ip, auditId },
+    ]);
+    for (const kept of [JSON.stringify(events), log.lines().join()]) {
+      expect(kept).not.toMatch(/ada@example\.com|correct horse/);
+      expect(kept).not.toContain(code);
+    }
+  });
+
+  it('creates nobody when the event cannot be written, and the same code is still good', async () => {
+    await open();
+    const log = captureLogs();
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const accept = await refuseEvents(server.pool, 'setup.completed');
+    await post('/setup', { ...form, code: server.setupCode }).expect(500);
+    expect(await userRows()).toEqual([]);
+    expect(await eventsIn(server.pool)).toEqual([]);
+    expect(log.lines()).toEqual([]);
+    expect(error).toHaveBeenCalledOnce();
+    await accept();
+    await post('/setup', { ...form, code: server.setupCode }).expect(303);
+    expect(await userRows()).toHaveLength(1);
   });
 
   it('prints where to take the code, right before it', async () => {
