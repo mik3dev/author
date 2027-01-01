@@ -410,24 +410,78 @@ describe('closing the server', () => {
     expect(await reasonsIn(outside)).toEqual(['wrong_password', 'wrong_password']);
   });
 
-  it('gives up after 3 seconds on those that still wait, and logs them', async () => {
-    const pool = await db.freshPool();
-    const audit = new AuditLog(pool);
+  const MAY_NOT = ['The audit table may not have login.failed (closing)'];
+  const DOES_NOT = ['The audit table does not have login.failed (closing)'];
+
+  it('takes 3 seconds more at most when the table does not answer, and logs each event once', async () => {
+    const { closing, outside } = await startOne();
     const log = captureLogs();
     const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
-    const { holder, unlock } = await lockTable(pool);
-    for (let i = 0; i < 3; i++) audit.warn({ action: 'login.failed', reason: 'wrong_password' });
-    await untilBlockedBy(pool, holder);
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const closed = audit.onApplicationShutdown();
-    vi.advanceTimersByTime(3000);
-    vi.useRealTimers();
+    const { holder, unlock } = await lockTable(outside);
+    const audit = closing.app.get(AuditLog);
+    const reasons = ['wrong_password', 'busy', 'disabled'];
+    for (const reason of reasons) audit.warn({ action: 'login.failed', reason });
+    await untilBlockedBy(outside, holder);
+    const start = Date.now();
+    await closing.close(); // with its pool, which waits for the connection of the insert
+    const tookMs = Date.now() - start;
+    expect(tookMs).toBeGreaterThanOrEqual(2900);
+    expect(tookMs).toBeLessThan(6000); // Postgres would end the insert after 10 s
+    expect(closing.pool.ended).toBe(true);
+    const expectOnce = () => {
+      expect(log.raw().map(({ reason }) => reason)).toEqual(reasons);
+      for (const line of log.raw()) expect(line).not.toHaveProperty('auditId');
+      expect(error.mock.calls).toEqual([MAY_NOT, DOES_NOT, DOES_NOT]);
+    };
+    expectOnce();
     await unlock();
-    await closed;
-    expect(await eventsIn(pool)).toHaveLength(1); // the one that was being written
-    expect(log.raw()).toHaveLength(3);
-    const lost = ['The audit table does not have login.failed (closing)'];
-    expect(error.mock.calls).toEqual([lost, lost]);
+    await audit.settled();
+    expectOnce();
+  });
+
+  it('logs at once what is warned about after that', async () => {
+    const pool = await db.freshPool();
+    const audit = new AuditLog(pool);
+    await audit.onApplicationShutdown();
+    const log = captureLogs();
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    audit.warn({ action: 'login.failed', reason: 'wrong_password' });
+    expect(log.raw()).toHaveLength(1);
+    expect(error.mock.calls).toEqual([DOES_NOT]);
+    await audit.settled();
+    expect(await eventsIn(pool)).toEqual([]);
+  });
+});
+
+describe('a warning', () => {
+  it('says that the table may have the event when nobody knows', async () => {
+    const url = await db.freshUrl({ query_timeout: '300' });
+    const [pool, outside] = [await db.freshPool(url), await db.freshPool(url)];
+    const audit = new AuditLog(pool);
+    captureLogs();
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const { unlock } = await lockTable(outside);
+    audit.warn({ action: 'login.failed', reason: 'wrong_password' });
+    await audit.settled();
+    await unlock();
+    expect(error.mock.calls).toEqual([['The audit table may not have login.failed (no code)']]);
+  });
+
+  it('is still recorded after one whose line could not be logged', async () => {
+    const pool = await db.freshPool();
+    const audit = new AuditLog(pool);
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    log.mockImplementationOnce(() => {
+      throw new Error('no space left');
+    });
+    for (let i = 0; i < 2; i++) audit.warn({ action: 'login.failed', reason: 'wrong_password' });
+    await audit.settled();
+    audit.warn({ action: 'login.failed', reason: 'wrong_password' });
+    await audit.settled();
+    expect(await eventsIn(pool)).toHaveLength(3);
+    expect(log).toHaveBeenCalledTimes(3);
+    expect(error).not.toHaveBeenCalled(); // the table has all of them
   });
 });
 

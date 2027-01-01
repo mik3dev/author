@@ -1,8 +1,8 @@
 import { Inject, Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common';
-import type { Pool } from 'pg';
+import { DatabaseError, type Pool, type PoolClient } from 'pg';
 import { PG_POOL } from '../db/pool.js';
 import type { Fields } from '../events.js';
-import type { Action, AuditEvent } from './audit-event.js';
+import type { Action, AuditEvent, StoredEvent } from './audit-event.js';
 import { HourlyCap, OnceAMinute } from './limits.js';
 import { insertEventFrom, logStored, logUnstored } from './record.js';
 import { requestAddress } from './request-address.js';
@@ -26,17 +26,36 @@ const ANONYMOUS_AN_HOUR = 1000;
 const REPEATABLE = new Set<Action>(['refresh.reused', 'code.replayed', 'console.refused']);
 // More than an hour of the anonymous ones, and a few MB.
 const MAX_WAITING = 2000;
-// Closing waits up to 5 s for the requests, and compose.yaml kills the process after 15.
+// Closing waits up to 5 s for the requests before this, and after it up to 5 s for a connection that
+// is being opened. compose.yaml kills the process after 15.
 const CLOSE_GRACE_MS = 3000;
 
 const logger = new Logger('Audit');
 
 /**
+ * The lines of an event that did not get its row, or for which nobody knows. `why` is the code of an
+ * error or a word of ours: the message of an error may repeat a value.
+ */
+function logLost(noted: Noted, has: 'does not have' | 'may not have', why: string): void {
+  logUnstored(noted);
+  logger.error(`The audit table ${has} ${noted.event.action} (${why})`);
+}
+
+/** Only an answer of Postgres says that there is no row. Without one, it may have been committed. */
+function logFailed(noted: Noted, error: unknown): void {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  const has = error instanceof DatabaseError ? 'does not have' : 'may not have';
+  logLost(noted, has, typeof code === 'string' ? code : 'no code');
+}
+
+/**
  * The warnings: events that nothing else depends on. They are written on their own and no answer
  * waits for them, neither here nor for a connection: they take one at most, one after the other.
  *
- * What the table does not take goes to the log all the same. The limits are in the memory of this
- * process, like those of the login.
+ * What the table does not take goes to the log all the same. An event that had to wait has the time
+ * at which it was written, because the clock of the table is that of Postgres.
+ *
+ * The limits are in the memory of this process, like those of the login.
  */
 @Injectable()
 export class AuditLog implements OnApplicationShutdown {
@@ -44,8 +63,13 @@ export class AuditLog implements OnApplicationShutdown {
   private readonly repeats = new OnceAMinute();
   /** Ends, and never fails, when the last one is written or has failed. */
   private last: Promise<void> = Promise.resolve();
-  private waiting = 0;
-  private givenUp = false;
+  /**
+   * What has no line yet, the oldest first, also the one that is being written. Whoever takes an
+   * event out logs it. Changed in place: nothing else sees it.
+   */
+  private readonly waiting = new Set<Noted>();
+  private writing: { noted: Noted; client: PoolClient } | undefined;
+  private closed = false;
 
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
@@ -72,11 +96,29 @@ export class AuditLog implements OnApplicationShutdown {
    * imports of `AppModule`, where `DbModule` is the first.
    */
   async onApplicationShutdown(): Promise<void> {
+    const deadline = Promise.withResolvers<void>();
     const timer = setTimeout(() => {
-      this.givenUp = true;
+      this.giveUp();
+      deadline.resolve();
     }, CLOSE_GRACE_MS);
-    await this.settled();
+    // More than once when a request that was cut warns about something meanwhile.
+    while (this.waiting.size > 0) await Promise.race([this.settled(), deadline.promise]);
     clearTimeout(timer);
+    this.closed = true;
+  }
+
+  /**
+   * Logs all that waits, before somebody kills the process. Also cuts the connection of the insert
+   * under way, or the pool would wait for it: Postgres may still go on with it, and store the event.
+   */
+  private giveUp(): void {
+    this.closed = true;
+    const { writing } = this;
+    for (const noted of this.waiting) {
+      const has = noted === writing?.noted ? 'may not have' : 'does not have';
+      this.finish(noted, () => logLost(noted, has, 'closing'));
+    }
+    void writing?.client.end();
   }
 
   private decide(
@@ -89,29 +131,55 @@ export class AuditLog implements OnApplicationShutdown {
   }
 
   private enqueue(noted: Noted): void {
-    if (this.waiting >= MAX_WAITING) return this.lose(noted, 'too many waiting');
-    this.waiting += 1;
-    this.last = this.last.then(async () => {
-      await this.store(noted);
-      this.waiting -= 1;
-    });
+    if (this.closed) return logLost(noted, 'does not have', 'closing');
+    if (this.waiting.size >= MAX_WAITING) {
+      return logLost(noted, 'does not have', 'too many waiting');
+    }
+    this.waiting.add(noted);
+    this.last = this.last.then(() => this.store(noted));
   }
 
-  /** Never throws. */
+  /** Never throws: one that did would end the recording for good. */
   private async store(noted: Noted): Promise<void> {
-    if (this.givenUp) return this.lose(noted, 'closing');
-    const { event, ip, extra } = noted;
+    let log: () => void;
     try {
-      logStored(await insertEventFrom(this.pool, event, ip), extra);
+      const stored = await this.insert(noted);
+      if (stored === undefined) return;
+      log = () => logStored(stored, noted.extra);
     } catch (error) {
-      const code = (error as { code?: unknown } | undefined)?.code;
-      this.lose(noted, typeof code === 'string' ? code : 'no code');
+      log = () => logFailed(noted, error);
+    }
+    this.finish(noted, log);
+  }
+
+  /** Undefined when it was given up before it began. */
+  private async insert(noted: Noted): Promise<StoredEvent | undefined> {
+    if (!this.waiting.has(noted)) return undefined;
+    const client = await this.pool.connect();
+    // Without a listener, a lost connection would end the process. The query fails and reports it.
+    const onError = (): void => undefined;
+    client.on('error', onError);
+    let failed = true;
+    try {
+      if (!this.waiting.has(noted)) return undefined;
+      this.writing = { noted, client };
+      const stored = await insertEventFrom(client, noted.event, noted.ip);
+      failed = false;
+      return stored;
+    } finally {
+      this.writing = undefined;
+      client.off('error', onError);
+      client.release(failed); // closes one that failed
     }
   }
 
-  /** `why` is the code of an error or a word of ours: the message may repeat a value. */
-  private lose(noted: Noted, why: string): void {
-    logUnstored(noted);
-    logger.error(`The audit table does not have ${noted.event.action} (${why})`);
+  /** Logs an event that waited, once: when it waits no more, its line is there already. */
+  private finish(noted: Noted, log: () => void): void {
+    if (!this.waiting.delete(noted)) return;
+    try {
+      log();
+    } catch {
+      // The log itself failed, so there is nowhere to say it. The next ones must go on.
+    }
   }
 }
