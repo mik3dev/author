@@ -7,6 +7,7 @@ import {
   tokenRevocationStoreContract,
 } from '../../test/store.contract.js';
 import { usePgTestDb } from '../../test/test-db.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { inTransaction } from '../db/pool.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
 import { PgRefreshTokenStore } from './pg-refresh-token.store.js';
@@ -17,15 +18,21 @@ const HOUR = 3_600_000;
 
 let pool: Pool;
 let store: PgRefreshTokenStore;
+let audit: AuditLog;
 let log: ReturnType<typeof vi.spyOn>;
+let error: ReturnType<typeof vi.spyOn>;
 beforeAll(async () => {
   pool = await db.freshPool();
-  store = new PgRefreshTokenStore(pool);
+  audit = new AuditLog(pool);
+  store = new PgRefreshTokenStore(pool, audit);
 });
 beforeEach(() => {
   log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+  // The table refuses the events of the contract: the ids of its users are no uuids.
+  error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
 });
-afterEach(() => {
+afterEach(async () => {
+  await audit.settled();
   vi.restoreAllMocks();
 });
 
@@ -95,11 +102,12 @@ describe('PgRefreshTokenStore', () => {
     expect(await rowOf(saved)).toMatchObject({ session: null, client_id: clientId, sid });
   });
 
-  it('logs a reused token with its user and client, and never the token', async () => {
+  it('records a reused token with its user and client, and never the token', async () => {
     const saved = await save();
     await consume(saved);
     expect(log).not.toHaveBeenCalled();
     await store.find(sha256Hex(saved.token), Date.now()); // only looks
+    await audit.settled();
     expect(log).not.toHaveBeenCalled();
     expect(await consume(saved)).toEqual({
       status: 'reused',
@@ -107,11 +115,16 @@ describe('PgRefreshTokenStore', () => {
       subject: saved.subject,
       clientId: saved.clientId,
     });
+    await audit.settled();
+    expect(error).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledOnce();
     expect(JSON.parse(String(log.mock.calls[0]![0]))).toEqual({
       event: 'refresh.reused',
+      reason: 'reused',
       userId: saved.subject,
       clientId: saved.clientId,
+      at: expect.any(String),
+      auditId: expect.any(String),
     });
   });
 
@@ -120,6 +133,7 @@ describe('PgRefreshTokenStore', () => {
     const next = await save({ familyId: saved.familyId });
     const late = await store.consume(sha256Hex(saved.token), Date.now() + 2 * HOUR);
     expect(late).toEqual({ status: 'invalid' });
+    await audit.settled();
     expect(log).not.toHaveBeenCalled();
     expect(await isRevoked(next)).toBe(false);
   });

@@ -7,6 +7,7 @@ import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { AppsRepository } from '../apps/apps.repository.js';
 import { AppsService } from '../apps/apps.service.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { type CodeGrant, CodeStore } from './code-store.js';
@@ -22,7 +23,11 @@ let codes: CodeStore;
 let grant: CodeGrant;
 beforeAll(async () => {
   pool = await db.freshPool();
-  apps = new AppsService(pool, new AppsRepository(pool), new PgRefreshTokenStore(pool));
+  apps = new AppsService(
+    pool,
+    new AppsRepository(pool),
+    new PgRefreshTokenStore(pool, new AuditLog(pool)),
+  );
   codes = new CodeStore(pool, testConfig('postgres://unused'));
   const user = await new UsersRepository(pool).create({
     email: 'ada@example.com',

@@ -10,6 +10,7 @@ import { Reflector } from '@nestjs/core';
 import { isPublic } from '@mik3dev/nestjs-auth';
 import type { Request } from 'express';
 import type { Actor } from '../audit/audit-event.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { SignInRedirect } from '../http/error-pages.filter.js';
 import { type User, UsersRepository } from '../users/users.repository.js';
@@ -32,6 +33,7 @@ export class AdminGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly sso: SsoService,
     private readonly users: UsersRepository,
+    private readonly audit: AuditLog,
     @Inject(SERVER_CONFIG) private readonly config: Pick<ServerConfig, 'secureCookies'>,
   ) {}
 
@@ -43,7 +45,12 @@ export class AdminGuard implements CanActivate {
       const navigates = request.method === 'GET' || request.method === 'HEAD';
       throw navigates ? new SignInRedirect() : new UnauthorizedException();
     }
-    if (!found.user.isAdmin) throw new ForbiddenException();
+    if (!found.user.isAdmin) {
+      const { id } = found.user;
+      const who = { actorId: id, userId: id, sid: found.sid };
+      this.audit.warn({ action: 'console.refused', reason: 'not_allowed', ...who });
+      throw new ForbiddenException();
+    }
     request.admin = found.user;
     request.adminSid = found.sid;
     request.adminCookie = found.cookie;

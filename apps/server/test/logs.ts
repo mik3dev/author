@@ -1,6 +1,8 @@
 import { Logger } from '@nestjs/common';
 import { vi } from 'vitest';
+import { AuditLog } from '../src/audit/audit-log.js';
 import type { EventName } from '../src/events.js';
+import type { TestServer } from './harness.js';
 
 type Line = Record<string, unknown>;
 
@@ -17,6 +19,15 @@ export function captureEvents(name: EventName) {
     raw()
       .filter(({ event }) => event === name)
       .map(whatHappened);
+}
+
+/** The same for a warning: its line comes after the answer. */
+export function captureWarnings({ app }: Pick<TestServer, 'app'>, name: EventName) {
+  const events = captureEvents(name);
+  return async (): Promise<Line[]> => {
+    await app.get(AuditLog).settled();
+    return events();
+  };
 }
 
 /** What is logged from now on, until the mocks are restored. */

@@ -4,7 +4,7 @@ import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { editApp, type ParamChanges } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
-import { captureEvents } from '../../test/logs.js';
+import { captureWarnings } from '../../test/logs.js';
 import {
   clientCredentials,
   exchange,
@@ -124,18 +124,18 @@ describe('/revoke', () => {
   });
 
   it('ends the family of a used token, which is no replay', async () => {
-    const reused = captureEvents('refresh.reused');
+    const reused = captureWarnings(server, 'refresh.reused');
     const scene = await newScene(server);
     const { refresh_token } = await firstTokens(server, scene);
     const { body } = await refresh(server, scene, refresh_token).expect(200);
     await revoke(server, scene, refresh_token).expect(200);
     await expectEnded(scene);
     await refresh(server, scene, body.refresh_token).expect(400);
-    expect(reused()).toEqual([]);
+    expect(await reused()).toEqual([]);
   });
 
   it('ends a refresh that has used its token and not stored the new one yet', async () => {
-    const reused = captureEvents('refresh.reused');
+    const reused = captureWarnings(server, 'refresh.reused');
     const scene = await newScene(server);
     const { refresh_token } = await firstTokens(server, scene);
     const store = server.app.get(PgRefreshTokenStore);
@@ -150,7 +150,7 @@ describe('/revoke', () => {
     const next = await refresh(server, scene, body.refresh_token).expect(400);
     expect(next.body).toEqual(INVALID_GRANT);
     await expectEnded(scene);
-    expect(reused()).toEqual([]);
+    expect(await reused()).toEqual([]);
   });
 
   it('ignores what has expired, but a used token still ends its family', async () => {

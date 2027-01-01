@@ -5,8 +5,15 @@ import { type AuditEvent, lineOf, type StoredEvent } from './audit-event.js';
 import { requestAddress } from './request-address.js';
 
 /** Writes the event, with the address of the request under way. Logs nothing: see `logStored`. */
-export async function insertEvent(db: Querier, event: AuditEvent): Promise<StoredEvent> {
-  const ip = requestAddress();
+export const insertEvent = (db: Querier, event: AuditEvent): Promise<StoredEvent> =>
+  insertEventFrom(db, event, requestAddress());
+
+/** The same for a request that may be over, whose address was read before. */
+export async function insertEventFrom(
+  db: Querier,
+  event: AuditEvent,
+  ip: string | undefined,
+): Promise<StoredEvent> {
   const { rows } = await db.query<{ id: string; at: Date }>(
     `INSERT INTO audit_events
        (action, outcome, reason, actor_id, user_id, client_id, app_name, sid, ip, details)
@@ -35,6 +42,22 @@ export function logStored(event: StoredEvent, extra: Fields = {}): void {
   const { name, fields } = lineOf(event);
   const { at, ip, id } = event;
   logEvent(name, { ...fields, ...extra, at: at.toISOString(), ip, auditId: id });
+}
+
+/** The log line of an event that the table does not have: with `at`, when it happened, and no id. */
+export function logUnstored({
+  event,
+  at,
+  ip,
+  extra,
+}: {
+  event: AuditEvent;
+  at: Date;
+  ip: string | undefined;
+  extra: Fields;
+}): void {
+  const { name, fields } = lineOf(event);
+  logEvent(name, { ...fields, ...extra, at: at.toISOString(), ip });
 }
 
 /** In the transaction of `client`; its line is logged after the commit. */

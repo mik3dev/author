@@ -14,9 +14,9 @@ import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { Public } from '@mik3dev/nestjs-auth';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import type { Request, Response } from 'express';
+import { AuditLog } from '../audit/audit-log.js';
 import { recordEvent } from '../audit/record.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { logEvent } from '../events.js';
 import { PAGE_LIMIT, pageLimit } from '../http/page-limit.js';
 import { formField } from '../http/params.js';
 import { nextStep } from '../oauth/authorize-request.js';
@@ -59,10 +59,6 @@ function requestIdOf(params: object): string | undefined {
   return id;
 }
 
-function refuse({ ip }: Request, reason: string, userId?: string): undefined {
-  logEvent('login.failed', { reason, userId, ip });
-}
-
 @Public()
 @Controller('login')
 export class LoginController {
@@ -72,6 +68,7 @@ export class LoginController {
     private readonly sso: SsoService,
     private readonly flow: AuthorizationFlow,
     private readonly setup: SetupService,
+    private readonly audit: AuditLog,
     @Inject(SERVER_CONFIG) private readonly config: ServerConfig,
   ) {}
 
@@ -218,33 +215,36 @@ export class LoginController {
     email: string | undefined,
     password: string,
   ): Promise<{ user: User; session: SsoSession } | undefined> {
-    const first = await this.authenticate(req, email, password);
+    const first = await this.authenticate(email, password);
     if (first === undefined) return undefined;
     const started = await this.startSession(req, res, first);
     if (started !== undefined) return { user: first, session: started };
     // The account changed after its password was checked. It may be harmless (another login of the
     // same user upgraded the hash), so everything is checked again, once, as it is now.
-    const second = await this.authenticate(req, email, password);
+    const second = await this.authenticate(email, password);
     if (second === undefined) return undefined;
     const session = await this.startSession(req, res, second);
-    return session ? { user: second, session } : refuse(req, 'account_changed', second.id);
+    return session ? { user: second, session } : this.refuse('account_changed', second.id);
+  }
+
+  private refuse(reason: string, userId?: string): undefined {
+    this.audit.warn({ action: 'login.failed', reason, userId });
   }
 
   /** The user, when the password is theirs. Every failure costs about the same time. */
   private async authenticate(
-    req: Request,
     email: string | undefined,
     password: string,
   ): Promise<User | undefined> {
     const user = await this.users.findByEmail(email);
     if (user === undefined) {
       await this.passwords.verifyDummy(password);
-      return refuse(req, 'unknown_user');
+      return this.refuse('unknown_user');
     }
     const result = await this.passwords.verifyAndRehash(user.passwordHash, password);
-    if (!result.ok) return refuse(req, 'wrong_password', user.id);
-    if (user.disabled) return refuse(req, 'disabled', user.id);
-    if (temporaryPasswordExpired(user)) return refuse(req, 'temporary_expired', user.id);
+    if (!result.ok) return this.refuse('wrong_password', user.id);
+    if (user.disabled) return this.refuse('disabled', user.id);
+    if (temporaryPasswordExpired(user)) return this.refuse('temporary_expired', user.id);
     const { newHash } = result;
     // Not stored: the hash that was verified is not the current one, and no session will start.
     const upgraded =

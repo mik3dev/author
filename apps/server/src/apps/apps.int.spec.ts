@@ -7,6 +7,7 @@ import { eventsIn, refuseEvents } from '../../test/audit.js';
 import { untilBlockedBy } from '../../test/locks.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import type { Action } from '../audit/audit-event.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { inTransaction } from '../db/pool.js';
 import { PageException } from '../http/error-pages.filter.js';
 import type { ClientAuth } from '../oauth/client-auth.js';
@@ -26,7 +27,7 @@ let service: AppsService;
 beforeAll(async () => {
   pool = await db.freshPool();
   apps = new AppsRepository(pool);
-  service = new AppsService(pool, apps, new PgRefreshTokenStore(pool));
+  service = new AppsService(pool, apps, new PgRefreshTokenStore(pool, new AuditLog(pool)));
 });
 
 const create = (changes: Partial<AppInput> = {}) => service.create(appInput(changes), ACTOR);

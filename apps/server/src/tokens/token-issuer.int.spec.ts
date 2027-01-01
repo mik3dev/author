@@ -6,6 +6,7 @@ import type { Pool } from 'pg';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { DbKeyStore } from '../keys/db-key-store.js';
 import { sha256Hex } from '../opaque.js';
 import { PgRefreshTokenStore } from './pg-refresh-token.store.js';
@@ -32,7 +33,7 @@ beforeAll(async () => {
   });
   keys = await DbKeyStore.open(pool, envelope, { retireAfterMs: { access: 1, id: 1 } });
   revocations = new PgTokenRevocationStore(pool);
-  const refreshTokens = new PgRefreshTokenStore(pool);
+  const refreshTokens = new PgRefreshTokenStore(pool, new AuditLog(pool));
   const options = issuerOptions(config, keys, refreshTokens, revocations);
   const { keyStore } = options;
   const auth = new AuthenticationService(keyStore, options, refreshTokens, Date.now, revocations);

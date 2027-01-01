@@ -6,8 +6,8 @@ import type {
 } from '@mik3dev/nestjs-auth';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
+import { AuditLog } from '../audit/audit-log.js';
 import { changeMany, inTransaction, PG_POOL } from '../db/pool.js';
-import { logEvent } from '../events.js';
 
 type LiveRow = {
   family_id: string;
@@ -38,7 +38,10 @@ const okOf = (tokenHash: string, row: LiveRow): ConsumeResult => ({
  */
 @Injectable()
 export class PgRefreshTokenStore implements RefreshTokenStore {
-  constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
+  constructor(
+    @Inject(PG_POOL) private readonly pool: Pool,
+    private readonly audit: AuditLog,
+  ) {}
 
   async save(record: RefreshTokenRecord): Promise<void> {
     // Postgres sorts NaN above every number: such a token would never expire.
@@ -91,9 +94,11 @@ export class PgRefreshTokenStore implements RefreshTokenStore {
     const reused = await this.reuseOf(tokenHash);
     if (reused === undefined) return { status: 'invalid' };
     // Here, because the `refresh.reused` event of the library does not name the client.
-    logEvent('refresh.reused', {
+    this.audit.warn({
+      action: 'refresh.reused',
+      reason: 'reused',
       userId: reused.subject,
-      ...(reused.clientId !== undefined && { clientId: reused.clientId }),
+      clientId: reused.clientId,
     });
     return reused;
   }

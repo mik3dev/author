@@ -19,6 +19,7 @@ import type { Response } from 'express';
 import type { Pool } from 'pg';
 import { AppsRepository } from './apps/apps.repository.js';
 import { AppsService } from './apps/apps.service.js';
+import { AuditModule } from './audit/audit.module.js';
 import { SERVER_CONFIG, type ServerConfig } from './config.js';
 import { AppsController } from './console/apps.controller.js';
 import { HomeController } from './console/home.controller.js';
@@ -202,7 +203,8 @@ export class AppModule {
     return {
       module: AppModule,
       imports: [
-        DbModule.forRoot(pool),
+        DbModule.forRoot(pool), // the first, so that its pool ends last: see `AuditLog`
+        AuditModule,
         envelopeModule(config),
         KeysModule.forRoot(config.ttl),
         passwordModule(config),

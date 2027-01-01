@@ -9,6 +9,7 @@ import { usePgTestDb } from '../../test/test-db.js';
 import type { AppInput } from '../apps/app-input.js';
 import { type AppRecord, AppsRepository } from '../apps/apps.repository.js';
 import { AppsService } from '../apps/apps.service.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { PageException } from '../http/error-pages.filter.js';
 import type { AuthorizationRequest } from '../oauth/authorize-request.js';
 import { newOpaque } from '../opaque.js';
@@ -32,7 +33,7 @@ let flow: AuthorizationFlow;
 beforeAll(async () => {
   pool = await db.freshPool();
   users = new UsersRepository(pool);
-  const refreshTokens = new PgRefreshTokenStore(pool);
+  const refreshTokens = new PgRefreshTokenStore(pool, new AuditLog(pool));
   sso = new SsoService(pool, config, refreshTokens);
   codes = new CodeStore(pool, config);
   const repository = new AppsRepository(pool);

@@ -17,6 +17,7 @@ import {
 } from '../../test/token-client.js';
 import type { AppInput } from '../apps/app-input.js';
 import { AppsService } from '../apps/apps.service.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { providerMetadata } from '../oauth/metadata.js';
 import { newOpaque } from '../opaque.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
@@ -411,6 +412,7 @@ describe('the logs', () => {
     vi.spyOn(server.app.get(PgRefreshTokenStore), 'save').mockRejectedValueOnce(new Error('gone'));
     await exchange(server, scene, failing).expect(500);
     const { client_secret, code_verifier } = exchangeParams(scene, code);
+    await server.app.get(AuditLog).settled();
     const logged = JSON.stringify(spies.flatMap(spy => spy.mock.calls));
     expect(logged).toContain('code.replayed');
     expect(logged).toContain('gone');

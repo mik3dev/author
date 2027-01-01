@@ -6,6 +6,7 @@ import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
 import { setPassword } from '../../test/passwords.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { inTransaction } from '../db/pool.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
@@ -23,7 +24,7 @@ let refreshTokens: PgRefreshTokenStore;
 beforeAll(async () => {
   pool = await db.freshPool();
   users = new UsersRepository(pool);
-  refreshTokens = new PgRefreshTokenStore(pool);
+  refreshTokens = new PgRefreshTokenStore(pool, new AuditLog(pool));
   sso = new SsoService(pool, testConfig('postgres://unused'), refreshTokens);
   await pool.query(`INSERT INTO apps (client_id, name, type) VALUES ('app', 'App', 'public')`);
 });

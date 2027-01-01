@@ -17,6 +17,7 @@ import {
 import { untilBlockedBy } from '../../test/locks.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { createApp } from '../create-app.js';
 import { SsoService } from '../sso/sso.service.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
@@ -195,7 +196,7 @@ describe('prune', () => {
   });
 
   it('leaves a refresh that is under way within reach of "revoke everything"', async () => {
-    const store = new PgRefreshTokenStore(pool);
+    const store = new PgRefreshTokenStore(pool, new AuditLog(pool));
     const session = sessionOf(undefined);
     const token = { familyId: 'f', familyExpiresAt: NOW + HOUR, session };
     await store.save({ ...token, tokenHash: 'old', expiresAt: NOW });
@@ -210,7 +211,7 @@ describe('prune', () => {
 describe('prune and a session that expired', () => {
   /** A browser that is still open the next day: its session has expired, its refresh token not. */
   async function nextDay() {
-    const store = new PgRefreshTokenStore(pool);
+    const store = new PgRefreshTokenStore(pool, new AuditLog(pool));
     const sso = new SsoService(pool, testConfig('postgres://unused'), store);
     const { session, cookieValue } = await sso.start(USER, { passwordHash: 'h' });
     const expiresAt = Date.now() + HOUR;

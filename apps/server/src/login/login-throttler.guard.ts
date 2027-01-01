@@ -1,8 +1,8 @@
 import { type ExecutionContext, Inject, Injectable } from '@nestjs/common';
 import { ThrottlerException, ThrottlerGuard } from '@nestjs/throttler';
 import type { Request } from 'express';
+import { AuditLog } from '../audit/audit-log.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { logEvent } from '../events.js';
 import { formField } from '../http/params.js';
 import { readSsoCookie } from '../sso/cookie.js';
 import { SsoService } from '../sso/sso.service.js';
@@ -40,6 +40,7 @@ export class LoginThrottlerGuard extends ThrottlerGuard {
   @Inject(SERVER_CONFIG) protected readonly config!: ServerConfig;
   @Inject(UsersRepository) private readonly users!: UsersRepository;
   @Inject(LoginQueue) private readonly queue!: LoginQueue;
+  @Inject(AuditLog) private readonly audit!: AuditLog;
   /**
    * When each block that was logged ends, by the key of its counter. Changed in place: nothing else
    * sees it, and in a flood from many addresses a copy for each new block costs more than the block.
@@ -81,7 +82,7 @@ export class LoginThrottlerGuard extends ThrottlerGuard {
     const userId = await this.accountOf(request)
       .then(account => this.userIdOf(account))
       .catch(() => undefined);
-    logEvent('login.failed', { reason: 'throttled', limit, userId, ip: request.ip });
+    this.audit.warn({ action: 'login.failed', reason: 'throttled', userId }, { limit });
   }
 
   /** For one event per block, not per refused request: the storage does not say which one began it. */
