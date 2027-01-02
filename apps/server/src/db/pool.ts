@@ -26,6 +26,12 @@ export const NO_LIMIT_MS = 2 ** 31 - 1;
 
 const logger = new Logger('Postgres');
 
+/** The code of an error, for the log: its message may name the host or repeat a value. */
+export function codeOf(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
 /** What can run a query: the pool, or the client of a transaction. */
 export interface Querier {
   query<R extends QueryResultRow = QueryResultRow>(

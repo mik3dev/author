@@ -84,7 +84,7 @@ Table `audit_events`:
 
 - No foreign keys: an event outlives its user and its app.
 - Names of users are not stored: the pages look them up. Emails are not stored [proposed]. Names can repeat, so the audit page looks up the email too, to tell two people apart; whoever can open it sees the emails in Users already [call]. The CSV has the ids for that, and no emails.
-- On `/token`, the address is the one of whoever called it. For a web app that is its server and not the browser of the user, and the pages say "Address of the app" there.
+- On `/token`, the address is the one of whoever called it. For a web app that is its server. For a public one it is whoever holds the token or the code: the device of the user, or a thief. The event does not tell which, so the audit page says "Who asked /token" there, and one's own activity leaves the address out.
 
 ### 5.2 Which there are
 
@@ -98,7 +98,7 @@ Table `audit_events`:
 | `app.create`, `app.update`, `app.delete` | `changes`: for each field that differs, `before` and `after`. Only `after` for a new app, only `before` for a deleted one. The fields are those of the form and the type |
 | `app.secret`, `app.enable`, `app.disable` | |
 | `keys.rotated` | The two `kid`s that sign from then on |
-| `audit.exported` | The filters, and the last event included. Written before the first byte is sent |
+| `audit.exported` | The filters, which the audit page shows, and the last event included. Written before the first byte is sent |
 
 An attempt that changes nothing because it is refused (a wrong field, the only administrator) is not recorded [call].
 
@@ -121,7 +121,7 @@ A change that finds everything as it should be is recorded, because somebody did
 | `refresh.reused`, `code.replayed` | One a minute for the same user and app |
 | `console.refused` | A signed-in user without the role opened a page of the console. One a minute for the same user |
 
-An anonymous visitor can make three of those reasons in quantity from many addresses: `unknown_user`, `busy` and `throttled`, the last one also with the email of an account that exists. The limits for each address stay as they are. On top of them, the table takes 1,000 of the three together an hour [call], counted in memory. The rest of that hour goes to the log only, and one event `login.failures-skipped` says from when. The other reasons are always stored: they come after the limits of the account, which hold them down.
+An anonymous visitor can make three of those reasons in quantity: `unknown_user`, `busy` and `throttled`, the last one also with the email of an account that exists. The limits for each address stay as they are, and do not prevent it: at 30 logins a minute, one address reaches 1,000 in about 34 minutes. On top of them, the table takes 1,000 of the three together an hour [call], counted in memory. The rest of that hour goes to the log only, also the `throttled` ones of an account, and one event `login.failures-skipped` says from when. It has no address: whoever came next may have nothing to do with the others. The other reasons are always stored: they come after the limits of the account, which hold them down.
 
 Not waiting matters for more than speed. If the answer waited, then past that limit an unknown email would be answered sooner than a known one.
 

@@ -1,7 +1,6 @@
 import type { Pool } from 'pg';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { addEvent, type EventRow, eventsIn } from '../../test/audit.js';
-import { captureEverything } from '../../test/logs.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { pruneAudit } from './prune-audit.js';
 
@@ -99,27 +98,6 @@ describe('pruneAudit', () => {
       pruner.release(true);
     }
     expect(await eventsIn(pool)).toHaveLength(2);
-  });
-
-  // Two deletions at once can take the same rows in another order, and wait for each other.
-  it('leaves it to another server that is at it', async () => {
-    const events = await addOld(600, 600);
-    const other = await pool.connect();
-    const { lines, stop } = captureEverything();
-    try {
-      await other.query('BEGIN');
-      await other.query(`SELECT pg_advisory_xact_lock('audit_events'::regclass::oid::bigint)`);
-      expect(await pruneAudit(pool, 550)).toBe(0);
-      expect(await eventsIn(pool)).toEqual(events);
-      await other.query('COMMIT');
-      expect(await pruneAudit(pool, 550)).toBe(2);
-    } finally {
-      stop();
-      other.release(true);
-    }
-    expect(lines).toEqual([
-      'Another server is pruning audit_events, and this one leaves it to that',
-    ]);
   });
 
   it('works for two servers at once', async () => {

@@ -1,12 +1,13 @@
 import type { AuditRow } from './audit.reader.js';
-import { ASKED_BY_APP } from './audit-event.js';
+import { ASKED_ON_TOKEN } from './audit-event.js';
 
 /** Whether the session and the address may be those of somebody else than the user. */
 const isFromElsewhere = ({ action, actorId, userId }: AuditRow): boolean =>
   (actorId !== undefined && actorId !== userId) || // an administrator
   // Who signed in on that browser next, or anybody at it once the session had expired.
   (action === 'logout' && actorId === undefined) ||
-  ASKED_BY_APP.has(action);
+  // The server of a web app, or whoever holds the token of a public one.
+  ASKED_ON_TOKEN.has(action);
 
 /**
  * An event as the user it is about may see it, in the page and in the file: not who else did it, nor

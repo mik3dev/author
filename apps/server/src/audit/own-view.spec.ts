@@ -53,7 +53,7 @@ describe('an event as its user may see it', () => {
   });
 
   it.each(['refresh.reused', 'code.replayed'] as const)(
-    'has no address when an app asked, because it is not that of the user: %s',
+    'has no address of /token, which may be of a server or of a thief: %s',
     action => {
       const app = { clientId: 'an-id', appName: 'Notes' };
       const failed = { outcome: 'failed', reason: 'reused' } as const;

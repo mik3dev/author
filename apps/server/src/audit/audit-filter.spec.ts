@@ -2,7 +2,7 @@ import { parse } from 'node:querystring';
 import { BadRequestException } from '@nestjs/common';
 import { describe, expect, it } from 'vitest';
 import { ACTIONS } from './audit-event.js';
-import { parseBefore, parseFilter } from './audit-filter.js';
+import { parseBefore, parseFilter, typedOf } from './audit-filter.js';
 
 const ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const EMPTY = { user: '', app: '', action: '', from: '', to: '' };
@@ -133,5 +133,30 @@ describe('the event that a page goes on from', () => {
 
   it('cannot have brackets', () => {
     expect(() => parseBefore(parse('before[]=1'))).toThrow(BadRequestException);
+  });
+});
+
+describe('the filters that an event has', () => {
+  const asStored = (filter: object): object => JSON.parse(JSON.stringify(filter));
+
+  it.each([
+    {},
+    { user: ID, app: ID, action: 'logout', from: '2027-01-01', to: '2027-01-31' },
+    { to: '2999-12-31' },
+    { from: '2028-02-29', to: '2028-02-29' },
+  ])('are what was typed: %j', typed => {
+    const parsed = parseFilter(typed);
+    expect(typedOf(asStored(parsed.ok ? parsed.filter : {}))).toEqual(typed);
+  });
+
+  it.each([
+    { user: 7, app: null, action: ['logout'] },
+    { user: '', country: 'es' },
+    ...['x', 'x 1', 7, '2027-01-01', '2027-02-30T00:00:00.000Z', '2027-01-01T10:00:00.000Z'].map(
+      until => ({ from: until, until }),
+    ),
+    { from: '-271821-04-20T00:00:00.000Z', until: '-271821-04-20T00:00:00.000Z' },
+  ])('are left out when they are none: %j', filters => {
+    expect(typedOf(filters)).toEqual({});
   });
 });

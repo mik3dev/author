@@ -29,7 +29,7 @@ import { AuditController } from './console/audit.controller.js';
 import { HomeController } from './console/home.controller.js';
 import { KeysController } from './console/keys.controller.js';
 import { UsersController } from './console/users.controller.js';
-import { DbModule, limited, PG_POOL } from './db/pool.js';
+import { codeOf, DbModule, limited, PG_POOL } from './db/pool.js';
 import { Pruner } from './db/prune.js';
 import { AuthorizeController } from './http/authorize.controller.js';
 import { CsrfGuard } from './http/csrf.guard.js';
@@ -83,9 +83,8 @@ class HealthController {
     try {
       await this.pool.query(PING);
     } catch (error) {
-      // The code only: the message may name the host or the user.
-      const code = (error as { code?: unknown }).code;
-      this.logger.warn(`Postgres did not answer${typeof code === 'string' ? ` (${code})` : ''}`);
+      const code = codeOf(error);
+      this.logger.warn(`Postgres did not answer${code === undefined ? '' : ` (${code})`}`);
       // Not thrown: errors get the constant body or an error page.
       res.status(503);
       return { ok: false };

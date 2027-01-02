@@ -210,14 +210,17 @@ The comments at the top of [compose.yaml](compose.yaml) say what to change. In s
 - **Collect the log lines somewhere else**, where the people who run the database cannot change them.
   `author` changes no event, and a trigger in the database refuses it, but whoever controls the
   database can remove the trigger. Look for a line whose `auditId` has no event although it is not due
-  yet, or has one that says something else. Two things do not show: a change to `details`, such as what
-  an app was before, because the line does not have them, and, after you restore a backup, anything
-  about the lines written since that backup. The ids go on from its day, so they do not match.
+  yet, or has one that says something else. Two things do not show. One is a change to what the line
+  does not have, such as what an app was before (in `details`), the session or the name of the app.
+  The other, after you restore a backup, is anything about the lines written since that backup. The
+  ids go on from its day, so they do not match.
 - **Events are deleted after 550 days**, or those of `AUDIT_RETENTION_DAYS`, so the addresses go too.
   An event that is due is gone within an hour, and its line in the log is yours to delete. All that
   is due goes at once, in 5 minutes at most. We estimate, and have not tried, that this is enough for
   100 million events, or 9 million on a slow disk. Past that the log says `Pruning audit_events failed
   (57014)` every hour: raise the variable until a run succeeds, and then lower it in steps.
+  Events younger than 90 days cannot be deleted, so the disk needs room for them, and
+  `AUDIT_RETENTION_DAYS` is the way to keep fewer of the older ones.
 - **Exports need HTTP/1.1** between the proxy and `author`: in nginx, `proxy_http_version 1.1`. With
   HTTP/1.0 a file that was cut off would look whole, so there is an error instead.
 - **The exported file is separated by commas.** If your spreadsheet expects semicolons, import the

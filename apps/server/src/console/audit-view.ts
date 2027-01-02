@@ -1,7 +1,7 @@
 import type { AppRecord } from '../apps/apps.repository.js';
 import type { AuditRow } from '../audit/audit.reader.js';
-import { ACTIONS, ASKED_BY_APP } from '../audit/audit-event.js';
-import type { FilterForm } from '../audit/audit-filter.js';
+import { ACTIONS, ASKED_ON_TOKEN } from '../audit/audit-event.js';
+import { type FilterForm, typedOf } from '../audit/audit-filter.js';
 import { BY_HAND, isByHand, labelOf, linesOf, resultOf } from '../audit/sentences.js';
 import type { User } from '../users/users.repository.js';
 import { secondsView } from './page.js';
@@ -18,6 +18,12 @@ const LABELS: Record<keyof FilterForm, string> = {
   from: 'From (UTC)',
   to: 'To (UTC)',
 };
+
+/** All there are, for the lists of the form and for the names in the events. */
+interface Existing {
+  users: User[];
+  apps: AppRecord[];
+}
 
 /** The address of a search. Without the fields that are empty. */
 export function searchPath(params: Partial<FilterForm> & { before?: string }): string {
@@ -60,7 +66,7 @@ function withMissing(choices: Choice[], value: string, missing: string): Choice[
 export function filterView(
   typed: FilterForm,
   errors: Partial<FilterForm>,
-  { users, apps }: { users: User[]; apps: AppRecord[] },
+  { users, apps }: Existing,
 ) {
   const field = (name: keyof FilterForm) => ({
     ...{ name, label: LABELS[name], value: typed[name], error: errors[name] },
@@ -104,13 +110,35 @@ function appOf({ clientId, appName }: AuditRow, existing: ReadonlySet<string>) {
   return { name: appName, deleted: !existing.has(clientId), href };
 }
 
-/** The events as the page shows them. `apps` are all there are: one that is not there was deleted. */
-export function eventViews(rows: AuditRow[], apps: AppRecord[]) {
+type Choices = Partial<Record<keyof FilterForm, Choice[]>>;
+
+/** What was exported, in the words of the form. No line for what the code does not know. */
+function linesOfExport({ action, details }: AuditRow, choices: Choices): string[] {
+  const filters = details?.filters;
+  if (action !== 'audit.exported' || typeof filters !== 'object' || filters === null) return [];
+  if (Array.isArray(filters)) return [];
+  if ('own' in filters && filters.own === true) return ['Their own activity'];
+  if (Object.keys(filters).length === 0) return ['All events'];
+  const typed = typedOf(filters);
+  return (Object.keys(LABELS) as (keyof FilterForm)[]).flatMap(field => {
+    const value = typed[field];
+    if (value === undefined) return [];
+    const known = choices[field]?.find(one => one.value === value);
+    return [`${LABELS[field]}: ${known?.label ?? value}`];
+  });
+}
+
+/** The events as the page shows them. An app that is not in `apps` was deleted. */
+export function eventViews(rows: AuditRow[], { users, apps }: Existing) {
   const existing = new Set(apps.map(({ clientId }) => clientId));
+  const choices: Choices = {
+    ...{ user: users.map(userChoice), app: apps.map(appChoice), action: ACTION_CHOICES },
+  };
   return rows.map(row => ({
     ...{ id: row.id, time: secondsView(row.at), who: whoOf(row), app: appOf(row, existing) },
-    ...{ label: labelOf(row.action), action: row.action, lines: linesOf(row) },
-    ...{ ip: row.ip, ofApp: row.ip !== undefined && ASKED_BY_APP.has(row.action) },
+    ...{ label: labelOf(row.action), action: row.action },
+    lines: [...linesOf(row), ...linesOfExport(row, choices)],
+    ...{ ip: row.ip, onToken: row.ip !== undefined && ASKED_ON_TOKEN.has(row.action) },
     ...{ result: resultOf(row), failed: row.outcome === 'failed' },
   }));
 }

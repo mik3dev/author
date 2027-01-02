@@ -8,7 +8,7 @@ import {
 import type { Pool } from 'pg';
 import { pruneAudit } from '../audit/prune-audit.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { changeMany, inTransaction, PG_POOL } from './pool.js';
+import { changeMany, codeOf, inTransaction, PG_POOL } from './pool.js';
 
 const EVERY_MS = 5 * 60_000;
 // The one table that anybody can fill, with rows that live 10 minutes: it is pruned in every run.
@@ -94,18 +94,12 @@ const deletion = ({ table, key, due }: Rule): string =>
 const deleteDue = (pool: Pool, rule: Rule): Promise<number> =>
   inTransaction(pool, client => changeMany(client, deletion(rule), rule.values));
 
-const codeOf = (error: unknown): string => {
-  const code = (error as { code?: unknown } | undefined)?.code;
-  return typeof code === 'string' ? code : 'no code';
-};
-
 /** Never throws: a failure is logged, for the next run. */
 async function attempt(table: string, run: () => Promise<unknown>): Promise<void> {
   try {
     await run();
   } catch (error) {
-    // The code only: the message may name the host or repeat a value.
-    logger.error(`Pruning ${table} failed (${codeOf(error)})`);
+    logger.error(`Pruning ${table} failed (${codeOf(error) ?? 'no code'})`);
   }
 }
 

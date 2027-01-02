@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common';
 import { DatabaseError, type Pool, type PoolClient } from 'pg';
-import { PG_POOL } from '../db/pool.js';
+import { codeOf, PG_POOL } from '../db/pool.js';
 import type { Fields } from '../events.js';
 import type { Action, AuditEvent, StoredEvent } from './audit-event.js';
 import { HourlyCap, OnceAMinute } from './limits.js';
@@ -18,8 +18,8 @@ interface Noted {
   at: Date;
 }
 
-// What anybody can make in quantity, from many addresses. The other failures of a login come after
-// the limits of the account.
+// What anybody can make in quantity: at 30 logins a minute, one address reaches the 1,000 in about 34
+// minutes. The other failures of a login come after the limits of the account.
 const ANONYMOUS = new Set(['unknown_user', 'busy', 'throttled']);
 const ANONYMOUS_AN_HOUR = 1000;
 // What somebody who is signed in, or an app, can repeat with a script.
@@ -46,9 +46,8 @@ function logLost(noted: Noted, has: 'does not have' | 'may not have', why: strin
 
 /** Only an answer of Postgres says that there is no row. Without one, it may have been committed. */
 function logFailed(noted: Noted, error: unknown): void {
-  const code = (error as { code?: unknown } | undefined)?.code;
   const has = error instanceof DatabaseError ? 'does not have' : 'may not have';
-  logLost(noted, has, typeof code === 'string' ? code : 'no code');
+  logLost(noted, has, codeOf(error) ?? 'no code');
 }
 
 /**
@@ -85,7 +84,8 @@ export class AuditLog implements OnApplicationShutdown {
     logUnstored(noted);
     if (decision === 'skip') return;
     const skipped: Warning = { action: 'login.failures-skipped', reason: 'too_many' };
-    this.enqueue({ ...noted, event: skipped, extra: {} });
+    // Without the address: whoever came next may have nothing to do with the others.
+    this.enqueue({ ...noted, event: skipped, extra: {}, ip: undefined });
   }
 
   /** When everything warned about so far is written or has failed. */

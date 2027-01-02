@@ -13,6 +13,7 @@ import {
 } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { exchange, firstTokens, newCode, newScene, refresh } from '../../test/token-client.js';
+import { ACTIVITY } from '../account/paths.js';
 import { AppsService, settingsDigest } from '../apps/apps.service.js';
 import { AuditLog } from '../audit/audit-log.js';
 
@@ -302,8 +303,9 @@ describe('an event', () => {
     expect(chosen(html, 'app')).toEqual([`${XSS}2 (${clientId})`]);
   });
 
-  it('of /token says that the address is the one of the app', async () => {
-    const scene = await newScene(server);
+  // Of a public app, whoever asks is the device of the user or a thief: no server of the app.
+  it.each(['web', 'public'] as const)('of /token says whose address it is: %s', async type => {
+    const scene = await newScene(server, { type });
     const code = await newCode(server, scene);
     await exchange(server, scene, code).expect(200);
     await exchange(server, scene, code).expect(400);
@@ -312,7 +314,7 @@ describe('an event', () => {
     await refresh(server, scene, refresh_token).expect(400);
     await server.app.get(AuditLog).settled();
     const rows = await rowsAt({ user: scene.grant.userId });
-    const address = expect.stringMatching(/^10\.2\.\d+\.\d+ Address of the app$/);
+    const address = expect.stringMatching(/^10\.2\.\d+\.\d+ Who asked \/token$/);
     expect(rows).toMatchObject(
       [
         { What: /refresh\.reused/, Who: '-', Address: address, Result: 'Used twice' },
@@ -320,7 +322,7 @@ describe('an event', () => {
         { What: 'Signed in login.succeeded' },
       ].map(row => ({ ...row, What: expect.stringMatching(row.What) })),
     );
-    expect(rows[2]!.Address).not.toContain('app');
+    expect(rows[2]!.Address).not.toContain('/token');
   });
 
   it('has the words that the code does not know', async () => {
@@ -371,6 +373,67 @@ describe('an event', () => {
     expect((await rowsAt({ action: 'login.failed' }))[0]).toMatchObject({
       ...{ Who: '-', What: 'Sign-in failed login.failed', Result: 'Unknown account' },
     });
+  });
+});
+
+describe('an export', () => {
+  /** What the page says of the exports of somebody new, who makes them with `run`. */
+  const saidOf = async (run: (browser: Browser, user: Account) => Promise<unknown>) => {
+    const user = await addAccount(server, { isAuditor: true, name: 'Grace Hopper' });
+    const browser = openBrowser(server);
+    await login(browser, user).expect(303);
+    await run(browser, user);
+    const html = await open(search({ user: user.id, action: 'audit.exported' }));
+    return { user, html, said: rowsOf(html).map(({ What }) => What) };
+  };
+  const exportAll = (browser: Browser, filters: Record<string, string>) =>
+    browser.post(`${PAGE}/export`).type('form').send(filters).expect(200);
+  const SAID = 'Exported events audit.exported';
+
+  it('says whether it was of all events or of their own activity', async () => {
+    const { said } = await saidOf(async browser => {
+      await exportAll(browser, { user: '', app: '', action: '', from: '', to: '' });
+      await browser.post(`${ACTIVITY}/export`).type('form').expect(200);
+    });
+    expect(said).toEqual([`${SAID} Their own activity`, `${SAID} All events`]);
+  });
+
+  it('says each filter in the words of the form, and the last day as it was typed', async () => {
+    const app = await addApp(server, { name: 'Notes' });
+    const day = { from: '2026-03-01', to: '2026-03-31' };
+    const { user, said } = await saidOf((browser, { id }) =>
+      exportAll(browser, { user: id, app: app.clientId, action: 'logout', ...day }),
+    );
+    expect(said).toEqual([
+      `${SAID} User: Grace Hopper (${user.email}) App: Notes (${app.clientId}) ` +
+        'Action: Signed out From (UTC): 2026-03-01 To (UTC): 2026-03-31',
+    ]);
+  });
+
+  it('has the id of a user and of an app that are not there', async () => {
+    const [user, app] = [randomUUID(), randomUUID()];
+    const { said } = await saidOf(browser => exportAll(browser, { user, app }));
+    expect(said).toEqual([`${SAID} User: ${user} App: ${app}`]);
+  });
+
+  it('shows names as text', async () => {
+    const other = await addAccount(server, { name: XSS });
+    const app = await addApp(server, { name: XSS });
+    const { html, said } = await saidOf(browser =>
+      exportAll(browser, { user: other.id, app: app.clientId }),
+    );
+    expect(html).not.toContain(XSS);
+    expect(said).toEqual([`${SAID} User: ${XSS} (${other.email}) App: ${XSS} (${app.clientId})`]);
+  });
+
+  it.each([
+    null,
+    {},
+    ...[null, 'x', 7, [], ['x'], { own: false }, { country: 'es' }].map(filters => ({ filters })),
+    { filters: { user: 7, app: null, action: {}, from: 'x', until: '2027-02-30T00:00:00.000Z' } },
+  ])('has no line for what the code does not know: %j', async details => {
+    const { row } = await addOwn({ action: 'audit.exported', details });
+    expect((await row()).What).toBe(SAID);
   });
 });
 

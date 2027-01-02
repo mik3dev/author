@@ -94,6 +94,29 @@ export function parseFilter(
     : { ok: true, filter, typed };
 }
 
+const MIDNIGHT = /^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/;
+
+/** The day of a limit in JSON, or the one before it. Undefined when that is no midnight. */
+function dayOf(limit: unknown, earlierMs = 0): string | undefined {
+  if (typeof limit !== 'string' || !MIDNIGHT.test(limit)) return undefined;
+  const ms = Date.parse(limit);
+  // 30 February may become 2 March here too.
+  if (Number.isNaN(ms) || new Date(ms).toISOString() !== limit) return undefined;
+  return new Date(ms - earlierMs).toISOString().slice(0, 10);
+}
+
+/**
+ * The opposite of `parseFilter`: what was typed for the filters that an event has, in JSON. What is
+ * none of them, or is malformed, is left out.
+ */
+export function typedOf(filters: object): Partial<FilterForm> {
+  const { user, app, action, from, until }: Partial<Record<keyof AuditFilter, unknown>> = filters;
+  const typed = { user, app, action, from: dayOf(from), to: dayOf(until, DAY_MS) };
+  return Object.fromEntries(
+    Object.entries(typed).filter(([, value]) => typeof value === 'string' && value !== ''),
+  );
+}
+
 /** The event that a page goes on from, as text: a `bigint` does not fit a number. */
 export function parseBefore(params: object): string | undefined {
   if (isMangled(params, 'before')) throw new BadRequestException();

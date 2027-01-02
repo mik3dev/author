@@ -81,7 +81,7 @@ export class AuditController {
       searched: parsed.ok ? Object.entries(parsed.typed) : undefined,
       form: filterView(parsed.typed, errors, { users, apps }),
       problems: parsed.ok ? undefined : filterProblems(errors),
-      events: eventViews(found.rows, apps),
+      events: eventViews(found.rows, { users, apps }),
       older: found.older && searchPath({ ...parsed.typed, before: found.older }),
     });
   }

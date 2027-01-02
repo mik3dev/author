@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { Logger } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { addApp } from '../../test/apps.js';
@@ -17,6 +18,7 @@ import { createPool } from '../db/pool.js';
 import { LoginQueue } from '../login/login-queue.interceptor.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { AuditLog } from './audit-log.js';
+import { withRequestAddress } from './request-address.js';
 
 const db = usePgTestDb();
 const ADDRESS = '10.9.8.5';
@@ -181,13 +183,19 @@ describe('a flood of failed logins', () => {
     const ada = await addAccount(flooded);
     const audit = flooded.app.get(AuditLog);
     const log = captureLogs();
-    const rows = await warningsOf(async () => {
+    const warnAll = () => {
       for (let i = 0; i < 1100; i++) {
         audit.warn({ action: 'login.failed', reason: ANONYMOUS[i % 3]! });
       }
-    }, flooded);
+    };
+    const rows = await warningsOf(
+      async () => withRequestAddress({ ip: ADDRESS } as Request, {} as Response, warnAll),
+      flooded,
+    );
     const of = (action: string) => rows.filter(row => row.action === action);
     expect(of('login.failed')).toHaveLength(1000);
+    expect(new Set(of('login.failed').map(({ ip }) => ip))).toEqual(new Set([ADDRESS]));
+    // Whoever came next may have nothing to do with the others.
     expect(of('login.failures-skipped')).toEqual([
       warning('login.failures-skipped', 'too_many', { ip: null }),
     ]);
