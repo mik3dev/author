@@ -2,6 +2,7 @@ import { expect } from '@playwright/test';
 import { AUTHOR, test } from './stack.js';
 import {
   createAdministrator,
+  expectAudited,
   expectSignedIn,
   press,
   registerDemo,
@@ -42,6 +43,7 @@ test('from nothing to a working login', async ({ page, setupCode }) => {
   await expect(page.getByText('to continue to Demo')).toBeVisible();
   await signIn(page);
   await expectSignedIn(page);
+  await expectAudited(page);
 });
 
 test('everything survives down and up', async ({ page, context, compose, setupCode }) => {
@@ -139,5 +141,6 @@ test.describe('without JavaScript', () => {
     await expect.poll(() => wentOn, 'the page goes on by itself').toBe(true);
     await page.getByRole('link', { name: 'Continue' }).click();
     await expectSignedIn(page);
+    await expectAudited(page);
   });
 });

@@ -132,6 +132,14 @@ The console manages apps, users and signing keys:
 
 <img src="docs/images/keys.png" width="760" alt="The page Signing keys of the console: an active and a next key for access tokens (Ed25519) and for ID tokens (RS256), and the button Rotate keys.">
 
+It also keeps an audit log: who signed in, and to which app, which sign-ins failed, and what an
+administrator changed, each with its time and its address. An administrator can search it by user,
+app, action and day, and export what they find to a CSV file. So can an **auditor**, a role that an
+administrator gives: they read the audit log, the apps and the users, and change nothing. Under **My
+activity**, all users see what happened to their own account.
+
+<img src="docs/images/audit.png" width="760" alt="The page Audit of the console, with filters by user, app, action and day, the button Export CSV, and four events: a changed app, a sign-in to an app, a sign-in that failed with a wrong password, and a sign-in.">
+
 ## How it is built
 
 NestJS 12 on Node 24, Postgres with plain SQL, and pages rendered on the server. The console uses
@@ -144,7 +152,9 @@ apps/server/src/
   setup/ login/ sso/    the first administrator, the login, the browser session
   tokens/               issue, refresh and revoke: most of the library's work, and most of the gaps
   keys/                 signing keys, sealed in Postgres, and their rotation
-  console/              the pages for apps, users and keys
+  audit/                the events: written together with what they say, searched, exported, deleted
+  console/              the pages for apps, users, keys and the audit log
+  account/              the page of one's own activity
 apps/demo/              a client (with openid-client) and an API (with the library's guard)
 e2e/                    the walkthrough above, in Chromium and Firefox
 ```
@@ -192,8 +202,25 @@ The comments at the top of [compose.yaml](compose.yaml) say what to change. In s
 - **Remove the `demo` service, and run one instance only.** The rate limits are in memory, and a second
   instance would not notice that the keys were rotated.
 - **Passwords** have 15 to 64 characters. No digits or symbols are asked for.
-- **The log holds personal data.** `login.succeeded` and `login.failed` have the address of the
-  client and, when it is known, the id of the user. The email that was typed is never logged.
+- **The log holds personal data**, and so does the table `audit_events`. An event has the address
+  that its request came from and, when they are known, the ids of the users. For `refresh.reused` and
+  `code.replayed`, which say why in `reason`, it is the address of whoever asked `/token`: of a web
+  app, its server. Neither place ever has an email, not even one that was only typed.
+- **Collect the log lines somewhere else**, where the people who run the database cannot change them.
+  `author` changes no event, and a trigger in the database refuses it, but whoever controls the
+  database can remove the trigger. The line of an event has its id, in `auditId`. So a line that says
+  something else than its event, or has none although the event is not due yet, shows that somebody
+  did.
+- **Events are deleted after 550 days**, or those of `AUDIT_RETENTION_DAYS`, so the addresses go too.
+  An event that is due is gone within an hour, and its line in the log is yours to delete. All that
+  is due goes at once, in 5 minutes at most. We estimate, and have not tried, that this is enough for
+  100 million events, or 9 million on a slow disk. Past that the log says `Pruning audit_events failed
+  (57014)` every hour: raise the variable until a run succeeds, and then lower it in steps.
+- **Exports need HTTP/1.1** between the proxy and `author`: in nginx, `proxy_http_version 1.1`. With
+  HTTP/1.0 a file that was cut off would look whole, so there is an error instead.
+- **The exported file is separated by commas.** If your spreadsheet expects semicolons, import the
+  file and choose the comma, and do not just open it. That also keeps it from running a formula that
+  somebody has put inside a name.
 - **TLS to Postgres.** The connection is not encrypted unless `DATABASE_URL` asks for it. If Postgres
   is on another machine, add `?sslmode=verify-full`, and `&sslrootcert=/path/to/ca.pem` when its
   certificate is from a private CA.
@@ -213,6 +240,7 @@ The comments at the top of [compose.yaml](compose.yaml) say what to change. In s
 | `HIBP` | 0 | With 1, new passwords are checked against Have I Been Pwned, which gets the first 5 characters of a hash. If it does not answer, the password is accepted |
 | `ACCESS_TTL_SEC`, `ID_TTL_SEC`, `SSO_TTL_SEC` | 300, 43200, 43200 | Seconds that an access token, an ID token and a session in `author` live |
 | `REFRESH_TTL_SEC`, `REFRESH_MAX_SEC` | 604800, 2592000 | The same for refresh tokens: without use, and in total |
+| `AUDIT_RETENTION_DAYS` | 550 | Days that an event stays in the audit log, from 90 to 36500. See above |
 
 An optional variable reaches the server only when you add it to `environment` of the service
 `author` in `compose.yaml`.
@@ -230,6 +258,9 @@ The server updates the database when it starts, and nobody has to sign in again.
 other way, stop the old version before you start the new one: the sessions that the old one stores
 after the update do not work in the new one. To go back to an older version, restore the backup: the
 old code does not understand the new sessions.
+
+The audit log starts with the version that brings it. What happened before is not in it, only in the
+log of the container.
 
 Without `--build` the old code goes on running, with no error. If `git pull` stops because
 `compose.yaml` has changed on both sides, run `git stash`, `git pull` and `git stash pop`.
@@ -251,8 +282,9 @@ that the `secrets` service still makes. If you use the one from `secrets`, this 
 
 Keep the two copies apart:
 
-- **The database** has the names and emails of your users, and the settings of your apps, in clear
-  text. Without the KEK nobody can sign tokens with it, or guess passwords from its hashes.
+- **The database** has the names and emails of your users, the settings of your apps, and the audit
+  log, in clear text. Without the KEK nobody can sign tokens with it, or guess passwords from its
+  hashes.
 - **The KEK** gives nothing alone, but it opens every copy of the database, old ones too. Without it
   the server does not start on a backup.
 - **Whoever has both** can sign tokens as any user, and try to guess the passwords.
@@ -282,7 +314,8 @@ docker compose up -d
 
 If `author` was started before, `pg_restore` says “already exists” and changes nothing. The password
 of the database is not in the backup, because the new stack makes another one. Everything is again
-as it was that day: a user whom you disabled later can sign in.
+as it was that day: a user whom you disabled later can sign in. The audit log too ends on that day,
+and what came after is only in the log lines, if you have collected them.
 
 ### If the database and the KEK have leaked
 
@@ -326,7 +359,7 @@ database and a new KEK, where you create the users and the apps again.
   places taken.
 - Only the requests of one address are limited, not how many tokens one user collects. A user with a
   script can add about 1 GB a day to the database from one address, and it stays there for up to 30
-  days. Disabling them works even then, but may take a while: 21 seconds after signing in to apps 1.5
+  days, or, for the event of each sign-in to an app, as long as the audit log keeps it. Disabling them works even then, but may take a while: 21 seconds after signing in to apps 1.5
   million times, on a laptop. Until it is done, other changes to users can fail, and also for up to 5
   minutes if the server is killed in the middle, which undoes it. Try them again.
 - If the connection to Postgres is lost just when a key rotation is saved, the server signs nothing
@@ -334,6 +367,11 @@ database and a new KEK, where you create the users and the apps again.
 - A temporary password is good for 7 days, and has to be changed at the first login. After that, an
   administrator has to reset it again. An only administrator who resets their own password, and does
   not sign in with the new one in time, needs [the recovery](#recover-the-only-administrator).
+- The audit log does not have every refresh, every token of a service, or what an administrator looks
+  at, except exports. Of the sign-ins that fail for an unknown account, for a limit or because the
+  server is busy, it takes 1,000 an hour. Of `refresh.reused`, `code.replayed` and `console.refused`,
+  it takes one a minute for each user and app. The log has the others.
+- In the filters of the audit page, the lists of users and apps have no search.
 - There is no OpenID conformance certification. The basic plan of the test suite sends no PKCE, and
   here PKCE is always mandatory ([more](docs/superpowers/specs/2026-12-26-author-v1-design.md#10-verification)).
 - Nobody has tried the pages with a screen reader.
@@ -343,18 +381,25 @@ database and a new KEK, where you create the users and the apps again.
 **Another user can sign in.** Make them an administrator. It works at once, without a restart:
 
 ```sh
-docker compose exec postgres psql -U author -d author \
-  -c "UPDATE users SET is_admin = true WHERE email = 'grace@example.com' AND NOT disabled"
+docker compose exec postgres psql -U author -d author -c "
+  WITH changed AS (
+    UPDATE users SET is_admin = true
+    WHERE email = 'grace@example.com' AND NOT disabled AND NOT is_admin RETURNING id)
+  INSERT INTO audit_events (action, outcome, user_id, details)
+  SELECT 'user.grant-admin', 'ok', id, jsonb_build_object('recovery', true) FROM changed"
 ```
 
-It has to say `UPDATE 1`; emails are stored in lower case. The new administrator can then reset the
-password of the old one, in **Users**.
+It has to say `INSERT 0 1`. With `INSERT 0 0` nothing has changed: no user who is enabled has that
+email, which is stored in lower case, or they are an administrator already. The new administrator can
+then reset the password of the old one, in **Users**.
 
 **Nobody can sign in.** With no administrator left, the next start opens the setup page again:
 
 ```sh
-docker compose exec postgres psql -U author -d author \
-  -c "UPDATE users SET is_admin = false WHERE is_admin"
+docker compose exec postgres psql -U author -d author -c "
+  WITH changed AS (UPDATE users SET is_admin = false WHERE is_admin RETURNING id)
+  INSERT INTO audit_events (action, outcome, user_id, details)
+  SELECT 'user.revoke-admin', 'ok', id, jsonb_build_object('recovery', true) FROM changed"
 docker compose restart author
 docker compose up -d --wait author
 docker compose logs author | grep 'Setup code' | tail -1
@@ -365,6 +410,9 @@ docker compose logs author | grep 'Setup code' | tail -1
 2. In **Users**, open the old account. Press **Make administrator** and then **Reset password…**, which
    gives you a temporary password. The old account is back, and for your apps it is the same user. If
    somebody stole it, disable it instead.
+
+Both commands write the event of what they change, for the audit log. They do not go through the
+server, so the log has no line for it. Whoever leaves the `INSERT` out leaves no trace at all.
 
 ## Development
 

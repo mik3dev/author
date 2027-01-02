@@ -29,6 +29,8 @@ export interface TestServer {
   pool: Pool;
   /** The code of the log line; undefined when the server printed none. */
   setupCode: string | undefined;
+  /** What it logged until it listened. */
+  startLines: string[];
   close(): Promise<void>;
 }
 
@@ -58,7 +60,7 @@ async function writeKek(): Promise<{ dir: string; file: string }> {
 async function boot(
   config: ServerConfig,
   release: () => Promise<void>,
-): Promise<{ app: NestExpressApplication; setupCode: string | undefined }> {
+): Promise<Pick<TestServer, 'app' | 'setupCode' | 'startLines'>> {
   const log = vi.spyOn(Logger.prototype, 'log');
   try {
     const app = await createApp(config, { logger: false });
@@ -67,8 +69,9 @@ async function boot(
       await app.close();
       throw error;
     });
-    const line = log.mock.calls.map(([message]) => SETUP_CODE.exec(String(message))).find(Boolean);
-    return { app, setupCode: line?.[1] };
+    const startLines = log.mock.calls.map(([message]) => String(message));
+    const line = startLines.map(message => SETUP_CODE.exec(message)).find(Boolean);
+    return { app, setupCode: line?.[1], startLines };
   } finally {
     log.mockRestore();
   }
@@ -94,10 +97,10 @@ export async function startServer(
       ...env,
     });
     const booting = { ...config, ttl: { ...config.ttl, ...overrides } };
-    const { app, setupCode } = await boot(booting, release);
+    const { app, ...started } = await boot(booting, release);
     const close = (): Promise<void> => app.close().finally(removeKek);
     const address = `http://127.0.0.1:${port}`;
-    return { url, address, app, pool: app.get<Pool>(PG_POOL), setupCode, close };
+    return { url, address, app, pool: app.get<Pool>(PG_POOL), ...started, close };
   } catch (error) {
     await Promise.all([release(), removeKek()]);
     throw error;
