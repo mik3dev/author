@@ -39,11 +39,17 @@ describe('an event as its user may see it', () => {
     });
   });
 
-  it('has the session and the address of a logout, unless it was the login of somebody else', () => {
-    const sids = ['a-sid'];
-    const view = (details: object) => ownView(rowOf('logout', { details: { sids, ...details } }));
-    expect(view({})).toEqual({ ...ABOUT, action: 'logout', ...DONE });
-    expect(view({ replaced: true })).toEqual({ ...ABOUT, action: 'logout' });
+  it('has the session and the address of their own logout', () => {
+    const row = rowOf('logout', { ...byGrace, details: { sids: ['a-sid'] } });
+    expect(ownView(row)).toEqual({ ...ABOUT, action: 'logout', ...DONE, ...byGrace });
+  });
+
+  it.each([
+    ['somebody else signed in on that browser', { replaced: true }],
+    ['the session had expired, and anybody may have pressed the button', {}],
+  ])('has neither when %s', (_, details) => {
+    const row = rowOf('logout', { details: { sids: ['a-sid'], ...details } });
+    expect(ownView(row)).toEqual({ ...ABOUT, action: 'logout' });
   });
 
   it.each(['refresh.reused', 'code.replayed'] as const)(

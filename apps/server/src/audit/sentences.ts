@@ -157,10 +157,11 @@ const YOURS: Partial<Record<Action, (row: AuditRow) => string>> = {
   'audit.exported': () => 'You exported your activity',
   'app.sign-in': row => `Signed in to ${appOf(row)}`,
   'password.changed': () => 'You chose a new password',
-  logout: ({ details }) =>
-    details?.replaced === true
-      ? 'Signed out: somebody else signed in on that browser'
-      : 'Signed out',
+  logout: ({ actorId, details }) => {
+    if (details?.replaced === true) return 'Signed out: somebody else signed in on that browser';
+    // Without an actor nobody was signed in any more, and it may not have been them.
+    return actorId === undefined ? 'Signed out of a session that had expired' : 'Signed out';
+  },
   'login.failed': ({ reason = '' }) =>
     `Failed sign-in: ${find(RESULTS, reason)?.toLowerCase() ?? reason}`,
   'refresh.reused': row => `A refresh token for ${appOf(row)} was used twice`,

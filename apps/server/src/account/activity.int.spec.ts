@@ -201,6 +201,20 @@ describe('the activity of a user', () => {
     }
   });
 
+  it('does not say from where a session was ended that had expired', async () => {
+    const { account: grace, browser } = await signedIn();
+    const [sid] = await sidsOf(grace);
+    await server.pool.query('UPDATE sso_sessions SET expires_at = 1 WHERE sid = $1', [sid]);
+    await browser.post('/logout').set('x-forwarded-for', '10.99.4.4').expect(200);
+    const own = open();
+    await login(own, grace).expect(303);
+    const html = await pageOf(own);
+    expect(rowsIn(html)[1]).toEqual(['Signed out of a session that had expired', '-']);
+    const file = await fileOf(own);
+    expect(parseCsv(file)[1]).toMatchObject({ action: 'logout', sid: '', ip: '', actor_id: '' });
+    for (const body of [html, file]) expect(body).not.toContain('10.99.4.4');
+  });
+
   it('does not give the address of the server of an app', async () => {
     const scene = await newScene(server);
     const code = await newCode(server, scene);
@@ -329,6 +343,14 @@ describe('the page', () => {
     expect(await pageOf(user)).not.toContain('/console');
   });
 
+  it('sends nobody to the administrator who is one', async () => {
+    const line = 'Tell your administrator';
+    expect(await pageOf(admin)).not.toContain(line);
+    for (const roles of [{}, { isAuditor: true }]) {
+      expect(await pageOf((await signedIn(roles)).browser)).toContain(line);
+    }
+  });
+
   it('is linked from the console, for each role, and not as a part of it', async () => {
     const link = `<a href="${PAGE}" hx-boost="false">My activity</a>`;
     const { browser: auditor } = await signedIn({ isAuditor: true });
@@ -399,13 +421,36 @@ describe('the export of one’s own activity', () => {
     await browser.get(EXPORT).expect(303).expect('location', PAGE);
   });
 
-  it('is taken ten times a minute from one address, together with the one of the console', async () => {
+  it('is taken ten times a minute by one user, from any address and with any session', async () => {
+    const { account, browser } = await signedIn();
+    const second = open();
+    await login(second, account).expect(303);
+    const from = (who: Browser, address: string) =>
+      who.post(EXPORT).type('form').set('x-forwarded-for', address);
+    for (let i = 0; i < 10; i++) await from(i % 2 ? browser : second, `10.8.1.${i}`).expect(200);
+    const earlier = (await eventsIn(server.pool)).length;
+    await from(browser, '10.8.1.0').expect(429);
+    await from(browser, '10.8.2.1').expect(429);
+    await from(second, '10.8.2.2').expect(429);
+    const other = { user: ada.id, userId: ada.id, 'x-user': ada.id };
+    await from(browser, '10.8.2.3').set('x-user', ada.id).query(other).send(other).expect(429);
+    await settled();
+    expect(await eventsIn(server.pool)).toHaveLength(earlier);
+  });
+
+  it('takes nothing from anybody else at that address, nor do requests without a session', async () => {
     const { browser } = await signedIn();
+    const { browser: another } = await signedIn();
+    const { browser: auditor } = await signedIn({ isAuditor: true });
     const from = (who: Browser, path: string) =>
       who.post(path).type('form').set('x-forwarded-for', '10.8.0.9');
-    for (let i = 0; i < 9; i++) await from(browser, EXPORT).expect(200);
-    await from(admin, '/console/audit/export').expect(200);
+    for (let i = 0; i < 10; i++) await from(browser, EXPORT).expect(200);
     await from(browser, EXPORT).expect(429);
+    for (let i = 0; i < 20; i++) await from(open(), EXPORT).expect(401);
+    for (let i = 0; i < 10; i++) await from(auditor, '/console/audit/export').expect(200);
+    await from(auditor, '/console/audit/export').expect(429);
+    await from(auditor, EXPORT).expect(200); // nor does the one of the console take from this one
+    await from(another, EXPORT).expect(200);
   });
 });
 

@@ -1,10 +1,11 @@
 import type { AuditRow } from './audit.reader.js';
 import { ASKED_BY_APP } from './audit-event.js';
 
-/** Whether the session and the address are of somebody else than the user, as far as the event says. */
-const isFromElsewhere = ({ action, actorId, userId, details }: AuditRow): boolean =>
+/** Whether the session and the address may be those of somebody else than the user. */
+const isFromElsewhere = ({ action, actorId, userId }: AuditRow): boolean =>
   (actorId !== undefined && actorId !== userId) || // an administrator
-  (action === 'logout' && details?.replaced === true) || // who signed in on that browser next
+  // Who signed in on that browser next, or anybody at it once the session had expired.
+  (action === 'logout' && actorId === undefined) ||
   ASKED_BY_APP.has(action);
 
 /**

@@ -189,7 +189,7 @@ Time (UTC)            Who             What               App          Address   
 - All the events of the search, and not only the page, from the newest to the oldest, up to the last one there was when it started. It is read and sent in parts, so its size does not matter to the memory. If it fails half way the connection is cut, so that the browser reports a failed download and not a short file.
 - CSV as in RFC 4180, in UTF-8 with a byte order mark, because Excel needs it for accents. Columns: those of §5.1, and the names of the actor and the user. `details` is JSON in one cell.
 - A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front: a spreadsheet would run it as a formula.
-- 10 exports a minute for each address [call].
+- 10 exports of this page a minute for each address [call].
 
 ### 7.3 `/account/activity`
 
@@ -209,7 +209,8 @@ Something you do not recognize? Tell your administrator.
 - For every user with a full session. A session that only replaces a temporary password does not open it, and neither does a disabled user. Without a session it leads to the login and back to this page.
 - Shows the events whose `user_id` is theirs, so never what they did as an administrator to others: that is in the audit page, and must not stay within reach of somebody who loses the role [call]. Nor does it show `details`, other than what the sentences need. What an administrator did to them does not say which one, nor their address, here and in its export [call].
 - There is no parameter with a user in it: the user is the one of the session, so there is none to change.
-- The same paging and the same export as §7.2, which is recorded too. No filters.
+- The same paging, and an export like the one of §7.2, which is recorded too. No filters.
+- One's own exports are 10 a minute for each user, and not for each address, because everybody has this page: with the budget of §7.2, one user could keep the auditors at their address from exporting [call].
 - The page "You are signed in", where a user without an app lands, and the top bar of the console link to it.
 
 ## 8. What it helps to show

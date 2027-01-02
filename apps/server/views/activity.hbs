@@ -33,5 +33,5 @@
   {{else}}
   <p>No events.</p>
   {{/if}}
-  <p>Something you do not recognize? Tell your administrator.</p>
+  {{#unless canManage}}<p>Something you do not recognize? Tell your administrator.</p>{{/unless}}
 </div>

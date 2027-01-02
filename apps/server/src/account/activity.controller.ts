@@ -3,7 +3,7 @@ import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { AuditReader, type AuditRow } from '../audit/audit.reader.js';
 import { parseBefore } from '../audit/audit-filter.js';
-import { AuditExport, EXPORT_LIMIT } from '../audit/export.js';
+import { AuditExport, OWN_EXPORT_LIMIT } from '../audit/export.js';
 import { ownView } from '../audit/own-view.js';
 import { ownSentenceOf } from '../audit/sentences.js';
 import { secondsView } from '../console/page.js';
@@ -55,7 +55,7 @@ export class ActivityController {
 
   @Post('export')
   @AccessFor('user')
-  @Throttle(EXPORT_LIMIT)
+  @Throttle(OWN_EXPORT_LIMIT)
   @UseGuards(ThrottlerGuard)
   async export(@Req() { viewer }: ViewerRequest, @Res() res: Response): Promise<void> {
     await this.exports.send(res, { ownOf: viewer.user.id }, viewer, ownView);

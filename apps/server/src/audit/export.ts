@@ -4,13 +4,13 @@ import type { Response } from 'express';
 import type { Pool } from 'pg';
 import { inTransaction, PG_POOL } from '../db/pool.js';
 import { PageException } from '../http/error-pages.filter.js';
-import type { Viewer } from '../sso/admin.guard.js';
+import type { Viewer, ViewerRequest } from '../sso/admin.guard.js';
 import { AuditReader, type AuditRow, type Search } from './audit.reader.js';
 import { csvLine } from './csv.js';
 import { recordEvent } from './record.js';
 
 /**
- * For `@Throttle`: 10 a minute and address, for all the exports together. Not `pageLimit`, which
+ * For `@Throttle`, on the export of the audit page: 10 a minute and address. Not `pageLimit`, which
  * gives each address more than one budget, by headers that whoever asks can choose. That keeps other
  * sites from using up the one of their readers, and here `CsrfGuard` refuses them before they count.
  */
@@ -19,6 +19,20 @@ export const EXPORT_LIMIT = {
     limit: 10,
     ttl: 60_000,
     generateKey: (_: ExecutionContext, address: string) => `audit-export-${address}`,
+  },
+};
+
+/**
+ * The same for one's own activity, but for each user: anybody has that export, and by address they
+ * could keep the auditors there from theirs. `AdminGuard` is global, so it runs before this counts:
+ * it has read the user from the session, and refused who has none.
+ */
+export const OWN_EXPORT_LIMIT = {
+  default: {
+    limit: 10,
+    ttl: 60_000,
+    generateKey: (context: ExecutionContext) =>
+      `own-export-${context.switchToHttp().getRequest<ViewerRequest>().viewer.user.id}`,
   },
 };
 

@@ -232,6 +232,7 @@ describe('one’s own activity', () => {
     ['Signed in to an-id', rowOf({ action: 'app.sign-in', ...byGrace, clientId: 'an-id' })],
     ['You chose a new password', rowOf({ action: 'password.changed', ...byGrace })],
     ['Signed out', rowOf({ ...byGrace, details: { sids: [] } })],
+    ['Signed out of a session that had expired', rowOf({ ...byNobody, details: { sids: [] } })],
     [
       'Signed out: somebody else signed in on that browser',
       rowOf({ ...byNobody, details: { sids: [], replaced: true } }),
