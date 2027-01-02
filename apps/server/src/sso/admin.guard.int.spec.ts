@@ -30,6 +30,13 @@ const PUBLIC = [
   'POST /userinfo', // the same as with GET
 ];
 
+// What everybody who can sign in may open. By hand, too: only what is theirs belongs here.
+const FOR_USERS = [
+  'GET /account/activity', // their own events, and no others
+  'GET /account/activity/export', // only sends to the page
+  'POST /account/activity/export', // the same events as a file
+];
+
 // What else Express runs, in order. A mounted router or app would be one more, and its routes are
 // not in `routesOf`: look at anything new here before adding it.
 const LAYERS = [
@@ -68,8 +75,23 @@ describe('AdminGuard', () => {
         headers: { origin: server.url },
       });
       expect([303, 401], route).toContain(res.status);
-      if (res.status === 303) expect(res.headers.get('location'), route).toBe('/login');
+      if (res.status !== 303) continue;
+      const login = FOR_USERS.includes(route) ? '/login?to=activity' : '/login';
+      expect(res.headers.get('location'), route).toBe(login);
     }
+  });
+
+  it('closes them to a user without a role too, except what is their own', async () => {
+    const { browser } = await signedIn({ isAdmin: false });
+    const routes = routesOf(server.app).filter(name => !PUBLIC.includes(name));
+    const opened: string[] = [];
+    for (const route of routes) {
+      const [method, path] = route.split(' ') as [string, string];
+      const { status } = await (method === 'GET' ? browser.get(path) : browser.post(path));
+      if (status !== 403) opened.push(route);
+    }
+    // The login asks for a session by itself, whatever the role.
+    expect(opened.sort()).toEqual([...FOR_USERS, 'POST /login/confirm']);
   });
 
   it('has no other way in: every layer that is not a route is a known one', () => {

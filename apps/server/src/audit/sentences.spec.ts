@@ -233,7 +233,7 @@ describe('one’s own activity', () => {
     ['You chose a new password', rowOf({ action: 'password.changed', ...byGrace })],
     ['Signed out', rowOf({ ...byGrace, details: { sids: [] } })],
     [
-      'Signed out: somebody else signed in on this browser',
+      'Signed out: somebody else signed in on that browser',
       rowOf({ ...byNobody, details: { sids: [], replaced: true } }),
     ],
     ['Failed sign-in: wrong password', failed('login.failed', 'wrong_password', byNobody)],

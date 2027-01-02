@@ -181,7 +181,8 @@ body:has(> .console) {
   gap: 1.25rem;
 }
 
-.topbar nav a {
+.topbar nav a,
+.topbar .own a {
   display: flex;
   align-items: center;
   min-height: 2.75rem;
@@ -195,10 +196,15 @@ body:has(> .console) {
   border-bottom-color: var(--accent);
 }
 
-/* Beside the links, and quiet like them. */
+/* One's own activity and the way out: apart from the sections, and quiet like them. */
+.topbar .own {
+  display: flex;
+  gap: 1.25rem;
+  margin-left: auto;
+}
+
 .topbar form {
   display: flex;
-  margin-left: auto;
 }
 
 .console .topbar button {
@@ -211,7 +217,7 @@ body:has(> .console) {
   font: inherit;
 }
 
-/* One row on a phone, too. */
+/* Closer on a phone: one row, or two with all the sections. */
 @media (max-width: 28rem) {
   .topbar .column {
     column-gap: 1.25rem;
@@ -475,6 +481,7 @@ textarea {
 }
 
 .console button,
+.activity button,
 .button {
   width: auto;
   display: inline-block;
@@ -492,6 +499,7 @@ textarea {
 }
 
 .console button.secondary,
+.activity button.secondary,
 .button.secondary {
   background: transparent;
   color: var(--text);
@@ -597,6 +605,25 @@ textarea {
   color: var(--danger);
 }
 
+/* One's own activity: the card of the login, with room for a table. */
+main:has(> .activity) {
+  max-width: 54rem;
+}
+
+.activity .page-head > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.activity .page-head .actions {
+  margin-left: auto;
+}
+
+/* In line with the heading. */
+.activity :is(th, td):first-child {
+  padding-left: 0;
+}
+
 /* Six columns on a tablet. Below that, each event is a block. */
 @media (min-width: 40.01rem) and (max-width: 64rem) {
   .events th,
@@ -672,6 +699,15 @@ textarea {
 
   td {
     padding: 0.125rem 1rem;
+  }
+
+  .activity td {
+    padding-inline: 0;
+  }
+
+  /* Below the heading, and not at the other side. */
+  .activity .page-head .actions {
+    margin-left: 0;
   }
 
   .console .panel.flush > h2 {

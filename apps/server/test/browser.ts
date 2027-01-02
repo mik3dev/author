@@ -7,6 +7,9 @@ import type { TestServer } from './harness.js';
 export type Browser = ReturnType<typeof request.agent>;
 export type Account = User & { password: string };
 
+/** What the forms of the login carry along. */
+type Hidden = { request?: string; to?: string | string[] };
+
 let addresses = 0;
 
 /** Keeps cookies and sends what a browser sends. Each one has its own IP: the limits are per IP. */
@@ -44,18 +47,14 @@ export async function addAccount(
 export const login = (
   browser: Browser,
   { email, password }: { email: string; password: string },
-  hidden: { request?: string } = {},
+  hidden: Hidden = {},
 ) =>
   browser
     .post('/login')
     .type('form')
     .send({ email, password, ...hidden });
 
-export const changePassword = (
-  browser: Browser,
-  password: string,
-  hidden: { request?: string } = {},
-) =>
+export const changePassword = (browser: Browser, password: string, hidden: Hidden = {}) =>
   browser
     .post('/login/password')
     .type('form')

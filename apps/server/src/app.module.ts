@@ -17,6 +17,7 @@ import { ENVELOPE, type Envelope, EnvelopeModule } from '@mik3dev/nestjs-auth/en
 import { PasswordModule } from '@mik3dev/nestjs-auth/password';
 import type { Response } from 'express';
 import type { Pool } from 'pg';
+import { ActivityController } from './account/activity.controller.js';
 import { AppsRepository } from './apps/apps.repository.js';
 import { AppsService } from './apps/apps.service.js';
 import { AuditModule } from './audit/audit.module.js';
@@ -105,8 +106,8 @@ const throttlerModule = (): DynamicModule =>
 
 // Global guards run in the order listed: a forged post is refused before the session is read.
 // Rate limits are route guards, which Nest runs later. Nearly all the routes with one are public, and
-// AdminGuard lets those through without touching the database. The exports are not: there it reads
-// the session also past the limit, and who has none spends nothing of it.
+// AdminGuard lets those through without touching the database. One's own activity and the exports
+// are not: there it reads the session also past the limit, and who has none spends nothing of it.
 const guards = ({ issuer }: ServerConfig) => [
   {
     provide: APP_GUARD,
@@ -232,6 +233,7 @@ export class AppModule {
         UsersController,
         KeysController,
         AuditController,
+        ActivityController,
       ],
       providers: [
         { provide: SERVER_CONFIG, useValue: config },

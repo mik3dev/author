@@ -33,6 +33,9 @@ export const ACTIONS = [
 
 export type Action = (typeof ACTIONS)[number];
 
+/** The events whose address is not that of a browser: on `/token`, the app itself asks. */
+export const ASKED_BY_APP: ReadonlySet<Action> = new Set(['refresh.reused', 'code.replayed']);
+
 /** Who does something, and in which session. */
 export interface Actor {
   actorId: string;

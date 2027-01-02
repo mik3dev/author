@@ -4,6 +4,7 @@
 {{#if failed}}<p class="error" id="login-error" role="alert">The email or the password is not correct.</p>{{/if}}
 <form method="post" action="/login">
   {{#if request}}<input type="hidden" name="request" value="{{request}}">{{/if}}
+  {{#if forActivity}}<input type="hidden" name="to" value="activity">{{/if}}
   <div class="field">
     <label for="email">Email</label>
     <input id="email" name="email" type="email" value="{{email}}" required autocomplete="username"

@@ -1,6 +1,6 @@
 import type { AppRecord } from '../apps/apps.repository.js';
 import type { AuditRow } from '../audit/audit.reader.js';
-import { type Action, ACTIONS } from '../audit/audit-event.js';
+import { ACTIONS, ASKED_BY_APP } from '../audit/audit-event.js';
 import type { FilterForm } from '../audit/audit-filter.js';
 import { BY_HAND, isByHand, labelOf, linesOf, resultOf } from '../audit/sentences.js';
 import type { User } from '../users/users.repository.js';
@@ -10,9 +10,6 @@ export const AUDIT = '/console/audit';
 
 /** An app that is not there: an id alone does not say whether it ever was. */
 const NO_APP = 'Deleted or unknown app';
-
-/** The events whose address is not that of a browser: on `/token`, the app itself asks. */
-const ASKED_BY_APP = new Set<Action>(['refresh.reused', 'code.replayed']);
 
 const LABELS: Record<keyof FilterForm, string> = {
   user: 'User',

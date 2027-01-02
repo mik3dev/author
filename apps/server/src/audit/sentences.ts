@@ -159,7 +159,7 @@ const YOURS: Partial<Record<Action, (row: AuditRow) => string>> = {
   'password.changed': () => 'You chose a new password',
   logout: ({ details }) =>
     details?.replaced === true
-      ? 'Signed out: somebody else signed in on this browser'
+      ? 'Signed out: somebody else signed in on that browser'
       : 'Signed out',
   'login.failed': ({ reason = '' }) =>
     `Failed sign-in: ${find(RESULTS, reason)?.toLowerCase() ?? reason}`,

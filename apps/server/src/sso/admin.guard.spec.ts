@@ -132,6 +132,14 @@ describe('AdminGuard', () => {
     await expect(setup(undefined, method).activate()).rejects.toThrow(SignInRedirect);
   });
 
+  it.each([
+    ['to one’s own page, back to it', own, '/login?to=activity'],
+    ['to a page of auditors', audited, '/login'],
+    ['to any other page', route, '/login'],
+  ])('and the way %s', async (_, handler, to) => {
+    await expect(setup().activate(Closed, handler)).rejects.toMatchObject({ to });
+  });
+
   it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('answers %s 401 without a session', async method => {
     const error = await setup(undefined, method)
       .activate()

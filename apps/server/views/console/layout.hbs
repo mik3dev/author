@@ -24,10 +24,13 @@
           {{#if canManage}}<a href="/console/keys"{{#if nav.keys}} aria-current="page"{{/if}}>Keys</a>{{/if}}
           {{#if canAudit}}<a href="/console/audit"{{#if nav.audit}} aria-current="page"{{/if}}>Audit</a>{{/if}}
         </nav>
-        {{!-- Not boosted: the page after it is not one of the console, and has a head of its own. --}}
-        <form method="post" action="/logout" hx-boost="false">
-          <button type="submit">Sign out</button>
-        </form>
+        {{!-- Not boosted: the pages after them are not of the console, and have a head of their own. --}}
+        <div class="own">
+          <a href="/account/activity" hx-boost="false">My activity</a>
+          <form method="post" action="/logout" hx-boost="false">
+            <button type="submit">Sign out</button>
+          </form>
+        </div>
       </div>
     </header>
     <main class="column">

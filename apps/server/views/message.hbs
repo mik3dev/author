@@ -1,3 +1,4 @@
 <h1{{#if boosted}} tabindex="-1" autofocus{{/if}}>{{title}}</h1>
 <p>{{text}}</p>
+{{#if activity}}<p><a href="{{activity}}">My activity</a></p>{{/if}}
 {{#if link}}<p><a href="{{link.href}}">{{link.label}}</a></p>{{/if}}

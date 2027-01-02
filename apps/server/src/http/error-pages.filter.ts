@@ -46,7 +46,12 @@ export class PageException extends HttpException {
 }
 
 /** Sends a browser that is not signed in to the login page. */
-export class SignInRedirect extends UnauthorizedException {}
+export class SignInRedirect extends UnauthorizedException {
+  /** `to` is an address of the login in our code, never one that was sent. */
+  constructor(readonly to = '/login') {
+    super();
+  }
+}
 
 const textOf = (exception: unknown, status: number): PageText =>
   exception instanceof PageException ? exception.page : (TEXTS.get(status) ?? UNEXPECTED);
@@ -78,7 +83,7 @@ export class ErrorPagesFilter implements ExceptionFilter {
       return;
     }
     if (exception instanceof SignInRedirect) {
-      res.redirect(303, '/login');
+      res.redirect(303, exception.to);
       return;
     }
     const req = http.getRequest<Request>();

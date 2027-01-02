@@ -404,10 +404,6 @@ describe('the way to the events', () => {
       );
     }
   });
-
-  it('has no button for what is not there yet', async () => {
-    expect(await open(PAGE)).not.toContain('My activity');
-  });
 });
 
 describe('the button to export', () => {
