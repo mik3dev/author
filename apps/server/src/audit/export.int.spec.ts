@@ -309,7 +309,7 @@ describe('an export that fails', () => {
     else await expect(answer.text()).rejects.toThrow('terminated');
     await expectIdle(server);
     expect(error).toHaveBeenCalledOnce();
-    expect(error.mock.calls[0]![0]).toBe('division by zero');
+    expect(error.mock.calls[0]![0]).toBe('Postgres error 22012');
   });
 
   // The pruning deletes the oldest ones, also while somebody exports them.

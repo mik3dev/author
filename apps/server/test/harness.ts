@@ -4,13 +4,12 @@ import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKek } from '@mik3dev/auth-envelope';
-import { Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Pool } from 'pg';
-import { vi } from 'vitest';
 import { loadConfig, type ServerConfig } from '../src/config.js';
 import { createApp } from '../src/create-app.js';
 import { PG_POOL } from '../src/db/pool.js';
+import { captureEverything } from './logs.js';
 import { usePgTestDb } from './test-db.js';
 
 // At import time: it registers an afterAll, which Vitest only accepts outside tests and hooks.
@@ -29,7 +28,7 @@ export interface TestServer {
   pool: Pool;
   /** The code of the log line; undefined when the server printed none. */
   setupCode: string | undefined;
-  /** What it logged until it listened. */
+  /** What it logged until it listened, at any level. */
   startLines: string[];
   close(): Promise<void>;
 }
@@ -61,7 +60,7 @@ async function boot(
   config: ServerConfig,
   release: () => Promise<void>,
 ): Promise<Pick<TestServer, 'app' | 'setupCode' | 'startLines'>> {
-  const log = vi.spyOn(Logger.prototype, 'log');
+  const { lines, stop } = captureEverything();
   try {
     const app = await createApp(config, { logger: false });
     await release();
@@ -69,11 +68,10 @@ async function boot(
       await app.close();
       throw error;
     });
-    const startLines = log.mock.calls.map(([message]) => String(message));
-    const line = startLines.map(message => SETUP_CODE.exec(message)).find(Boolean);
-    return { app, setupCode: line?.[1], startLines };
+    const line = lines.map(message => SETUP_CODE.exec(message)).find(Boolean);
+    return { app, setupCode: line?.[1], startLines: lines };
   } finally {
-    log.mockRestore();
+    stop();
   }
 }
 

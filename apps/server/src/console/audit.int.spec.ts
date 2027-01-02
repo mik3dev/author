@@ -44,7 +44,7 @@ const open = async (path: string, status = 200): Promise<string> =>
 
 /** What a person reads in a piece of a page. */
 const textOf = (html: string): string =>
-  unescapeHtml(html.replace(/<[^>]*>/g, ' '))
+  unescapeHtml(html.replaceAll('<wbr>', '').replace(/<[^>]*>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 /** The cells of each event, by the head of their column. */
@@ -116,6 +116,21 @@ describe('the audit page answers', () => {
     ).rows[0]!;
     const [date, time] = at.toISOString().split(/[T.]/);
     expect(html).toContain(`<time datetime="${at.toISOString()}">${date} ${time}</time>`);
+  });
+
+  // In a narrow column: `ada@example.` and `com`, and not `ada@example.c` and `om`.
+  it('lets an email and an action break where they have a sign', async () => {
+    const grace = await addAccount(server, { name: 'Grace <b>' });
+    await admin
+      .post(`/console/users/${grace.id}/reset-password`)
+      .type('form')
+      .send({ confirm: 'yes' })
+      .expect(200);
+    const html = await open(search({ user: grace.id }));
+    const broken = (text: string): string => text.replace(/[@.]/g, '$&<wbr>');
+    expect(html).toContain(`<span class="hint">${broken(ada.email)}</span>`);
+    expect(html).toContain('<code>user.<wbr>reset-password</code>');
+    expect(html).toContain(`<li>of Grace &lt;b&gt; (${broken(grace.email)})</li>`);
   });
 
   it('what an administrator changed', async () => {

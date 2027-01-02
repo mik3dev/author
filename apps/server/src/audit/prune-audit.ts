@@ -1,5 +1,8 @@
+import { Logger } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { changeMany, inTransaction } from '../db/pool.js';
+
+const logger = new Logger('Prune');
 
 /**
  * Deletes the events older than `retentionDays`, and returns how many. By the clock of Postgres, as
@@ -19,7 +22,10 @@ export const pruneAudit = (pool: Pool, retentionDays: number): Promise<number> =
     const { rows } = await client.query<{ mine: boolean }>(
       `SELECT pg_try_advisory_xact_lock('audit_events'::regclass::oid::bigint) AS mine`,
     );
-    if (rows[0]?.mine !== true) return 0; // another server is at it
+    if (rows[0]?.mine !== true) {
+      logger.log('Another server is pruning audit_events, and this one leaves it to that');
+      return 0;
+    }
     // For this transaction only: on the connection, the next DELETE of anybody would pass too.
     await client.query(`SELECT set_config('author.audit_prune', 'on', true)`);
     // One statement is enough: measured, 1 million events take 2 to 3 seconds, and 32 on a disk of 10

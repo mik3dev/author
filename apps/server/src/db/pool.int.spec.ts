@@ -212,7 +212,7 @@ describe('a server whose database stalls', () => {
     const logged = error.mock.calls.map(args => args.join(' '));
     expect(logged).toHaveLength(36);
     for (const line of logged) {
-      expect(line).toContain('canceling statement due to statement timeout');
+      expect(line).toContain('Postgres error 57014');
       expect(line).not.toMatch(/SELECT |FROM |cors_origins/);
       expect(line).not.toContain(origin);
       expect(line).not.toContain(app.clientId);

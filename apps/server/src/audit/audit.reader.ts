@@ -117,7 +117,8 @@ export class AuditReader {
   /**
    * The id of the earliest event of a search, which the pruning deletes before the others. Where the
    * lowest ids are faster to find, the earliest of the first 1,000: the order is the same, but for a
-   * clock that was set back, or two events written at once.
+   * clock that was set back, or two events written at once. After such a clock, the pruning may take
+   * this one and none that the file misses, and a whole export is refused: trying again works.
    */
   async oldest(search: Search): Promise<string | undefined> {
     const { text, values } = goesByTime(search)

@@ -45,9 +45,9 @@
       {{#each events}}
       <tr id="event-{{id}}">
         <td data-label="Time (UTC)"><time datetime="{{time.iso}}">{{time.text}}</time></td>
-        <td data-label="Who" class="wrap">{{#if who}}{{#if who.href}}<a href="{{who.href}}">{{who.name}}</a>{{else}}{{who.name}}{{/if}}{{#if who.detail}} <span class="hint">{{who.detail}}</span>{{/if}}{{else}}-{{/if}}</td>
-        <td data-label="What" class="wrap">{{label}} <code>{{action}}</code>{{#if lines}}
-          <ul>{{#each lines}}<li>{{this}}</li>{{/each}}</ul>{{/if}}</td>
+        <td data-label="Who" class="wrap">{{#if who}}{{#if who.href}}<a href="{{who.href}}">{{who.name}}</a>{{else}}{{who.name}}{{/if}}{{#if who.detail}} <span class="hint">{{breakable who.detail}}</span>{{/if}}{{else}}-{{/if}}</td>
+        <td data-label="What" class="wrap">{{label}} <code>{{breakable action}}</code>{{#if lines}}
+          <ul>{{#each lines}}<li>{{breakable this}}</li>{{/each}}</ul>{{/if}}</td>
         <td data-label="App" class="wrap">{{#if app}}<a href="{{app.href}}">{{app.name}}</a>{{#if app.detail}} <span class="hint">{{app.detail}}</span>{{/if}}{{#if app.deleted}} <span class="badge">Deleted</span>{{/if}}{{else}}-{{/if}}</td>
         <td data-label="Address" class="wrap">{{#if ip}}{{ip}}{{else}}-{{/if}}{{#if ofApp}} <span class="hint">Address of the app</span>{{/if}}</td>
         <td data-label="Result" class="wrap{{#if failed}} failed{{/if}}">{{result}}</td>

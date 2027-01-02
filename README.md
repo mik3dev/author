@@ -205,12 +205,14 @@ The comments at the top of [compose.yaml](compose.yaml) say what to change. In s
 - **The log holds personal data**, and so does the table `audit_events`. An event has the address
   that its request came from and, when they are known, the ids of the users. For `refresh.reused` and
   `code.replayed`, which say why in `reason`, it is the address of whoever asked `/token`: of a web
-  app, its server. Neither place ever has an email, not even one that was only typed.
+  app, its server. Neither place ever has an email, not even one that was only typed. The log of
+  Postgres is another one, and gets the email when somebody creates a user who exists already.
 - **Collect the log lines somewhere else**, where the people who run the database cannot change them.
   `author` changes no event, and a trigger in the database refuses it, but whoever controls the
-  database can remove the trigger. The line of an event has its id, in `auditId`. So a line that says
-  something else than its event, or has none although the event is not due yet, shows that somebody
-  did.
+  database can remove the trigger. Look for a line whose `auditId` has no event although it is not due
+  yet, or has one that says something else. Two things do not show: a change to `details`, such as what
+  an app was before, because the line does not have them, and, after you restore a backup, anything
+  about the lines written since that backup. The ids go on from its day, so they do not match.
 - **Events are deleted after 550 days**, or those of `AUDIT_RETENTION_DAYS`, so the addresses go too.
   An event that is due is gone within an hour, and its line in the log is yours to delete. All that
   is due goes at once, in 5 minutes at most. We estimate, and have not tried, that this is enough for
@@ -247,7 +249,14 @@ An optional variable reaches the server only when you add it to `environment` of
 
 ### Upgrade
 
-[Back up](#back-up-and-restore) first. Then:
+[Back up](#back-up-and-restore) first. The upgrade replaces the container, and its log goes with it.
+This saves the log to a file that only you can read:
+
+```sh
+(umask 077; docker compose logs --no-color author > ~/author-log-$(date +%F).txt)
+```
+
+Then:
 
 ```sh
 git pull
@@ -259,8 +268,8 @@ other way, stop the old version before you start the new one: the sessions that 
 after the update do not work in the new one. To go back to an older version, restore the backup: the
 old code does not understand the new sessions.
 
-The audit log starts with the version that brings it. What happened before is not in it, only in the
-log of the container.
+The audit log starts with the version that brings it. What happened before is only in the log that you
+saved.
 
 Without `--build` the old code goes on running, with no error. If `git pull` stops because
 `compose.yaml` has changed on both sides, run `git stash`, `git pull` and `git stash pop`.
@@ -359,18 +368,22 @@ database and a new KEK, where you create the users and the apps again.
   places taken.
 - Only the requests of one address are limited, not how many tokens one user collects. A user with a
   script can add about 1 GB a day to the database from one address, and it stays there for up to 30
-  days, or, for the event of each sign-in to an app, as long as the audit log keeps it. Disabling them works even then, but may take a while: 21 seconds after signing in to apps 1.5
-  million times, on a laptop. Until it is done, other changes to users can fail, and also for up to 5
-  minutes if the server is killed in the middle, which undoes it. Try them again.
+  days, or, for the events of their sign-ins to apps, as long as the audit log keeps them. Disabling
+  them works even then, but may take a while: 21 seconds after signing in to apps 1.5 million times, on
+  a laptop. Until it is done, other changes to users can fail, and also for up to 5 minutes if the
+  server is killed in the middle, which undoes it. Try them again.
 - If the connection to Postgres is lost just when a key rotation is saved, the server signs nothing
   until it has read the keys again: up to 60 seconds after Postgres can be reached.
 - A temporary password is good for 7 days, and has to be changed at the first login. After that, an
   administrator has to reset it again. An only administrator who resets their own password, and does
   not sign in with the new one in time, needs [the recovery](#recover-the-only-administrator).
-- The audit log does not have every refresh, every token of a service, or what an administrator looks
-  at, except exports. Of the sign-ins that fail for an unknown account, for a limit or because the
-  server is busy, it takes 1,000 an hour. Of `refresh.reused`, `code.replayed` and `console.refused`,
-  it takes one a minute for each user and app. The log has the others.
+- Some things are in no log: a refresh, a token of a service, an app that fails to authenticate, a
+  page that an administrator looks at, and a sign-in to the same app and in the same session within a
+  minute of the one before.
+- Some are only in the log and not in the audit page: of the sign-ins that fail for an unknown
+  account, for a limit or because the server is busy, those after the first 1,000 of an hour; and of
+  `refresh.reused`, `code.replayed` and `console.refused`, those within a minute of the one before by
+  the same user and app.
 - In the filters of the audit page, the lists of users and apps have no search.
 - There is no OpenID conformance certification. The basic plan of the test suite sends no PKCE, and
   here PKCE is always mandatory ([more](docs/superpowers/specs/2026-12-26-author-v1-design.md#10-verification)).

@@ -29,6 +29,21 @@ const PARTIALS = ['app-fields', 'error-summary'];
 /** hbs has no types: the instance that Express renders with, for its partials. */
 const hbs = createRequire(import.meta.url)('hbs') as {
   registerPartial(name: string, source: string): void;
+  registerHelper(name: string, helper: (text: string) => unknown): void;
+  handlebars: {
+    escapeExpression(text: string): string;
+    SafeString: new (html: string) => unknown;
+  };
+};
+
+/**
+ * Text for a narrow column: an email or an action may break after an `@` or a dot, as it may after a
+ * hyphen, and not only in the middle of a word.
+ */
+const breakable = (text: string): unknown => {
+  const { escapeExpression, SafeString } = hbs.handlebars;
+  // Escaped first. What that writes has neither of the two signs.
+  return new SafeString(escapeExpression(text).replace(/[@.]/g, '$&<wbr>'));
 };
 
 /**
@@ -60,6 +75,7 @@ function configure(app: NestExpressApplication, config: ServerConfig): void {
   for (const name of PARTIALS) {
     hbs.registerPartial(name, readFileSync(join(VIEWS, 'console', `${name}.hbs`), 'utf8'));
   }
+  hbs.registerHelper('breakable', breakable);
   app.setLocal('passwordPolicy', app.get(PasswordService).policy); // for the hints of the forms
   app.use(markBoosted);
   // Errors that reach Express itself never show a stack, whatever NODE_ENV says.
