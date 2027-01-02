@@ -77,8 +77,15 @@ function queryOf(search: Search, limit: number, before?: string) {
   return { text, values: ids.values };
 }
 
-const hasOnlyDays = (search: Search): boolean =>
-  !('ownOf' in search) && [search.user, search.app, search.action].every(one => one === undefined);
+/**
+ * Whether the oldest event is looked for by its time. By id, Postgres would read all that is before
+ * "From" first, also for an app or an action: their indexes know nothing of days. A user has few
+ * enough events to go through them.
+ */
+function goesByTime(search: Search): boolean {
+  if ('ownOf' in search || search.user !== undefined) return false;
+  return search.from !== undefined || (search.app === undefined && search.action === undefined);
+}
 
 const withoutNulls = (row: object): object =>
   Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
@@ -105,13 +112,12 @@ export class AuditReader {
   }
 
   /**
-   * The id of the oldest event of a search, which the pruning deletes before the others. With only
-   * days, that is the earliest one: to find the lowest id, Postgres would read all that is before
-   * them, or all that is in them. The other filters have an index by id, in which the order is the
-   * same but for events of the same instant.
+   * The id of the oldest event of a search, which the pruning deletes before the others: the earliest
+   * one, or the one with the lowest id where that is faster to find. The order is the same but for
+   * events of the same instant.
    */
   async oldest(search: Search): Promise<string | undefined> {
-    const { text, values } = idsOf(search, hasOnlyDays(search) ? 'at ASC' : 'id ASC', 1);
+    const { text, values } = idsOf(search, goesByTime(search) ? 'at ASC' : 'id ASC', 1);
     const found = await this.pool.query<{ id: string }>(
       `SELECT id FROM (${text}) AS found ORDER BY id LIMIT 1`,
       values,

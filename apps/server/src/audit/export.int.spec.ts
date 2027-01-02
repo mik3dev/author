@@ -412,15 +412,15 @@ describe('a browser', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
-  /** The minute of a browser that takes nothing, in less. */
-  const shortenMinute = (toMs: number): void => {
+  /** The five minutes of a browser that takes nothing, in less. */
+  const shortenWait = (toMs: number): void => {
     const original = globalThis.setTimeout;
     vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) =>
-      original(run, ms === 60_000 ? toMs : ms)) as typeof original);
+      original(run, ms === 5 * 60_000 ? toMs : ms)) as typeof original);
   };
 
-  it('that stops reading is cut after a minute', async () => {
-    shortenMinute(300);
+  it('that stops reading is cut after five minutes', async () => {
+    shortenWait(300);
     const app = await addMany(2500, BIG);
     const error = captureErrors();
     const parts = onParts();
@@ -434,9 +434,9 @@ describe('a browser', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
-  // Each part takes longer than that minute, and so does the whole.
+  // Each part takes longer than that, and so does the whole.
   it('that is slow but goes on reading is not cut', async () => {
-    shortenMinute(300);
+    shortenWait(1000); // a busy machine may stop for a while too
     const app = await addMany(2500, BIG);
     const answer = await unread(server, { app });
     const start = Date.now();
@@ -445,10 +445,10 @@ describe('a browser', () => {
     for await (const chunk of answer as AsyncIterable<Buffer>) {
       size += chunk.length;
       if (size < pauseAt) continue;
-      pauseAt = size + 2_000_000;
+      pauseAt = size + 1_000_000;
       await setTimeout(100);
     }
-    expect(Date.now() - start).toBeGreaterThan(2000);
+    expect(Date.now() - start).toBeGreaterThan(4000);
     expect(size).toBeGreaterThan(2500 * BIG.size);
     expect(answer.complete).toBe(true);
   });

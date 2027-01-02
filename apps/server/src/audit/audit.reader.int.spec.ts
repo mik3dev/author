@@ -190,6 +190,21 @@ describe('the oldest event', () => {
     expect(await reader.oldest({ from: new Date('2027-01-04') })).toBeUndefined();
   });
 
+  it.each([
+    ['an app', { client_id: NOTES }, { app: NOTES }],
+    ['an action', { action: 'logout' }, { action: 'logout' }],
+  ] as const)('is the earliest one of %s from a day on', async (_, fields, filter) => {
+    const first = await add({ ...fields, at: new Date('2027-01-02T12:00:00Z') });
+    const earliest = await add({ ...fields, at: new Date('2027-01-02T00:00:00Z') });
+    await add({ at: new Date('2027-01-02T00:00:00Z') }); // of something else
+    await add({ ...fields, at: new Date('2027-01-01T23:59:59Z') });
+    const from = new Date('2027-01-02');
+    expect(await reader.oldest({ ...filter, from })).toBe(earliest);
+    expect(await reader.oldest({ ...filter, from, until: new Date('2027-01-03') })).toBe(earliest);
+    expect(await reader.oldest({ ...filter, from: new Date('2027-01-03') })).toBeUndefined();
+    expect(await reader.oldest(filter)).toBe(first); // without one, the lowest id
+  });
+
   it('is there, or not any more', async () => {
     const id = await add();
     expect(await reader.has(id)).toBe(true);

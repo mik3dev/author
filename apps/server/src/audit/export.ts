@@ -22,8 +22,12 @@ export const EXPORT_LIMIT = {
   },
 };
 
-/** How long a browser may take nothing: each one holds a part in the memory. */
-const STALLED_MS = 60_000;
+/**
+ * How long a browser may take nothing: each one holds a part in the memory. Long, because one that
+ * reads steadily seems to stop: Node hears of it only when the kernel has freed a large piece of its
+ * buffer. At 10 KiB/s on Linux that took 97 seconds.
+ */
+const STALLED_MS = 5 * 60_000;
 /** What it has to take in that time. As much as a response buffers, or nobody would see it taken. */
 const SLICE_BYTES = 64 * 1024;
 
