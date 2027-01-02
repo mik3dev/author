@@ -15,6 +15,7 @@ import { setPassword } from '../../test/passwords.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { exchange, firstTokens, newCode, newScene, refresh } from '../../test/token-client.js';
 import { createPool } from '../db/pool.js';
+import { Pruner } from '../db/prune.js';
 import { LoginQueue } from '../login/login-queue.interceptor.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { AuditLog } from './audit-log.js';
@@ -399,7 +400,10 @@ describe('closing the server', () => {
 
   /** A server with a pool to look at its table, and to lock it, once its own has ended. */
   async function startOne() {
-    const closing = await startServer();
+    // Without the pruning of the start, which on a slow machine still runs when the table is locked:
+    // it would wait for that lock, and the pool for it.
+    const pruning = vi.spyOn(Pruner.prototype, 'onApplicationBootstrap').mockReturnValue();
+    const closing = await startServer().finally(() => pruning.mockRestore());
     captureLogs();
     const outside = createPool(String(closing.pool.options.connectionString));
     onTestFinished(() => outside.end());
