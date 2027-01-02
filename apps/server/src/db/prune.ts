@@ -6,6 +6,7 @@ import {
   type OnModuleDestroy,
 } from '@nestjs/common';
 import type { Pool } from 'pg';
+import { pruneAudit } from '../audit/prune-audit.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { changeMany, inTransaction, PG_POOL } from './pool.js';
 
@@ -90,13 +91,23 @@ const deletion = ({ table, key, due }: Rule): string =>
  * The first run after a long stop has much to delete. With 5 minutes at most for each table, a full
  * run is over when the next one is due.
  */
-const deleteDue = (pool: Pool, rule: Rule): Promise<void> =>
+const deleteDue = (pool: Pool, rule: Rule): Promise<number> =>
   inTransaction(pool, client => changeMany(client, deletion(rule), rule.values));
 
 const codeOf = (error: unknown): string => {
   const code = (error as { code?: unknown } | undefined)?.code;
   return typeof code === 'string' ? code : 'no code';
 };
+
+/** Never throws: a failure is logged, for the next run. */
+async function attempt(table: string, run: () => Promise<unknown>): Promise<void> {
+  try {
+    await run();
+  } catch (error) {
+    // The code only: the message may name the host or repeat a value.
+    logger.error(`Pruning ${table} failed (${codeOf(error)})`);
+  }
+}
 
 /**
  * Deletes old rows, each table on its own, or only those of one table. Never throws: a failure is
@@ -111,13 +122,14 @@ export async function prune(
   const due = rules(nowMs, refreshMaxSec);
   for (const rule of only === undefined ? due : due.filter(({ table }) => table === only)) {
     if (stop?.aborted) return;
-    try {
-      await deleteDue(pool, rule);
-    } catch (error) {
-      // The code only: the message may name the host or repeat a value.
-      logger.error(`Pruning ${rule.table} failed (${codeOf(error)})`);
-    }
+    await attempt(rule.table, () => deleteDue(pool, rule));
   }
+}
+
+/** Says how many went: of all that is pruned, only these are evidence. */
+async function pruneEvents(pool: Pool, retentionDays: number): Promise<void> {
+  const count = await pruneAudit(pool, retentionDays);
+  if (count > 0) logger.log(`Pruned ${count} audit ${count === 1 ? 'event' : 'events'}`);
 }
 
 /**
@@ -134,7 +146,8 @@ export class Pruner implements OnApplicationBootstrap, OnModuleDestroy {
 
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
-    @Inject(SERVER_CONFIG) private readonly config: Pick<ServerConfig, 'ttl'>,
+    @Inject(SERVER_CONFIG)
+    private readonly config: Pick<ServerConfig, 'ttl' | 'auditRetentionDays'>,
   ) {}
 
   /** Returns at once: the start does not wait for it. */
@@ -156,11 +169,19 @@ export class Pruner implements OnApplicationBootstrap, OnModuleDestroy {
   private tick(): void {
     if (this.ticks++ % RUNS_PER_FULL === 0) this.fullDue = true;
     if (this.running !== undefined) return;
-    const options = { only: this.fullDue ? undefined : EVERY_RUN, stop: this.stop.signal };
+    const full = this.fullDue;
     this.fullDue = false;
-    const { refreshMaxSec } = this.config.ttl;
-    this.running = prune(this.pool, Date.now(), refreshMaxSec, options).finally(() => {
+    this.running = this.run(full).finally(() => {
       this.running = undefined;
     });
+  }
+
+  /** The audit events last: they are the most, and nothing else here depends on them. */
+  private async run(full: boolean): Promise<void> {
+    const { ttl, auditRetentionDays } = this.config;
+    const options = { only: full ? undefined : EVERY_RUN, stop: this.stop.signal };
+    await prune(this.pool, Date.now(), ttl.refreshMaxSec, options);
+    if (!full || this.stop.signal.aborted) return;
+    await attempt('audit_events', () => pruneEvents(this.pool, auditRetentionDays));
   }
 }

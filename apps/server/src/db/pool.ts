@@ -122,17 +122,19 @@ const MANY_MS = 5 * 60_000;
  * For a change to as many rows as there are, which must not fail because they are many. It waits for
  * others no longer than any other query, or a few of these would keep every connection of the pool.
  * The rest of the transaction keeps both limits on the side of Postgres; the connection does not.
+ * Returns how many rows it changed.
  */
 export async function changeMany(
   client: PoolClient,
   text: string,
   values: unknown[],
-): Promise<void> {
+): Promise<number> {
   await client.query(
     `SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)`,
     [String(MANY_MS), String(STATEMENT_TIMEOUT_MS)],
   );
-  await client.query(limited(text, MANY_MS + REPLY_MS, values));
+  const { rowCount } = await client.query(limited(text, MANY_MS + REPLY_MS, values));
+  return rowCount ?? 0;
 }
 
 /** Makes the pool injectable everywhere and ends it once the app has stopped serving. */

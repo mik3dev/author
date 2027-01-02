@@ -8,6 +8,7 @@ export interface ServerConfig {
   hibp: boolean;
   /** Per address, right or wrong. */
   loginLimitPerMinute: number;
+  auditRetentionDays: number;
   databaseUrl: string;
   kek: string;
   ttl: {
@@ -107,6 +108,8 @@ export function loadConfig(env: Env): ServerConfig {
     trustProxyHops: int(env, 'TRUST_PROXY_HOPS', 0, 0),
     hibp: hibp(env),
     loginLimitPerMinute: int(env, 'LOGIN_LIMIT_PER_MINUTE', 30),
+    // 18 months. Under 90 days the table refuses the deletion.
+    auditRetentionDays: int(env, 'AUDIT_RETENTION_DAYS', 550, 90, 36_500),
     databaseUrl: databaseUrl(env),
     kek: kek(env),
     ttl: ttl(env),

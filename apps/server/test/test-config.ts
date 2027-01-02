@@ -12,6 +12,7 @@ export function testConfig(databaseUrl: string): ServerConfig {
     trustProxyHops: 1,
     hibp: false,
     loginLimitPerMinute: 30,
+    auditRetentionDays: 550,
     databaseUrl,
     kek,
     ttl: {

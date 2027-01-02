@@ -14,6 +14,7 @@ import { startServer, type TestServer } from '../../test/harness.js';
 import { captureLogs } from '../../test/logs.js';
 import { AuditReader } from './audit.reader.js';
 import { AuditExport } from './export.js';
+import { pruneAudit } from './prune-audit.js';
 
 const PATH = '/console/audit/export';
 const FORM = 'application/x-www-form-urlencoded';
@@ -322,6 +323,41 @@ describe('an export that fails', () => {
     expect(error).toHaveBeenCalledOnce();
     vi.restoreAllMocks();
     expect(await exportOf({ app })).toHaveLength(1499);
+  });
+
+  const DAYS = 550;
+
+  // Of 1500 events, the last lines of the file are due: some or all of its second part.
+  it.each([1, 400, 500])('is one that the pruning took %i events from', async due => {
+    await pruneAudit(server.pool, DAYS); // what other tests left, to count
+    const app = randomUUID();
+    await server.pool.query(
+      `INSERT INTO audit_events (action, outcome, client_id, at)
+       SELECT 'app.update', 'ok', $1, now() - make_interval(days => CASE WHEN n <= $2 THEN 600 ELSE 5 END)
+       FROM generate_series(1, 1500) n`,
+      [app, due],
+    );
+    const error = captureErrors();
+    onParts(async part => {
+      if (part === 2) expect(await pruneAudit(server.pool, DAYS)).toBe(due);
+    });
+    const answer = await post(formOf({ app }));
+    await expect(answer.text()).rejects.toThrow('terminated');
+    expect(error.mock.calls.map(([message]) => message)).toEqual([
+      'Events were deleted during their export',
+    ]);
+    vi.restoreAllMocks();
+    expect(await exportOf({ app })).toHaveLength(1500 - due);
+  });
+
+  it('is not one when the pruning took only events of others', async () => {
+    await pruneAudit(server.pool, DAYS);
+    const app = await addMany(1500);
+    await addEvent(server.pool, { at: new Date(Date.now() - 600 * 24 * 3_600_000) });
+    onParts(async part => {
+      if (part === 2) expect(await pruneAudit(server.pool, DAYS)).toBe(1);
+    });
+    expect(await exportOf({ app })).toHaveLength(1500);
   });
 
   // The pruning goes by the time, and the file by the id: the first to go need not be the last line.

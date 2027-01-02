@@ -34,6 +34,7 @@ describe('loadConfig', () => {
       trustProxyHops: 0,
       hibp: false,
       loginLimitPerMinute: 30,
+      auditRetentionDays: 550,
       databaseUrl: 'postgres://author@db:5432/author',
       kek,
       ttl: {
@@ -55,6 +56,7 @@ describe('loadConfig', () => {
         TRUST_PROXY_HOPS: '2',
         HIBP: '1',
         LOGIN_LIMIT_PER_MINUTE: '100',
+        AUDIT_RETENTION_DAYS: '90',
         ACCESS_TTL_SEC: '1',
         ID_TTL_SEC: '2',
         REFRESH_TTL_SEC: '3',
@@ -67,6 +69,7 @@ describe('loadConfig', () => {
       trustProxyHops: 2,
       hibp: true,
       loginLimitPerMinute: 100,
+      auditRetentionDays: 90,
     });
     expect(config.ttl).toMatchObject({
       accessSec: 1,
@@ -111,6 +114,10 @@ describe('loadConfig', () => {
     ['TRUST_PROXY_HOPS', '-1'],
     ['HIBP', 'true'],
     ['LOGIN_LIMIT_PER_MINUTE', '0'],
+    ['AUDIT_RETENTION_DAYS', '89'],
+    ['AUDIT_RETENTION_DAYS', '36501'],
+    ['AUDIT_RETENTION_DAYS', 'x'],
+    ['AUDIT_RETENTION_DAYS', ''],
     ['ACCESS_TTL_SEC', '0'],
     ['ID_TTL_SEC', '1.5'],
     ['REFRESH_TTL_SEC', ''],

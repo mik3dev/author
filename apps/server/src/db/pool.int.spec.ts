@@ -128,6 +128,23 @@ describe('afterCommit', () => {
 });
 
 describe('changeMany', () => {
+  it('returns how many rows it changed', async () => {
+    const pool = createPool(await db.freshUrl());
+    await pool.query('CREATE TABLE things (id int PRIMARY KEY)');
+    const insert = (upTo: number) =>
+      inTransaction(pool, client =>
+        changeMany(
+          client,
+          'INSERT INTO things SELECT generate_series(1, $1::int) ON CONFLICT DO NOTHING',
+          [upTo],
+        ),
+      );
+    expect(await insert(2)).toBe(2);
+    expect(await insert(5)).toBe(3);
+    expect(await insert(5)).toBe(0);
+    await pool.end();
+  });
+
   // Or as many logouts as the pool has connections would keep the server from everything else, for as
   // long as an administrator's change to the same rows takes.
   it('may take long, but waits for a lock no longer than any other query', async () => {
