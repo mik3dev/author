@@ -134,15 +134,30 @@ describe('/revoke', () => {
     expect(await reused()).toEqual([]);
   });
 
-  it('ends a refresh that has used its token and not stored the new one yet', async () => {
-    const reused = captureWarnings(server, 'refresh.reused');
+  it('stops a refresh that has stored its new token and not used the old one yet', async () => {
     const scene = await newScene(server);
     const { refresh_token } = await firstTokens(server, scene);
     const store = server.app.get(PgRefreshTokenStore);
     const save = store.save.bind(store);
     vi.spyOn(store, 'save').mockImplementationOnce(async record => {
-      await revoke(server, scene, refresh_token).expect(200);
       await save(record);
+      await revoke(server, scene, refresh_token).expect(200);
+    });
+    const { body } = await refresh(server, scene, refresh_token).expect(400);
+    expect(body).toEqual(INVALID_GRANT);
+    await expectEnded(scene);
+  });
+
+  it('ends a refresh that has used its token and not answered yet', async () => {
+    const reused = captureWarnings(server, 'refresh.reused');
+    const scene = await newScene(server);
+    const { refresh_token } = await firstTokens(server, scene);
+    const store = server.app.get(PgRefreshTokenStore);
+    const consume = store.consume.bind(store);
+    vi.spyOn(store, 'consume').mockImplementationOnce(async (...args) => {
+      const result = await consume(...args);
+      await revoke(server, scene, refresh_token).expect(200);
+      return result;
     });
     // The refresh was first, so it gets its answer. The new token is worth nothing.
     const { body } = await refresh(server, scene, refresh_token).expect(200);

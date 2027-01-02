@@ -15,10 +15,10 @@ const EVERY_MS = 5 * 60_000;
 const EVERY_RUN = 'authorization_requests';
 // The others in one run of so many, which is every hour.
 const RUNS_PER_FULL = 12;
-// For what a request has used and is still working with. A refresh stores its new token right after
-// it used the old one, which may expire in between: until then the old one is how a logout or
-// "disable user" finds the family. An exchange uses the code first, and links its tokens to it at
-// the end.
+// For what a request has used and is still working with. An exchange uses the code first, and links
+// its tokens to it at the end. A refresh stores its new token before it uses the old one, unless
+// `find` and `consume` of the store differ: then the old one, which may expire in between, is how a
+// logout or "disable user" finds the family.
 const UNDER_WAY_MS = 5 * 60_000;
 
 const logger = new Logger('Prune');

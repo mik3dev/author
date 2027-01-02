@@ -232,8 +232,8 @@ export class AppsService {
   /**
    * Takes back what was issued for the app as it was before. Always the app first, then the refresh
    * families, then the codes, like every other transaction: in another order, this and a logout
-   * could wait for each other. A refresh that is under way stores its new token in a family that is
-   * revoked already.
+   * could wait for each other. A refresh that is under way stores its new token in the same family,
+   * which is revoked as a whole.
    */
   private async dropIssued(
     client: PoolClient,

@@ -141,14 +141,15 @@ describe('a refresh at the same time', () => {
     await expectDead(scene, refresh_token);
   });
 
-  // The old token is used and the new one not stored yet.
-  it.each(NARROWING)('%s leaves nothing behind between the two tokens', async (_, change) => {
+  // The new token is stored and the old one is used: the refresh gets its answer.
+  it.each(NARROWING)('%s leaves nothing behind after the use', async (_, change) => {
     const scene = await newSignIn();
     const { refresh_token } = await firstTokens(server, scene);
-    const save = store().save.bind(store());
-    vi.spyOn(store(), 'save').mockImplementationOnce(async record => {
+    const consume = store().consume.bind(store());
+    vi.spyOn(store(), 'consume').mockImplementationOnce(async (...args) => {
+      const result = await consume(...args);
       await change(scene);
-      await save(record);
+      return result;
     });
     const { body } = await refresh(server, scene, refresh_token).expect(200);
     await expectDead(scene, body.refresh_token);
