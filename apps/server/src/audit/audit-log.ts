@@ -32,6 +32,9 @@ const CLOSE_GRACE_MS = 3000;
 
 const logger = new Logger('Audit');
 
+/** What counts as the same, for one that is written once a minute. */
+const keyOf = ({ action, userId, clientId }: Warning): string => `${action} ${userId} ${clientId}`;
+
 /**
  * The lines of an event that did not get its row, or for which nobody knows. `why` is the code of an
  * error or a word of ours: the message of an error may repeat a value.
@@ -122,22 +125,29 @@ export class AuditLog implements OnApplicationShutdown {
     void writing?.client.end();
   }
 
-  private decide(
-    { action, reason, userId, clientId }: Warning,
-    nowMs: number,
-  ): 'store' | 'say-so' | 'skip' {
+  private decide(event: Warning, nowMs: number): 'store' | 'say-so' | 'skip' {
+    const { action, reason } = event;
     if (action === 'login.failed' && ANONYMOUS.has(reason)) return this.cap.take(nowMs);
     if (!REPEATABLE.has(action)) return 'store';
-    return this.repeats.take(`${action} ${userId} ${clientId}`, nowMs) ? 'store' : 'skip';
+    return this.repeats.take(keyOf(event), nowMs) ? 'store' : 'skip';
   }
 
   private enqueue(noted: Noted): void {
     if (this.closed) return logLost(noted, 'does not have', 'closing');
     if (this.waiting.size >= MAX_WAITING) {
+      this.letTheNextOne(noted);
       return logLost(noted, 'does not have', 'too many waiting');
     }
     this.waiting.add(noted);
     this.last = this.last.then(() => this.store(noted));
+  }
+
+  /**
+   * One that the table did not take must not keep the next of its minute out. When nobody knows
+   * whether it did, two in a minute are better than none.
+   */
+  private letTheNextOne({ event, at }: Noted): void {
+    this.repeats.giveBack(keyOf(event), at.getTime());
   }
 
   /** Never throws: one that did would end the recording for good. */
@@ -148,6 +158,7 @@ export class AuditLog implements OnApplicationShutdown {
       if (stored === undefined) return;
       log = () => logStored(stored, noted.extra);
     } catch (error) {
+      this.letTheNextOne(noted);
       log = () => logFailed(noted, error);
     }
     this.finish(noted, log);

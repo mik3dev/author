@@ -43,6 +43,11 @@ export class OnceAMinute {
     return true;
   }
 
+  /** For one taken at `takenMs` that came to nothing: the next one does not have to wait. */
+  giveBack(key: string, takenMs: number): void {
+    if (this.takenMs.get(key) === takenMs) this.takenMs.delete(key);
+  }
+
   private forgetOver(nowMs: number): void {
     for (const [key, takenMs] of this.takenMs) {
       if (!isOver(takenMs, nowMs, MINUTE_MS)) return;

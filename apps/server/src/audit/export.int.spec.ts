@@ -350,6 +350,32 @@ describe('an export that fails', () => {
     expect(await exportOf({ app })).toHaveLength(1500 - due);
   });
 
+  // The clock of Postgres was set back between the two oldest, and the limit is between them.
+  it.each([
+    ['user', 'app.enable'],
+    ['app', 'app.disable'],
+    ['action', 'app.secret'], // of no other test
+  ])(
+    'is one that the pruning took an event from, but not the one with the lowest id: %s',
+    async (filter, action) => {
+      await pruneAudit(server.pool, DAYS);
+      const [user, app] = [randomUUID(), randomUUID()];
+      await server.pool.query(
+        `INSERT INTO audit_events (action, outcome, user_id, client_id, at)
+         SELECT $3, 'ok', $1, $2, now() - make_interval(days =>
+           CASE n WHEN 1 THEN 549 WHEN 2 THEN 551 ELSE 5 END)
+         FROM generate_series(1, 1502) n ORDER BY n`,
+        [user, app, action],
+      );
+      captureErrors();
+      onParts(async part => {
+        if (part === 2) expect(await pruneAudit(server.pool, DAYS)).toBe(1);
+      });
+      const answer = await post(formOf({ [filter]: { user, app, action }[filter]! }));
+      await expect(answer.text()).rejects.toThrow('terminated');
+    },
+  );
+
   it('is not one when the pruning took only events of others', async () => {
     await pruneAudit(server.pool, DAYS);
     const app = await addMany(1500);

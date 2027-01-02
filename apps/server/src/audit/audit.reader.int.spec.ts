@@ -194,15 +194,31 @@ describe('the oldest event', () => {
     ['an app', { client_id: NOTES }, { app: NOTES }],
     ['an action', { action: 'logout' }, { action: 'logout' }],
   ] as const)('is the earliest one of %s from a day on', async (_, fields, filter) => {
-    const first = await add({ ...fields, at: new Date('2027-01-02T12:00:00Z') });
+    await add({ ...fields, at: new Date('2027-01-02T12:00:00Z') });
     const earliest = await add({ ...fields, at: new Date('2027-01-02T00:00:00Z') });
     await add({ at: new Date('2027-01-02T00:00:00Z') }); // of something else
-    await add({ ...fields, at: new Date('2027-01-01T23:59:59Z') });
+    const before = await add({ ...fields, at: new Date('2027-01-01T23:59:59Z') });
     const from = new Date('2027-01-02');
     expect(await reader.oldest({ ...filter, from })).toBe(earliest);
     expect(await reader.oldest({ ...filter, from, until: new Date('2027-01-03') })).toBe(earliest);
     expect(await reader.oldest({ ...filter, from: new Date('2027-01-03') })).toBeUndefined();
-    expect(await reader.oldest(filter)).toBe(first); // without one, the lowest id
+    expect(await reader.oldest(filter)).toBe(before);
+  });
+
+  // The clock of Postgres can be set back.
+  it.each([
+    ['a user who did it', { actor_id: ADA }, { user: ADA }],
+    ['a user it was done to', { user_id: ADA }, { user: ADA }],
+    ['one’s own', { user_id: ADA }, { ownOf: ADA }],
+    ['an app', { client_id: NOTES }, { app: NOTES }],
+    ['an action', { action: 'logout' }, { action: 'logout' }],
+  ] as const)('is the earliest one, and not the one with the lowest id: %s', async (...all) => {
+    const [, fields, search] = all;
+    await add({ at: new Date('2026-12-31') }); // of something else
+    await add({ ...fields, at: new Date('2027-01-02') });
+    const earliest = await add({ ...fields, at: new Date('2027-01-01') });
+    await add({ ...fields, at: new Date('2027-01-03') });
+    expect(await reader.oldest(search)).toBe(earliest);
   });
 
   it('is there, or not any more', async () => {

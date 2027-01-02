@@ -46,7 +46,10 @@ function conditionsOf(search: Search, before: string | undefined, param: Param):
     .map(([condition, value]) => `${condition} ${param(value)}`);
 }
 
-/** The ids at one end of a search. Every value is a parameter, and the limit is the last one. */
+// More than the events that are written while the clock of Postgres goes back a little.
+const FIRST_IDS = 1000;
+
+/** The events at one end of a search. Every value is a parameter, and the limit is the last one. */
 function idsOf(
   search: Search,
   order: 'id DESC' | 'id ASC' | 'at ASC',
@@ -59,7 +62,7 @@ function idsOf(
   const people = peopleOf(search, param);
   const most = param(limit);
   const found = people.map(
-    who => `(SELECT id FROM audit_events WHERE ${[who, ...conditions].join(' AND ')}
+    who => `(SELECT id, at FROM audit_events WHERE ${[who, ...conditions].join(' AND ')}
       ORDER BY ${order} LIMIT ${most})`,
   );
   return { text: found.join(' UNION '), values };
@@ -112,14 +115,16 @@ export class AuditReader {
   }
 
   /**
-   * The id of the oldest event of a search, which the pruning deletes before the others: the earliest
-   * one, or the one with the lowest id where that is faster to find. The order is the same but for
-   * events of the same instant.
+   * The id of the earliest event of a search, which the pruning deletes before the others. Where the
+   * lowest ids are faster to find, the earliest of the first 1,000: the order is the same, but for a
+   * clock that was set back, or two events written at once.
    */
   async oldest(search: Search): Promise<string | undefined> {
-    const { text, values } = idsOf(search, goesByTime(search) ? 'at ASC' : 'id ASC', 1);
+    const { text, values } = goesByTime(search)
+      ? idsOf(search, 'at ASC', 1)
+      : idsOf(search, 'id ASC', FIRST_IDS);
     const found = await this.pool.query<{ id: string }>(
-      `SELECT id FROM (${text}) AS found ORDER BY id LIMIT 1`,
+      `SELECT id FROM (${text}) AS found ORDER BY at, id LIMIT 1`,
       values,
     );
     return found.rows[0]?.id;

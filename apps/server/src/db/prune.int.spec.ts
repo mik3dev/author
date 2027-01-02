@@ -60,7 +60,8 @@ const clientOf = (run: (statement: string | QueryConfig) => Promise<void>) => {
   const nothing = (): void => undefined;
   const query = async (statement: string | QueryConfig) => {
     await run(statement);
-    return { command: 'COMMIT' }; // `inTransaction` reads what COMMIT answered
+    // `inTransaction` reads what COMMIT answered, and `pruneAudit` whether it got the lock.
+    return { command: 'COMMIT', rows: [{ mine: true }] };
   };
   return { query, on: nothing, off: nothing, release: nothing };
 };

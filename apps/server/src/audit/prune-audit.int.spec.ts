@@ -100,6 +100,22 @@ describe('pruneAudit', () => {
     expect(await eventsIn(pool)).toHaveLength(2);
   });
 
+  // Two deletions at once can take the same rows in another order, and wait for each other.
+  it('leaves it to another server that is at it', async () => {
+    const events = await addOld(600, 600);
+    const other = await pool.connect();
+    try {
+      await other.query('BEGIN');
+      await other.query(`SELECT pg_advisory_xact_lock('audit_events'::regclass::oid::bigint)`);
+      expect(await pruneAudit(pool, 550)).toBe(0);
+      expect(await eventsIn(pool)).toEqual(events);
+      await other.query('COMMIT');
+    } finally {
+      other.release(true);
+    }
+    expect(await pruneAudit(pool, 550)).toBe(2);
+  });
+
   it('works for two servers at once', async () => {
     await pool.query(
       `INSERT INTO audit_events (action, outcome, at)

@@ -57,6 +57,15 @@ describe('OnceAMinute', () => {
     expect(once.size).toBe(1);
   });
 
+  it('gives back one that came to nothing, unless it was taken again since', () => {
+    const once = new OnceAMinute();
+    once.take('ada', START);
+    once.giveBack('ada', START);
+    expect(once.take('ada', START + 1)).toBe(true);
+    once.giveBack('ada', START);
+    expect(once.take('ada', START + 2)).toBe(false);
+  });
+
   it('forgets the keys that are over', () => {
     const once = new OnceAMinute();
     for (let i = 0; i < 100; i++) once.take(`user ${i}`, START + i);

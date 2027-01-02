@@ -494,6 +494,24 @@ describe('a warning', () => {
     expect(error.mock.calls).toEqual([['The audit table may not have login.failed (no code)']]);
   });
 
+  it('that is written once a minute is written the next time when it could not be', async () => {
+    const pool = await db.freshPool();
+    const audit = new AuditLog(pool);
+    captureLogs();
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const refused = async () => {
+      audit.warn({ action: 'console.refused', reason: 'not_allowed' });
+      await audit.settled();
+      return (await eventsIn(pool)).length;
+    };
+    const accept = await refuseEvents(pool, 'console.refused');
+    expect(await refused()).toBe(0);
+    await accept();
+    expect(await refused()).toBe(1);
+    expect(await refused()).toBe(1);
+    expect(error).toHaveBeenCalledOnce();
+  });
+
   it('is still recorded after one whose line could not be logged', async () => {
     const pool = await db.freshPool();
     const audit = new AuditLog(pool);
@@ -522,11 +540,13 @@ it('keeps 2,000 waiting at most: the log has the rest at once', async () => {
   const lost = ['The audit table does not have login.failed (too many waiting)'];
   expect(error.mock.calls).toEqual([lost, lost, lost]);
   expect(log.raw()).toHaveLength(3);
+  const refused = { action: 'console.refused', reason: 'not_allowed' } as const;
+  audit.warn(refused);
   await unlock();
   await audit.settled();
   expect(await eventsIn(pool)).toHaveLength(2000);
-  expect(log.raw()).toHaveLength(2003);
-  audit.warn({ action: 'login.failed', reason: 'wrong_password' });
+  expect(log.raw()).toHaveLength(2004);
+  audit.warn(refused); // there is room again, and the one before did not use up its minute
   await audit.settled();
-  expect(await eventsIn(pool)).toHaveLength(2001); // there is room again
+  expect(await eventsIn(pool)).toHaveLength(2001);
 });
