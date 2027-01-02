@@ -4,6 +4,7 @@ import type { Express } from 'express';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DbKeyStore } from '../../server/src/keys/db-key-store.js';
+import { ACTOR } from '../../server/test/apps.js';
 import { openBrowser } from '../../server/test/browser.js';
 import { startServer, type TestServer } from '../../server/test/harness.js';
 import { type Demo, signedIn, startDemo } from '../test/demo.js';
@@ -210,14 +211,14 @@ describe('"Call API"', () => {
   });
 
   it('keeps working after a key rotation in author', async () => {
-    const { account, browser, held } = await signedIn(server, demo);
+    const { browser, held } = await signedIn(server, demo);
     const works = async () =>
       expect((await browser.get('/call-api')).text).toMatch(/Status<\/dt>\s*<dd><code>200</);
     const keyOf = (token: string): unknown =>
       JSON.parse(Buffer.from(token.split('.')[0] as string, 'base64url').toString()).kid;
     await works();
     const before = keyOf(held().accessToken);
-    await server.app.get(DbKeyStore).rotate(account.id);
+    await server.app.get(DbKeyStore).rotate(ACTOR);
     await works(); // the token of the old key
     await browser.post('/refresh').expect(303);
     expect(keyOf(held().accessToken)).not.toBe(before);

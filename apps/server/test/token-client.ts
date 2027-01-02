@@ -6,7 +6,15 @@ import { AppsService } from '../src/apps/apps.service.js';
 import { type SsoSession, SsoService } from '../src/sso/sso.service.js';
 import { type CodeGrant, CodeStore } from '../src/tokens/code-store.js';
 import { UsersRepository } from '../src/users/users.repository.js';
-import { appInput, CALLBACK, CHALLENGE, type ParamChanges, toParams, VERIFIER } from './apps.js';
+import {
+  ACTOR,
+  appInput,
+  CALLBACK,
+  CHALLENGE,
+  type ParamChanges,
+  toParams,
+  VERIFIER,
+} from './apps.js';
 import type { TestServer } from './harness.js';
 
 /** An app with a signed-in user, and what a code for both stands for. */
@@ -25,7 +33,7 @@ export async function newScene(
   grantChanges: Partial<CodeGrant> = {},
 ): Promise<Scene> {
   const input = appInput(appChanges);
-  const { app, secret } = await nest.get(AppsService).create(input);
+  const { app, secret } = await nest.get(AppsService).create(input, ACTOR);
   const user = await nest.get(UsersRepository).create({
     email: `${randomUUID()}@example.com`,
     name: 'Ada',
@@ -169,7 +177,7 @@ export async function newService(
     refreshEnabled: false,
     ...changes,
   });
-  const { app, secret } = await nest.get(AppsService).create(input);
+  const { app, secret } = await nest.get(AppsService).create(input, ACTOR);
   return { app, secret: secret as string };
 }
 

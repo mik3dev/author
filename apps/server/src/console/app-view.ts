@@ -15,13 +15,13 @@ export type FormValues = Record<Exclude<keyof AppInput, 'refreshEnabled'>, strin
   settings: string;
 };
 
-const TYPES: Record<AppType, { label: string; hint: string }> = {
+export const TYPES: Record<AppType, { label: string; hint: string }> = {
   web: { label: 'Web', hint: 'Signs people in, and has a server that can keep a secret.' },
   public: { label: 'SPA / native', hint: 'Signs people in, and cannot keep a secret.' },
   service: { label: 'Service', hint: 'Signs nobody in: it calls an API on its own.' },
 };
 
-const LABELS: Record<keyof AppInput, string> = {
+export const LABELS: Record<keyof AppInput, string> = {
   name: 'Name',
   type: 'Type',
   redirectUris: 'Redirect URIs',
@@ -52,6 +52,23 @@ export const formOf = (app: AppRecord): FormValues => ({
   refreshEnabled: app.refreshEnabled,
   settings: settingsDigest(app),
 });
+
+/** The stored settings in words, for who may not change them. Without the type, which the page has above. */
+export function settingsView(app: AppRecord) {
+  const settings: Record<Exclude<keyof AppInput, 'type'>, string | readonly string[]> = {
+    name: app.name,
+    redirectUris: app.redirectUris,
+    postLogoutRedirectUris: app.postLogoutRedirectUris,
+    audience: app.audience === null ? [] : [app.audience],
+    extraScopes: app.extraScopes,
+    refreshEnabled: app.refreshEnabled ? 'Yes' : 'No',
+  };
+  return (Object.keys(settings) as (keyof typeof settings)[]).map(field => {
+    const value = settings[field];
+    const label = LABELS[field];
+    return typeof value === 'string' ? { label, text: value } : { label, values: value };
+  });
+}
 
 /** What was typed, to put it back in a form that was refused. */
 export function typedValues(body: object): FormValues {

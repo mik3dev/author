@@ -4,15 +4,16 @@ import { type AppInputErrors, parseAppInput } from '../apps/app-input.js';
 import { type AppRecord, AppsRepository } from '../apps/apps.repository.js';
 import { AppChanged, AppsService } from '../apps/apps.service.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { logEvent } from '../events.js';
 import { formField } from '../http/params.js';
-import type { AdminRequest } from '../sso/admin.guard.js';
+import { AccessFor } from '../sso/access.js';
+import { actorOf, type ViewerRequest } from '../sso/admin.guard.js';
 import {
   appView,
   EMPTY_FORM,
   formOf,
   type FormValues,
   problemsOf,
+  settingsView,
   typedValues,
   typeChoices,
 } from './app-view.js';
@@ -31,10 +32,6 @@ const NOTICES = new Map([
 ]);
 const withNotice = (app: Pick<AppRecord, 'clientId'>, word: string): string =>
   `${pathOf(app)}?notice=${word}`;
-
-/** Never names, URIs or secrets. */
-const audit = ({ admin }: AdminRequest, action: string, clientId: string): void =>
-  logEvent('admin.action', { action, clientId, adminId: admin.id });
 
 interface DetailPage {
   title?: string;
@@ -61,6 +58,7 @@ export class AppsController {
   ) {}
 
   @Get()
+  @AccessFor('auditor')
   async list(@Res() res: Response): Promise<void> {
     const apps = (await this.apps.list()).map(appView);
     render(res, 'apps', { title: 'Apps', apps });
@@ -73,7 +71,7 @@ export class AppsController {
 
   @Post()
   async create(
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Body() body: Record<string, unknown> = {},
     @Res() res: Response,
   ): Promise<void> {
@@ -81,13 +79,13 @@ export class AppsController {
     if (!parsed.ok) {
       return newPage(pushUrl(res.status(400), `${LIST}/new`), typedValues(body), parsed.errors);
     }
-    const { app, secret } = await this.service.create(parsed.value);
-    audit(req, 'app.create', app.clientId);
+    const { app, secret } = await this.service.create(parsed.value, actorOf(req));
     const created = { title: 'App created', notice: 'App created.', secret };
     this.detailPage(pushUrl(res.status(201), pathOf(app)), app, created);
   }
 
   @Get(':id')
+  @AccessFor('auditor')
   async show(@Param('id') id: string, @Query() query: object, @Res() res: Response): Promise<void> {
     const notice = NOTICES.get(formField(query, 'notice') ?? '');
     this.detailPage(res, await this.service.existing(id), { notice });
@@ -105,7 +103,7 @@ export class AppsController {
   @Post(':id')
   async update(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Body() body: Record<string, unknown> = {},
     @Res() res: Response,
   ): Promise<void> {
@@ -116,19 +114,18 @@ export class AppsController {
       this.detailPage(pushUrl(res.status(status), pathOf(app)), current, { values, ...why });
     if (!parsed.ok) return refuse(400, app, { errors: parsed.errors });
     try {
-      await this.service.update(app.clientId, parsed.value, values.settings);
+      await this.service.update(app.clientId, parsed.value, values.settings, actorOf(req));
     } catch (error) {
       if (!(error instanceof AppChanged)) throw error;
       return refuse(409, await this.service.existing(app.clientId), { changed: true });
     }
-    audit(req, 'app.update', app.clientId);
     res.redirect(303, withNotice(app, 'saved'));
   }
 
   @Post(':id/secret')
   async regenerate(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Body() body: object = {},
     @Res() res: Response,
   ): Promise<void> {
@@ -140,25 +137,24 @@ export class AppsController {
       const page = { title: `Regenerate the secret of ${app.name}?`, app: appView(app) };
       return render(stay, 'app-secret', page);
     }
-    const secret = await this.service.regenerateSecret(app.clientId);
-    audit(req, 'app.secret', app.clientId);
+    const secret = await this.service.regenerateSecret(app.clientId, actorOf(req));
     this.detailPage(stay, app, { title: 'New secret', secret });
   }
 
   @Post(':id/disable')
-  disable(@Param('id') id: string, @Req() req: AdminRequest, @Res() res: Response) {
+  disable(@Param('id') id: string, @Req() req: ViewerRequest, @Res() res: Response) {
     return this.setDisabled(id, true, req, res);
   }
 
   @Post(':id/enable')
-  enable(@Param('id') id: string, @Req() req: AdminRequest, @Res() res: Response) {
+  enable(@Param('id') id: string, @Req() req: ViewerRequest, @Res() res: Response) {
     return this.setDisabled(id, false, req, res);
   }
 
   @Post(':id/delete')
   async delete(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Body() body: object = {},
     @Res() res: Response,
   ): Promise<void> {
@@ -167,19 +163,17 @@ export class AppsController {
       const page = { title: `Delete ${app.name}?`, app: appView(app) };
       return render(pushUrl(res.status(200), pathOf(app)), 'app-delete', page);
     }
-    await this.service.delete(app.clientId);
-    audit(req, 'app.delete', app.clientId);
+    await this.service.delete(app.clientId, actorOf(req));
     res.redirect(303, LIST);
   }
 
   private async setDisabled(
     id: string,
     disabled: boolean,
-    req: AdminRequest,
+    req: ViewerRequest,
     res: Response,
   ): Promise<void> {
-    await this.service.setDisabled(id, disabled);
-    audit(req, disabled ? 'app.disable' : 'app.enable', id);
+    await this.service.setDisabled(id, disabled, actorOf(req));
     res.redirect(303, withNotice({ clientId: id }, disabled ? 'disabled' : 'enabled'));
   }
 
@@ -194,6 +188,7 @@ export class AppsController {
       errors,
       problems: problemsOf(errors),
       app: view,
+      stored: settingsView(app),
       typeLabel: view.typeLabel,
       issuer: this.config.issuer,
     });

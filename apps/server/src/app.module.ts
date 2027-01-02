@@ -17,14 +17,19 @@ import { ENVELOPE, type Envelope, EnvelopeModule } from '@mik3dev/nestjs-auth/en
 import { PasswordModule } from '@mik3dev/nestjs-auth/password';
 import type { Response } from 'express';
 import type { Pool } from 'pg';
+import { ActivityController } from './account/activity.controller.js';
 import { AppsRepository } from './apps/apps.repository.js';
 import { AppsService } from './apps/apps.service.js';
+import { AuditModule } from './audit/audit.module.js';
+import { AuditReader } from './audit/audit.reader.js';
+import { AuditExport } from './audit/export.js';
 import { SERVER_CONFIG, type ServerConfig } from './config.js';
 import { AppsController } from './console/apps.controller.js';
+import { AuditController } from './console/audit.controller.js';
 import { HomeController } from './console/home.controller.js';
 import { KeysController } from './console/keys.controller.js';
 import { UsersController } from './console/users.controller.js';
-import { DbModule, limited, PG_POOL } from './db/pool.js';
+import { codeOf, DbModule, limited, PG_POOL } from './db/pool.js';
 import { Pruner } from './db/prune.js';
 import { AuthorizeController } from './http/authorize.controller.js';
 import { CsrfGuard } from './http/csrf.guard.js';
@@ -78,9 +83,8 @@ class HealthController {
     try {
       await this.pool.query(PING);
     } catch (error) {
-      // The code only: the message may name the host or the user.
-      const code = (error as { code?: unknown }).code;
-      this.logger.warn(`Postgres did not answer${typeof code === 'string' ? ` (${code})` : ''}`);
+      const code = codeOf(error);
+      this.logger.warn(`Postgres did not answer${code === undefined ? '' : ` (${code})`}`);
       // Not thrown: errors get the constant body or an error page.
       res.status(503);
       return { ok: false };
@@ -100,8 +104,9 @@ const throttlerModule = (): DynamicModule =>
   });
 
 // Global guards run in the order listed: a forged post is refused before the session is read.
-// Rate limits are route guards, which Nest runs later, but only public routes have them, and
-// AdminGuard lets those through without touching the database.
+// Rate limits are route guards, which Nest runs later. Nearly all the routes with one are public, and
+// AdminGuard lets those through without touching the database. One's own activity and the exports
+// are not: there it reads the session also past the limit, and who has none spends nothing of it.
 const guards = ({ issuer }: ServerConfig) => [
   {
     provide: APP_GUARD,
@@ -202,7 +207,8 @@ export class AppModule {
     return {
       module: AppModule,
       imports: [
-        DbModule.forRoot(pool),
+        DbModule.forRoot(pool), // the first, so that its pool ends last: see `AuditLog`
+        AuditModule,
         envelopeModule(config),
         KeysModule.forRoot(config.ttl),
         passwordModule(config),
@@ -225,6 +231,8 @@ export class AppModule {
         AppsController,
         UsersController,
         KeysController,
+        AuditController,
+        ActivityController,
       ],
       providers: [
         { provide: SERVER_CONFIG, useValue: config },
@@ -234,6 +242,8 @@ export class AppModule {
         SsoService,
         AppsRepository,
         AppsService,
+        AuditReader,
+        AuditExport,
         CodeStore,
         AuthorizationFlow,
         LoginQueue,

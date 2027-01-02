@@ -42,11 +42,19 @@ const LABELS: Record<keyof UserForm, string> = { name: 'Name', email: 'Email' };
 export const userProblems = (errors: UserErrors) =>
   (Object.keys(errors) as (keyof UserForm)[]).map(field => ({ field, label: LABELS[field] }));
 
+function roleOf({ isAdmin, isAuditor }: User): string {
+  if (isAdmin) return isAuditor ? 'Administrator, auditor' : 'Administrator';
+  return isAuditor ? 'Auditor' : 'User';
+}
+
 /** Without the password hash: no template needs it. */
 export const userView = (user: User) => {
-  const { id, name, email, isAdmin, disabled, mustChangePassword, createdAt } = user;
+  const { id, name, email, isAdmin, isAuditor, disabled, mustChangePassword, createdAt } = user;
   const created = timeView(createdAt);
   const expired = temporaryPasswordExpired(user);
   const until = user.temporaryUntil === null ? undefined : timeView(new Date(user.temporaryUntil));
-  return { id, name, email, isAdmin, disabled, mustChangePassword, expired, until, created };
+  return {
+    ...{ id, name, email, isAdmin, isAuditor, disabled, mustChangePassword },
+    ...{ role: roleOf(user), expired, until, created },
+  };
 };

@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { DatabaseError } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ErrorPagesFilter } from './error-pages.filter.js';
 
@@ -35,6 +36,26 @@ describe('ErrorPagesFilter', () => {
     expect(error).not.toHaveBeenCalled();
     answer(new InternalServerErrorException('the store is down'));
     expect(error).toHaveBeenCalledWith('the store is down', expect.any(String));
+  });
+
+  // The message can quote a value, and `detail` is a row: either may be somebody's email.
+  it('logs the code, the constraint and the stack of a Postgres error, and not what it says', () => {
+    const log = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const message = 'value "ada@example.com" refused\n    at ada@example.com';
+    const error = Object.assign(new DatabaseError(message, 0, 'error'), {
+      ...{ code: '23505', constraint: 'users_email_key' },
+      detail: 'Key (email)=(ada@example.com) already exists.',
+    });
+    answer(error);
+    const [line, stack] = log.mock.calls[0] as [string, string];
+    expect(line).toBe('Postgres error 23505 (users_email_key)');
+    // Nest takes it for a stack only in this form.
+    expect(stack).toMatch(
+      /^Postgres error 23505 \(users_email_key\)\n\s+at .*error-pages\.filter\.spec/,
+    );
+    expect(stack).not.toContain('ada@');
+    answer(Object.assign(new DatabaseError(message, 0, 'error'), { code: '57014', stack: 'ada@' }));
+    expect(log.mock.calls[1]).toEqual(['Postgres error 57014', 'Postgres error 57014']);
   });
 
   it('gives each page its own values: rendering writes into them', () => {

@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
+import type { AppRecord } from '../apps/apps.repository.js';
+import type { Actor } from '../audit/audit-event.js';
+import { recordEvent } from '../audit/record.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { changeMany, inTransaction, PG_POOL } from '../db/pool.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
@@ -47,7 +50,12 @@ interface StartOptions {
   passwordHash: string;
   previous?: string;
   restricted?: boolean;
+  /** The full session that follows a new password. Only for its event. */
+  afterPasswordChange?: boolean;
 }
+
+/** The app that asked for a logout. */
+type AskingApp = Pick<AppRecord, 'clientId'>;
 
 /**
  * The sessions of one browser. A login form sent twice over a session of the same user makes two,
@@ -59,7 +67,13 @@ interface BrowserSessions {
   sids: string[];
   /** The one that the cookie opens. None when a login replaced that cookie. */
   currentSid: string | undefined;
+  /** Whether any of them is still good: with expired ones only, nobody is signed in. */
+  live: boolean;
 }
+
+/** The sid of the event when they end: the current one, or the only one there is. */
+const sidOfLogout = ({ currentSid, sids }: BrowserSessions): string | undefined =>
+  currentSid ?? (sids.length === 1 ? sids[0] : undefined);
 
 /** The user was disabled, or their password replaced, since the login read them. */
 export class SessionRefused extends UnauthorizedException {}
@@ -132,14 +146,15 @@ async function lockBrowser(
     browser?.userId,
   ]);
   if (browser === undefined) return undefined;
-  const { rows } = await client.query<{ sid: string; current: boolean }>(
-    `SELECT sid, cookie_hash = $2 AS current FROM sso_sessions
+  const { rows } = await client.query<{ sid: string; current: boolean; live: boolean }>(
+    `SELECT sid, cookie_hash = $2 AS current, expires_at > $3 AS live FROM sso_sessions
       WHERE browser_id = $1 ORDER BY sid FOR UPDATE`,
-    [browser.id, cookieHash],
+    [browser.id, cookieHash, Date.now()],
   );
   if (rows.length === 0) return undefined; // ended meanwhile
   const currentSid = rows.find(({ current }) => current)?.sid;
-  return { ...browser, sids: rows.map(({ sid }) => sid), currentSid };
+  const live = rows.some(row => row.live);
+  return { ...browser, sids: rows.map(({ sid }) => sid), currentSid, live };
 }
 
 /**
@@ -180,6 +195,34 @@ async function renew(
   );
   if (rowCount !== 1) throw new SessionChanged();
   return renewed;
+}
+
+/**
+ * The events of a login, last in its transaction, when everything is locked. First the logout of
+ * `replaced`, the sessions of somebody else that it ended: with no actor, because their user did not
+ * ask for it.
+ */
+async function recordLogin(
+  client: PoolClient,
+  { userId, sid, restricted }: SsoSession,
+  { afterPasswordChange, replaced }: { afterPasswordChange: boolean; replaced?: BrowserSessions },
+): Promise<void> {
+  if (replaced !== undefined) {
+    await recordEvent(client, {
+      action: 'logout',
+      userId: replaced.userId,
+      sid: sidOfLogout(replaced),
+      details: { sids: replaced.sids, replaced: true },
+    });
+  }
+  await recordEvent(client, {
+    action: 'login.succeeded',
+    actorId: userId,
+    userId,
+    sid,
+    ...(restricted && { details: { temporary: true } }),
+    ...(afterPasswordChange && { details: { afterPasswordChange: true } }),
+  });
 }
 
 /** The browser sessions of this server: an opaque cookie, stored as its hash. */
@@ -223,10 +266,12 @@ export class SsoService {
    * Throws `SessionRefused` for a disabled user, when `passwordHash` is not the stored one any more,
    * and when `restricted` does not match whether the password is temporary. The last one does not
    * notice a temporary password replaced by another temporary one: `passwordHash` does.
+   *
+   * With its event, after the one of the sessions of somebody else that it ends, or not at all.
    */
   async start(
     userId: string,
-    { passwordHash, previous, restricted = false }: StartOptions,
+    { passwordHash, previous, restricted = false, afterPasswordChange = false }: StartOptions,
   ): Promise<{ cookieValue: string; session: SsoSession }> {
     const cookieValue = newOpaque();
     const session = await inTransaction(this.pool, async client => {
@@ -240,7 +285,8 @@ export class SsoService {
       );
       if (rowCount === 0) return undefined;
       const same = before?.userId === userId ? before : undefined;
-      if (before !== undefined && same === undefined) await this.endBrowser(client, before);
+      const replaced = same === undefined ? before : undefined;
+      if (replaced !== undefined) await this.endBrowser(client, replaced);
       // Who signs in needs no old cookie to repeat a reset with: none opens anything from now on.
       await client.query(
         'UPDATE sso_sessions SET previous_cookie_until = NULL WHERE browser_id = $1',
@@ -261,6 +307,7 @@ export class SsoService {
         previousCookieHash: same && previous !== undefined ? sha256Hex(previous) : null,
         credentialHash: restricted ? sha256Hex(passwordHash) : null,
       });
+      await recordLogin(client, started, { afterPasswordChange, replaced });
       return started;
     });
     if (session === undefined) throw new SessionRefused();
@@ -291,43 +338,64 @@ export class SsoService {
   /**
    * Ends the sessions of the browser that has the cookie, or had it until a login replaced it, with
    * every refresh token issued under them, in all apps. Also expired or restricted ones, because
-   * those tokens may live longer. Undefined when there is none.
+   * those tokens may live longer. With the event of the logout, which names the `app` that asked for
+   * it, or not at all. Undefined when there is none.
    */
-  end(cookieValue: string | undefined): Promise<EndedSession | undefined> {
-    return this.endIf(cookieValue, () => true);
+  end(cookieValue: string | undefined, app?: AskingApp): Promise<EndedSession | undefined> {
+    return this.endIf(cookieValue, () => true, app);
   }
 
   /** The same, for an app that knows a sid: only if it is still that of one of those sessions. */
-  endHinted(cookieValue: string | undefined, sid: string): Promise<EndedSession | undefined> {
-    return this.endIf(cookieValue, sids => sids.includes(sid));
+  endHinted(
+    cookieValue: string | undefined,
+    sid: string,
+    app?: AskingApp,
+  ): Promise<EndedSession | undefined> {
+    return this.endIf(cookieValue, sids => sids.includes(sid), app);
   }
 
   /**
    * With every refresh token of the user, also those that outlived their session, and every unused
-   * code. With `db`, as part of its transaction. The session `kept` stays, under a new sid and with
-   * its new cookie, and nothing that was issued under it.
+   * code. Only in the transaction of `client`, which also records why: no event is written here. The
+   * session `kept` stays, under a new sid and with its new cookie, and nothing that was issued under
+   * it.
    */
-  endAllForUser(userId: string, db?: PoolClient, kept?: KeptSession): Promise<void> {
-    const run = async (client: PoolClient): Promise<void> => {
-      // The user first, like `start`: a login that is starting commits, and its session ends too.
-      await client.query('SELECT FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
-      const keptSid = kept === undefined ? null : await renew(client, userId, kept);
-      const revoke = () => this.refreshTokens.revokeSubject(userId, client);
-      await endWhere(client, 'user_id', [userId], revoke, keptSid);
-    };
-    return db === undefined ? inTransaction(this.pool, run) : run(db);
+  async endAllForUser(userId: string, client: PoolClient, kept?: KeptSession): Promise<void> {
+    // The user first, like `start`: a login that is starting commits, and its session ends too.
+    await client.query('SELECT FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
+    const keptSid = kept === undefined ? null : await renew(client, userId, kept);
+    const revoke = () => this.refreshTokens.revokeSubject(userId, client);
+    await endWhere(client, 'user_id', [userId], revoke, keptSid);
+  }
+
+  /** The same, because an administrator asked for it: with its event, or not at all. */
+  endAllBy(userId: string, actor: Actor): Promise<void> {
+    return inTransaction(this.pool, async client => {
+      await this.endAllForUser(userId, client);
+      await recordEvent(client, { ...actor, action: 'user.end-sessions', userId });
+    });
   }
 
   private async endIf(
     cookieValue: string | undefined,
     condition: (sids: string[]) => boolean,
+    app: AskingApp | undefined,
   ): Promise<EndedSession | undefined> {
     if (cookieValue === undefined) return undefined;
     return inTransaction(this.pool, async client => {
       const browser = await lockBrowser(client, cookieValue);
       if (browser === undefined || !condition(browser.sids)) return undefined;
       await this.endBrowser(client, browser);
-      return { userId: browser.userId };
+      const { userId, sids, live } = browser;
+      await recordEvent(client, {
+        action: 'logout',
+        actorId: live ? userId : undefined,
+        userId,
+        clientId: app?.clientId,
+        sid: sidOfLogout(browser),
+        details: { sids },
+      });
+      return { userId };
     });
   }
 

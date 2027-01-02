@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ParamChanges } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
-import { captureEvents } from '../../test/logs.js';
+import { captureWarnings } from '../../test/logs.js';
 import {
   firstTokens,
   newScene,
@@ -11,6 +11,7 @@ import {
   refreshFamiliesOf,
   type Scene,
 } from '../../test/token-client.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { prune } from '../db/prune.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
@@ -24,7 +25,8 @@ beforeAll(async () => {
   server = await startServer();
 });
 afterAll(() => server.close());
-beforeEach(() => {
+beforeEach(async () => {
+  await server.app.get(AuditLog).settled(); // the warnings of the test before
   vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {}); // the library's, on reuse
 });
 afterEach(() => {
@@ -113,14 +115,14 @@ describe('a refresh', () => {
 
   it('stops after 7 days without one', async () => {
     const scene = await newScene(server);
-    const reuses = captureEvents('refresh.reused');
+    const reuses = captureWarnings(server, 'refresh.reused');
     const [one, two] = [await firstTokens(server, scene), await firstTokens(server, scene)];
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6.9 * DAY_MS });
     await refresh(server, scene, one.refresh_token).expect(200);
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 0.2 * DAY_MS });
     expect(await errorOf(scene, two.refresh_token)).toBe('invalid_grant');
     // Late, but not a replay: nobody used it before.
-    expect(reuses()).toEqual([]);
+    expect(await reuses()).toEqual([]);
     expect(await familiesOf(scene)).toEqual({ all: 2, revoked: 0 });
   });
 });
@@ -210,14 +212,19 @@ describe('a refresh token that comes back', () => {
     ['', {}],
     [', also with a scope that nobody granted', { scope: 'wider' }],
   ])('revokes the family on reuse%s', async (_, changes: ParamChanges) => {
-    const reuses = captureEvents('refresh.reused');
+    const reuses = captureWarnings(server, 'refresh.reused');
     const scene = await newScene(server);
     const { refresh_token } = await firstTokens(server, scene);
     const { body } = await refresh(server, scene, refresh_token).expect(200);
-    expect(reuses()).toEqual([]);
+    expect(await reuses()).toEqual([]);
     expect(await errorOf(scene, refresh_token, changes)).toBe('invalid_grant');
-    expect(reuses()).toEqual([
-      { event: 'refresh.reused', userId: scene.grant.userId, clientId: scene.app.clientId },
+    expect(await reuses()).toEqual([
+      {
+        event: 'refresh.reused',
+        reason: 'reused',
+        userId: scene.grant.userId,
+        clientId: scene.app.clientId,
+      },
     ]);
     expect(await errorOf(scene, body.refresh_token)).toBe('invalid_grant');
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 1 });
@@ -225,7 +232,7 @@ describe('a refresh token that comes back', () => {
 
   // The app is opened less than once a week, and a thief has used its token meanwhile.
   it('revokes the family also when it had expired, and the old rows were pruned', async () => {
-    const reuses = captureEvents('refresh.reused');
+    const reuses = captureWarnings(server, 'refresh.reused');
     const scene = await newScene(server);
     const start = Date.now();
     const { refresh_token: stolen } = await firstTokens(server, scene);
@@ -236,8 +243,13 @@ describe('a refresh token that comes back', () => {
     }
     await prune(server.pool, Date.now(), 30 * 24 * 60 * 60);
     expect(await errorOf(scene, stolen)).toBe('invalid_grant');
-    expect(reuses()).toEqual([
-      { event: 'refresh.reused', userId: scene.grant.userId, clientId: scene.app.clientId },
+    expect(await reuses()).toEqual([
+      {
+        event: 'refresh.reused',
+        reason: 'reused',
+        userId: scene.grant.userId,
+        clientId: scene.app.clientId,
+      },
     ]);
     expect(await errorOf(scene, last)).toBe('invalid_grant');
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 1 });
@@ -245,7 +257,7 @@ describe('a refresh token that comes back', () => {
 
   // The winner loses too: the other nine are replays, and nobody can tell which one is the thief.
   it('lets exactly one of 10 concurrent refreshes win, and its new token is dead', async () => {
-    const reuses = captureEvents('refresh.reused');
+    const reuses = captureWarnings(server, 'refresh.reused');
     const scene = await newScene(server);
     const { refresh_token } = await firstTokens(server, scene);
     const all = await Promise.all(
@@ -254,7 +266,7 @@ describe('a refresh token that comes back', () => {
     const winners = all.filter(({ status }) => status === 200);
     expect(winners).toHaveLength(1);
     expect(all.filter(({ body }) => body.error === 'invalid_grant')).toHaveLength(9);
-    expect(reuses().length).toBeGreaterThanOrEqual(1);
+    expect((await reuses()).length).toBeGreaterThanOrEqual(1);
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 1 });
     expect(await errorOf(scene, winners[0]!.body.refresh_token)).toBe('invalid_grant');
   });
@@ -262,7 +274,7 @@ describe('a refresh token that comes back', () => {
 
 describe('a refresh and a logout at the same time', () => {
   it('leaves no refresh token behind, whichever comes first', async () => {
-    captureEvents('refresh.reused');
+    captureWarnings(server, 'refresh.reused');
     for (let round = 0; round < 10; round++) {
       const scene = await newScene(server);
       const { refresh_token } = await firstTokens(server, scene);
@@ -306,6 +318,7 @@ describe('a failure of ours', () => {
     vi.spyOn(store, 'save').mockRejectedValueOnce(new Error('gone'));
     await refresh(server, scene, body.refresh_token).expect(500);
     await refresh(server, scene, first.refresh_token).expect(400);
+    await server.app.get(AuditLog).settled();
     const logged = JSON.stringify(spies.flatMap(spy => spy.mock.calls));
     expect(logged).toContain('refresh.reused');
     expect(logged).toContain('gone');

@@ -1,5 +1,6 @@
 import { createEnvelope, type Envelope, generateKek } from '@mik3dev/auth-envelope';
 import type { Pool } from 'pg';
+import type { Actor } from '../src/audit/audit-event.js';
 import { DbKeyStore } from '../src/keys/db-key-store.js';
 import { usePgTestDb } from './test-db.js';
 
@@ -10,7 +11,10 @@ export const MINUTE = 60_000;
 export const RETIRE_AFTER_MS = { access: 10 * MINUTE, id: 725 * MINUTE };
 export const START = 1_800_000_000_000;
 /** Who asks for the rotations. */
-export const ADMIN = 'admin-1';
+export const ADMIN: Actor = {
+  actorId: '00000000-0000-4000-8000-0000000000a1',
+  sid: '00000000-0000-4000-8000-0000000000b1',
+};
 
 export const envelopeWith = (key: string): Envelope =>
   createEnvelope({ keks: [{ id: 'k1', mode: 'aes-kw', key, current: true }] });

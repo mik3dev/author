@@ -12,8 +12,11 @@ import {
   openBrowser,
 } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
+import { captureLogs, captureWarnings } from '../../test/logs.js';
 import { expectPageLimit } from '../../test/page-limit.js';
 import { setPassword } from '../../test/passwords.js';
+import { AuditLog } from '../audit/audit-log.js';
+import { inTransaction } from '../db/pool.js';
 import { newOpaque } from '../opaque.js';
 import { SsoService } from '../sso/sso.service.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
@@ -203,18 +206,20 @@ describe('POST /login', () => {
     await users.setDisabled(blocked.id, true);
     const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
     const ip = '2001:db8:7::1';
+    const stored = { at: expect.any(String), auditId: expect.any(String) };
     const from = (typed: Parameters<typeof login>[1]) =>
       login(open(), typed).set('x-forwarded-for', ip);
     await from(ada).expect(303);
     await from({ ...ada, password: 'wrong password' }).expect(401);
     await from({ email: 'nobody@example.com', password: 'wrong password' }).expect(401);
     await from(blocked).expect(401);
+    await server.app.get(AuditLog).settled();
     const lines = log.mock.calls.map(([line]) => String(line));
     expect(lines.map(line => JSON.parse(line))).toEqual([
-      { event: 'login.succeeded', userId: ada.id, ip },
-      { event: 'login.failed', reason: 'wrong_password', userId: ada.id, ip },
-      { event: 'login.failed', reason: 'unknown_user', ip },
-      { event: 'login.failed', reason: 'disabled', userId: blocked.id, ip },
+      { event: 'login.succeeded', userId: ada.id, ip, ...stored },
+      { event: 'login.failed', reason: 'wrong_password', userId: ada.id, ip, ...stored },
+      { event: 'login.failed', reason: 'unknown_user', ip, ...stored },
+      { event: 'login.failed', reason: 'disabled', userId: blocked.id, ip, ...stored },
     ]);
     expect(lines.join()).not.toMatch(/@example\.com|wrong password/);
     expect(lines.join()).not.toContain(ada.password);
@@ -229,10 +234,7 @@ describe('a login that races a change of the account', () => {
       await change();
       return { ok: true, ...(newHash !== undefined && { newHash }) };
     });
-  const failures = () => {
-    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
-    return () => log.mock.calls.map(([line]) => JSON.parse(String(line)));
-  };
+  const failures = () => captureWarnings(server, 'login.failed');
 
   it('stores an upgraded hash, and nothing else', async () => {
     const account = await addAccount(server, { mustChangePassword: true });
@@ -261,12 +263,14 @@ describe('a login that races a change of the account', () => {
     const events = failures();
     during(async () => {
       await setPassword(server.pool, account.id, second, true);
-      await server.app.get(SsoService).endAllForUser(account.id);
+      await inTransaction(server.pool, client =>
+        server.app.get(SsoService).endAllForUser(account.id, client),
+      );
     });
     const res = await login(open(), account).expect(401);
     expect(cookiesOf(res)).toEqual([]);
     expect(await sessionsOf(account)).toEqual([]);
-    expect(events()).toEqual([
+    expect(await events()).toEqual([
       { event: 'login.failed', reason: 'wrong_password', userId: account.id, ip },
     ]);
     await login(open(), { ...account, password: 'second temporary' }).expect(303);
@@ -275,12 +279,13 @@ describe('a login that races a change of the account', () => {
   it('answers like a wrong password when the user was just disabled', async () => {
     const account = await addAccount(server);
     const wrong = await login(open(), { ...account, password: 'wrong' }).expect(401);
+    await server.app.get(AuditLog).settled(); // its line too
     const events = failures();
     during(() => users.setDisabled(account.id, true));
     const res = await login(open(), account).expect(401);
     expect(res.text).toBe(wrong.text);
     expect(cookiesOf(res)).toEqual([]);
-    expect(events()).toEqual([
+    expect(await events()).toEqual([
       { event: 'login.failed', reason: 'disabled', userId: account.id, ip },
     ]);
   });
@@ -292,7 +297,7 @@ describe('a login that races a change of the account', () => {
     during(() => setPassword(server.pool, account.id, 'two', false));
     await login(open(), account).expect(401);
     expect(await sessionsOf(account)).toEqual([]);
-    expect(events()).toEqual([
+    expect(await events()).toEqual([
       { event: 'login.failed', reason: 'account_changed', userId: account.id, ip },
     ]);
   });
@@ -338,7 +343,7 @@ describe('a temporary password', () => {
     later(WEEK - 1000);
     await login(open(), account).expect(303).expect('location', '/login/password');
     later(1000);
-    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    const events = captureWarnings(server, 'login.failed');
     const checked = vi.spyOn(passwords, 'verifyAndRehash');
     const wrong = await login(open(), { ...account, password: 'wrong password' }).expect(401);
     const expired = await login(open(), account).expect(401);
@@ -346,7 +351,7 @@ describe('a temporary password', () => {
     expect(Object.keys(expired.headers)).toEqual(Object.keys(wrong.headers));
     expect(checked).toHaveBeenCalledTimes(2); // the same work for both
     const event = { event: 'login.failed', userId: account.id, ip: expect.any(String) as string };
-    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+    expect(await events()).toEqual([
       { ...event, reason: 'wrong_password' },
       { ...event, reason: 'temporary_expired' },
     ]);
@@ -536,13 +541,16 @@ describe('/login/password', () => {
     expect((await findById(account.id))?.passwordHash).toBe(second);
   });
 
-  it('logs password.changed once, without the password', async () => {
+  it('logs password.changed once, and then the login, without the password', async () => {
     const { account, browser } = await withTemporaryPassword();
-    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    const log = captureLogs();
     await changePassword(browser, 'short').expect(400);
     await changePassword(browser, NEW_PASSWORD).expect(303);
-    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
-      { event: 'password.changed', userId: account.id },
+    const any = expect.any(String);
+    const fields = { userId: account.id, at: any, ip: any, auditId: any };
+    expect(log.raw()).toEqual([
+      { event: 'password.changed', ...fields },
+      { event: 'login.succeeded', ...fields },
     ]);
   });
 

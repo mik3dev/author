@@ -7,6 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { DatabaseError } from 'pg';
 import { appEndpointOf } from './cors.js';
 
 const INVALID_REQUEST = { message: 'invalid request' } as const;
@@ -46,7 +47,12 @@ export class PageException extends HttpException {
 }
 
 /** Sends a browser that is not signed in to the login page. */
-export class SignInRedirect extends UnauthorizedException {}
+export class SignInRedirect extends UnauthorizedException {
+  /** `to` is an address of the login in our code, never one that was sent. */
+  constructor(readonly to = '/login') {
+    super();
+  }
+}
 
 const textOf = (exception: unknown, status: number): PageText =>
   exception instanceof PageException ? exception.page : (TEXTS.get(status) ?? UNEXPECTED);
@@ -55,6 +61,20 @@ const textOf = (exception: unknown, status: number): PageText =>
 function oauthCodeOf(status: number): string {
   if (status === 429) return 'temporarily_unavailable';
   return status >= 500 ? 'server_error' : 'invalid_request';
+}
+
+/**
+ * What the log says of an error, and its stack. One of Postgres goes without its message, which can
+ * quote a value, such as an email. `detail` and `where`, which can hold a row, are never logged.
+ */
+function logged(error: unknown): [message: string, stack: string | undefined] {
+  const { message, stack = '' } = error instanceof Error ? error : new Error(String(error));
+  if (!(error instanceof DatabaseError)) return [message, stack];
+  const { code, constraint } = error;
+  const text = `Postgres error ${code}${constraint === undefined ? '' : ` (${constraint})`}`;
+  // A stack begins with the message, which may have several lines.
+  const at = stack.indexOf(message);
+  return [text, at < 0 ? text : `${text}${stack.slice(at + message.length)}`];
 }
 
 /**
@@ -78,7 +98,7 @@ export class ErrorPagesFilter implements ExceptionFilter {
       return;
     }
     if (exception instanceof SignInRedirect) {
-      res.redirect(303, '/login');
+      res.redirect(303, exception.to);
       return;
     }
     const req = http.getRequest<Request>();
@@ -114,7 +134,6 @@ export class ErrorPagesFilter implements ExceptionFilter {
   }
 
   private log(error: unknown): void {
-    const { message, stack } = error instanceof Error ? error : new Error(String(error));
-    this.logger.error(message, stack);
+    this.logger.error(...logged(error));
   }
 }

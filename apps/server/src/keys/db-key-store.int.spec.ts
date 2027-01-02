@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { importKey, KeyError, type KeyStore, type SigningAlgorithm } from '@mik3dev/auth-crypto';
 import { generateKek } from '@mik3dev/auth-envelope';
+import { Logger } from '@nestjs/common';
 import { describe, expect, it } from 'vitest';
 import {
   ADMIN,
@@ -21,6 +22,9 @@ import {
   RotationTooSoonError,
 } from './db-key-store.js';
 import { openOrCreateSecret } from './sealed-secrets.js';
+
+// Each rotation logs a line. Not with a spy: the tests run at the same time, and would share it.
+Logger.overrideLogger(false);
 
 const WRONG_KEK = 'the KEK does not open the keys stored in the database';
 const otherEnvelope = envelopeWith(generateKek('aes-kw').key);

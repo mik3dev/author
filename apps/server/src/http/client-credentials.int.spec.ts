@@ -1,7 +1,7 @@
 import { keyStoreResolver, verifyJwt } from '@mik3dev/auth-crypto';
 import * as oidc from 'openid-client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { ParamChanges } from '../../test/apps.js';
+import { ACTOR, type ParamChanges } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { clientCredentials, newScene, newService, partsOf } from '../../test/token-client.js';
 import { AppsService } from '../apps/apps.service.js';
@@ -96,7 +96,7 @@ describe('/token with client_credentials', () => {
       (await clientCredentials(server, service, changes).expect(401)).body.error;
     expect(await refused({ client_secret: 'wrong' })).toBe('invalid_client');
     expect(await refused({ client_secret: null })).toBe('invalid_client');
-    await server.app.get(AppsService).setDisabled(service.app.clientId, true);
+    await server.app.get(AppsService).setDisabled(service.app.clientId, true, ACTOR);
     expect(await refused({})).toBe('invalid_client');
   });
 

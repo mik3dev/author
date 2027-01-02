@@ -2,7 +2,8 @@ import type { Test } from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addAccount, changePassword, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
-import { captureEvents } from '../../test/logs.js';
+import { captureWarnings } from '../../test/logs.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { newOpaque } from '../opaque.js';
 import { UsersRepository } from '../users/users.repository.js';
 
@@ -156,13 +157,14 @@ describe('the log of the login limits', () => {
   let ips = 0;
   let ip: string; // another one in each test
   let event: Record<string, unknown>;
-  let throttled: () => Record<string, unknown>[];
+  let throttled: () => Promise<Record<string, unknown>[]>;
   const from = (request: Test) => request.set('x-forwarded-for', ip);
-  beforeEach(() => {
+  beforeEach(async () => {
+    await server.app.get(AuditLog).settled(); // the warnings of the test before
     ip = `2001:db8:${++ips}::1`;
     event = { event: 'login.failed', reason: 'throttled', ip };
-    const events = captureEvents('login.failed');
-    throttled = () => events().filter(({ reason }) => reason === 'throttled');
+    const events = captureWarnings(server, 'login.failed');
+    throttled = async () => (await events()).filter(({ reason }) => reason === 'throttled');
   });
   afterEach(() => vi.restoreAllMocks());
 
@@ -171,18 +173,18 @@ describe('the log of the login limits', () => {
     const find = vi.spyOn(server.app.get(UsersRepository), 'findByEmail');
     const guess = () => from(login(open(), wrong(email)));
     await attempts(10, 401, guess);
-    expect(throttled()).toEqual([]);
+    expect(await throttled()).toEqual([]);
     await attempts(3, 429, guess);
     const block = { ...event, limit: 'account-address', userId };
-    expect(throttled()).toEqual([block]);
+    expect(await throttled()).toEqual([block]);
     expect(find).toHaveBeenCalledTimes(11); // of the refused ones, only for the event
     await later(14 * MINUTE, () => guess().expect(429));
-    expect(throttled()).toHaveLength(1);
+    expect(await throttled()).toHaveLength(1);
     await later(16 * MINUTE, async () => {
       await attempts(10, 401, guess);
       await attempts(3, 429, guess);
     });
-    expect(throttled()).toEqual([block, block]);
+    expect(await throttled()).toEqual([block, block]);
   });
 
   it('has a new event as soon as the next block starts', async () => {
@@ -192,9 +194,9 @@ describe('the log of the login limits', () => {
     };
     const block = { ...event, limit: 'address' };
     await spend();
-    expect(throttled()).toEqual([block]);
+    expect(await throttled()).toEqual([block]);
     await later(MINUTE + 1, spend);
-    expect(throttled()).toEqual([block, block]);
+    expect(await throttled()).toEqual([block, block]);
   });
 
   it('names the user for whom an address was blocked', async () => {
@@ -202,14 +204,14 @@ describe('the log of the login limits', () => {
     const guess = (typed: string) => from(login(open(), wrong(typed)));
     await attempts(30, 401, i => guess(`nobody-${i}@example.com`));
     await attempts(3, 429, () => guess(email));
-    expect(throttled()).toEqual([{ ...event, limit: 'address', userId }]);
+    expect(await throttled()).toEqual([{ ...event, limit: 'address', userId }]);
   });
 
   it('says when an account is blocked for all addresses', async () => {
     const { change, userId } = await restricted();
     await attempts(200, 400, change);
     await attempts(3, 429, () => from(change(200)));
-    expect(throttled()).toEqual([{ ...event, limit: 'account', userId }]);
+    expect(await throttled()).toEqual([{ ...event, limit: 'account', userId }]);
   });
 
   it.each<[string, string, (email: string) => Test]>([
@@ -225,13 +227,13 @@ describe('the log of the login limits', () => {
     } finally {
       await server.pool.query(`ALTER TABLE elsewhere RENAME TO ${table}`);
     }
-    expect(throttled()).toEqual([{ ...event, limit: 'address' }]);
+    expect(await throttled()).toEqual([{ ...event, limit: 'address' }]);
   });
 
   it('never has what was typed as the email', async () => {
     const typed = 'my-p@ssword';
     await attempts(10, 401, () => from(login(open(), wrong(typed))));
     await attempts(3, 429, () => from(login(open(), wrong(typed))));
-    expect(throttled()).toEqual([{ ...event, limit: 'account-address' }]);
+    expect(await throttled()).toEqual([{ ...event, limit: 'account-address' }]);
   });
 });

@@ -1,6 +1,6 @@
 <div class="page-head">
   <h1 tabindex="-1"{{#if boosted}} autofocus{{/if}}>Users</h1>
-  <a class="button" href="/console/users/new">New user</a>
+  {{#if canManage}}<a class="button" href="/console/users/new">New user</a>{{/if}}
 </div>
 <div class="panel flush">
   <table>
@@ -15,7 +15,7 @@
           {{#if disabled}}<span class="badge">Disabled</span>{{/if}}
         </td>
         <td data-label="Email" class="wrap">{{email}}</td>
-        <td data-label="Role">{{#if isAdmin}}Administrator{{else}}User{{/if}}</td>
+        <td data-label="Role">{{role}}</td>
       </tr>
       {{/each}}
     </tbody>

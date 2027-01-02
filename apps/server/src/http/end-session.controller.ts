@@ -6,13 +6,12 @@ import { ENVELOPE, type Envelope } from '@mik3dev/nestjs-auth/envelope';
 import type { Request, Response } from 'express';
 import { type AppRecord, AppsRepository } from '../apps/apps.repository.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { logEvent } from '../events.js';
 import { DbKeyStore } from '../keys/db-key-store.js';
 import { OAuthError } from '../oauth/errors.js';
 import { sentOnce } from '../oauth/params.js';
 import { withParams } from '../oauth/redirect-uri.js';
 import { clearSsoCookie, readSsoCookie } from '../sso/cookie.js';
-import { type EndedSession, SsoService } from '../sso/sso.service.js';
+import { SsoService } from '../sso/sso.service.js';
 import { claimedAudience, verifyForKnownAudience } from '../tokens/known-audience.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { CrossSite } from './csrf.guard.js';
@@ -94,7 +93,7 @@ export class EndSessionController {
     const hint = await this.readHint(params.get('id_token_hint'));
     const request = await this.check(params, hint?.app ?? (await this.claimedApp(params)));
     const cookie = readSsoCookie(req, this.config);
-    const ended = hint && (await this.sso.endHinted(cookie, hint.sid));
+    const ended = hint && (await this.sso.endHinted(cookie, hint.sid, hint.app));
     if (ended === undefined) {
       const session = await this.sso.find(cookie);
       const user = session && (await this.users.findById(session.userId));
@@ -103,7 +102,7 @@ export class EndSessionController {
       // user is asked: any site can send a browser here.
       if (await this.sso.hasExpired(cookie)) return this.ask(res, request);
     }
-    this.signedOut(res, request, ended);
+    clearSsoCookie(res, this.config);
     const url = returnUrl(request);
     if (url === undefined) return this.donePage(res);
     res.redirect(303, url);
@@ -133,7 +132,8 @@ export class EndSessionController {
   @Post('logout')
   async logout(@Req() req: Request, @Res() res: Response): Promise<void> {
     const request = await this.check(readParams(req)); // a hidden field is input too
-    this.signedOut(res, request, await this.sso.end(readSsoCookie(req, this.config)));
+    await this.sso.end(readSsoCookie(req, this.config), request.app);
+    clearSsoCookie(res, this.config);
     this.donePage(res, returnUrl(request));
   }
 
@@ -206,13 +206,6 @@ export class EndSessionController {
     const title = email === undefined ? 'Sign out of your apps?' : 'Sign out?';
     const fields = { clientId: app?.clientId, redirectUri, state };
     res.render('logout', { title, email, appName: app?.name, ...fields });
-  }
-
-  /** `ended` is undefined when there was no session to end. */
-  private signedOut(res: Response, { app }: LogoutRequest, ended: EndedSession | undefined): void {
-    clearSsoCookie(res, this.config);
-    if (ended === undefined) return;
-    logEvent('logout', { ...ended, ...(app !== undefined && { clientId: app.clientId }) });
   }
 
   /** With `next`, a page that goes on to it by itself. */

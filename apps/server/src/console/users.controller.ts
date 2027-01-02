@@ -13,12 +13,14 @@ import {
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import type { Response } from 'express';
 import type { PoolClient } from 'pg';
+import type { Action } from '../audit/audit-event.js';
+import { recordEvent } from '../audit/record.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { logEvent } from '../events.js';
 import { PageException } from '../http/error-pages.filter.js';
 import { formField } from '../http/params.js';
 import { newOpaque } from '../opaque.js';
-import type { AdminRequest } from '../sso/admin.guard.js';
+import { AccessFor } from '../sso/access.js';
+import { actorOf, type ViewerRequest } from '../sso/admin.guard.js';
 import { setSsoCookie } from '../sso/cookie.js';
 import { type KeptSession, SsoService } from '../sso/sso.service.js';
 import { type User, UsersRepository } from '../users/users.repository.js';
@@ -49,17 +51,36 @@ const NOTICES = new Map([
   ['sessions', 'Sessions closed.'],
   ['granted', 'They are an administrator now.'],
   ['revoked', 'They are not an administrator any more.'],
+  ['auditor-granted', 'They are an auditor now.'],
+  ['auditor-revoked', 'They are not an auditor any more.'],
 ]);
 
 /** The value of the admin form's button, and what it does. */
-const ADMIN = new Map([
+const ADMIN = new Map<string, { isAdmin: boolean; action: Action; notice: string }>([
   ['grant', { isAdmin: true, action: 'user.grant-admin', notice: 'granted' }],
   ['revoke', { isAdmin: false, action: 'user.revoke-admin', notice: 'revoked' }],
 ]);
 
-/** Never emails, names or passwords. */
-const audit = ({ admin }: AdminRequest, action: string, userId: string): void =>
-  logEvent('admin.action', { action, userId, adminId: admin.id });
+/** The same for the form that makes auditors. */
+const AUDITOR = new Map<string, { isAuditor: boolean; action: Action; notice: string }>([
+  ['grant', { isAuditor: true, action: 'user.grant-auditor', notice: 'auditor-granted' }],
+  ['revoke', { isAuditor: false, action: 'user.revoke-auditor', notice: 'auditor-revoked' }],
+]);
+
+/**
+ * The event of a change, in its transaction. Never emails, names or passwords. `unchanged`: there was
+ * nothing to change, and the event says so.
+ */
+const record = (
+  client: PoolClient,
+  req: ViewerRequest,
+  action: Action,
+  { id }: Pick<User, 'id'>,
+  unchanged = false,
+): Promise<void> => {
+  const details = unchanged ? { unchanged } : undefined;
+  return recordEvent(client, { ...actorOf(req), action, userId: id, details });
+};
 
 function newPage(
   res: Response,
@@ -74,11 +95,11 @@ function newPage(
 /** With `password`, the one page that ever shows it. */
 function detailPage(
   res: Response,
-  req: AdminRequest,
+  req: ViewerRequest,
   user: User,
   page: { title?: string; notice?: string; refusal?: string; password?: string } = {},
 ): void {
-  const self = user.id === req.admin.id;
+  const self = user.id === req.viewer.user.id;
   render(res, 'user-detail', { title: user.name, ...page, self, user: userView(user) });
 }
 
@@ -93,6 +114,7 @@ export class UsersController {
   ) {}
 
   @Get()
+  @AccessFor('auditor')
   async list(@Res() res: Response): Promise<void> {
     const users = (await this.users.list()).map(userView);
     render(res, 'users', { title: 'Users', users });
@@ -105,7 +127,7 @@ export class UsersController {
 
   @Post()
   async create(
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Body() body: object = {},
     @Res() res: Response,
   ): Promise<void> {
@@ -115,22 +137,20 @@ export class UsersController {
     const parsed = parseUser(typed);
     if (!parsed.ok) return refuse(400, parsed.errors);
     const { password, passwordHash } = await this.temporaryPassword();
-    const user = await this.users.create({
-      ...parsed.value,
-      passwordHash,
-      isAdmin: false,
-      mustChangePassword: true,
-    });
+    const input = { ...parsed.value, passwordHash, isAdmin: false, mustChangePassword: true };
+    const user = await this.users.create(input, (client, created) =>
+      record(client, req, 'user.create', created),
+    );
     if (user === 'duplicate') return refuse(409, EMAIL_IN_USE, EMAIL_IN_USE_LEAD);
-    audit(req, 'user.create', user.id);
     const page = { title: 'User created', notice: 'User created.', password };
     detailPage(pushUrl(res.status(201), pathOf(user)), req, user, page);
   }
 
   @Get(':id')
+  @AccessFor('auditor')
   async show(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Query() query: object,
     @Res() res: Response,
   ): Promise<void> {
@@ -142,7 +162,10 @@ export class UsersController {
    * The address of a form post, asked for again: a reload or a return, without JavaScript to have put
    * another one in the address bar. Changes nothing.
    */
-  @Get([':id/disable', ':id/enable', ':id/reset-password', ':id/end-sessions', ':id/admin'])
+  @Get([
+    ...[':id/disable', ':id/enable', ':id/reset-password', ':id/end-sessions'],
+    ...[':id/admin', ':id/auditor'],
+  ])
   async leave(@Param('id') id: string, @Res() res: Response): Promise<void> {
     res.redirect(303, pathOf(await this.existing(id)));
   }
@@ -150,32 +173,35 @@ export class UsersController {
   @Post(':id/disable')
   async disable(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Res() res: Response,
   ): Promise<void> {
     const user = await this.existing(id);
-    const done = await this.users.setDisabled(user.id, true, this.endAll(user));
+    const done = await this.users.setDisabled(user.id, true, async (client, unchanged) => {
+      await this.sso.endAllForUser(user.id, client);
+      await record(client, req, 'user.disable', user, unchanged);
+    });
     if (done === 'last-admin') return this.refuse(res, req, user, 'be disabled');
-    audit(req, 'user.disable', user.id);
     res.redirect(303, `${pathOf(user)}?notice=disabled`);
   }
 
   @Post(':id/enable')
   async enable(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Res() res: Response,
   ): Promise<void> {
     const user = await this.existing(id);
-    await this.users.setDisabled(user.id, false);
-    audit(req, 'user.enable', user.id);
+    await this.users.setDisabled(user.id, false, (client, unchanged) =>
+      record(client, req, 'user.enable', user, unchanged),
+    );
     res.redirect(303, `${pathOf(user)}?notice=enabled`);
   }
 
   @Post(':id/reset-password')
   async resetPassword(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Body() body: object = {},
     @Res() res: Response,
   ): Promise<void> {
@@ -183,54 +209,74 @@ export class UsersController {
     const stay = pushUrl(res.status(200), pathOf(user));
     if (formField(body, 'confirm') === undefined) {
       const title = `Reset the password of ${user.name}?`;
-      const page = { title, self: user.id === req.admin.id, user: userView(user) };
+      const page = { title, self: user.id === req.viewer.user.id, user: userView(user) };
       return render(stay, 'user-reset', page);
     }
     const { password, passwordHash } = await this.temporaryPassword();
+    const { viewer } = req;
     // One's own session stays, with a new cookie: if this answer is lost, another reset repairs it.
     const kept: KeptSession | undefined =
-      user.id === req.admin.id
-        ? { sid: req.adminSid, cookieValue: req.adminCookie, newCookieValue: newOpaque() }
+      user.id === viewer.user.id
+        ? { sid: viewer.sid, cookieValue: viewer.cookie, newCookieValue: newOpaque() }
         : undefined;
-    const end = this.endAll(user, kept);
-    const changed = await this.users.resetPassword(user.id, user.passwordHash, passwordHash, end);
+    const also = async (client: PoolClient): Promise<void> => {
+      await this.sso.endAllForUser(user.id, client, kept);
+      await record(client, req, 'user.reset-password', user);
+    };
+    const changed = await this.users.resetPassword(user.id, user.passwordHash, passwordHash, also);
     if (changed === undefined) {
       const current = await this.existing(user.id);
       const refusal = `The password of ${current.name} was changed meanwhile, so nothing was done. Try again.`;
       return detailPage(res.status(409), req, current, { refusal });
     }
     if (kept !== undefined) setSsoCookie(res, this.config, kept.newCookieValue);
-    audit(req, 'user.reset-password', user.id);
     detailPage(stay, req, changed, { title: 'Temporary password', password });
   }
 
   @Post(':id/end-sessions')
   async endSessions(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Res() res: Response,
   ): Promise<void> {
     const user = await this.existing(id);
-    await this.sso.endAllForUser(user.id);
-    audit(req, 'user.end-sessions', user.id);
+    await this.sso.endAllBy(user.id, actorOf(req));
     res.redirect(303, `${pathOf(user)}?notice=sessions`);
   }
 
   @Post(':id/admin')
   async setAdmin(
     @Param('id') id: string,
-    @Req() req: AdminRequest,
+    @Req() req: ViewerRequest,
     @Body() body: object = {},
     @Res() res: Response,
   ): Promise<void> {
     const user = await this.existing(id);
     const change = ADMIN.get(formField(body, 'admin') ?? '');
     if (change === undefined) throw new BadRequestException();
-    const done = await this.users.setAdmin(user.id, change.isAdmin);
+    const done = await this.users.setAdmin(user.id, change.isAdmin, (client, unchanged) =>
+      record(client, req, change.action, user, unchanged),
+    );
     if (done === 'last-admin') return this.refuse(res, req, user, 'stop being an administrator');
-    audit(req, change.action, user.id);
-    // The console is closed to them now; the sign-in page says that they are still signed in.
-    if (!change.isAdmin && user.id === req.admin.id) return res.redirect(303, '/login');
+    // This page is closed to them now. The sign-in page says that they are still signed in, or leads
+    // who is an auditor too to what they may open.
+    if (!change.isAdmin && user.id === req.viewer.user.id) return res.redirect(303, '/login');
+    res.redirect(303, `${pathOf(user)}?notice=${change.notice}`);
+  }
+
+  @Post(':id/auditor')
+  async setAuditor(
+    @Param('id') id: string,
+    @Req() req: ViewerRequest,
+    @Body() body: object = {},
+    @Res() res: Response,
+  ): Promise<void> {
+    const user = await this.existing(id);
+    const change = AUDITOR.get(formField(body, 'auditor') ?? '');
+    if (change === undefined) throw new BadRequestException();
+    await this.users.setAuditor(user.id, change.isAuditor, (client, unchanged) =>
+      record(client, req, change.action, user, unchanged),
+    );
     res.redirect(303, `${pathOf(user)}?notice=${change.notice}`);
   }
 
@@ -243,17 +289,12 @@ export class UsersController {
     });
   }
 
-  /** Every session but `kept`, refresh token and unused code, in the transaction of the change. */
-  private endAll({ id }: User, kept?: KeptSession): (client: PoolClient) => Promise<void> {
-    return client => this.sso.endAllForUser(id, client, kept);
-  }
-
   private async temporaryPassword(): Promise<{ password: string; passwordHash: string }> {
     const password = this.passwords.generatePassphrase(PASSPHRASE);
     return { password, passwordHash: await this.passwords.hash(password) };
   }
 
-  private refuse(res: Response, req: AdminRequest, user: User, what: string): void {
+  private refuse(res: Response, req: ViewerRequest, user: User, what: string): void {
     const refusal = `${user.name} is the only administrator who can sign in, so they cannot ${what}. Make somebody else an administrator first.`;
     detailPage(pushUrl(res.status(409), pathOf(user)), req, user, { refusal });
   }

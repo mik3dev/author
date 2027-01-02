@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import * as oidc from 'openid-client';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { appInput, CALLBACK, type ParamChanges } from '../../test/apps.js';
+import { ACTOR, appInput, CALLBACK, type ParamChanges } from '../../test/apps.js';
 import { addAccount, continuation, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import {
@@ -17,6 +17,7 @@ import {
 } from '../../test/token-client.js';
 import type { AppInput } from '../apps/app-input.js';
 import { AppsService } from '../apps/apps.service.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { providerMetadata } from '../oauth/metadata.js';
 import { newOpaque } from '../opaque.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
@@ -55,7 +56,7 @@ describe('a login with openid-client', () => {
   /** What an app does, with a client that we did not write. */
   async function fullLogin(input: AppInput, options: { oauth2?: boolean; post?: boolean } = {}) {
     const ada = await addAccount(server);
-    const { app, secret } = await server.app.get(AppsService).create(input);
+    const { app, secret } = await server.app.get(AppsService).create(input, ACTOR);
     const auth =
       secret === undefined
         ? oidc.None()
@@ -280,7 +281,7 @@ describe('/token with a request that is not good', () => {
   it('refuses a disabled app like an unknown one', async () => {
     const scene = await newScene(server);
     const unknown = await exchange(server, scene, 'x', { client_id: randomUUID() }).expect(401);
-    await server.app.get(AppsService).setDisabled(scene.app.clientId, true);
+    await server.app.get(AppsService).setDisabled(scene.app.clientId, true, ACTOR);
     const disabled = await exchange(server, scene, 'x').expect(401);
     expect(disabled.body).toEqual(unknown.body);
   });
@@ -411,6 +412,7 @@ describe('the logs', () => {
     vi.spyOn(server.app.get(PgRefreshTokenStore), 'save').mockRejectedValueOnce(new Error('gone'));
     await exchange(server, scene, failing).expect(500);
     const { client_secret, code_verifier } = exchangeParams(scene, code);
+    await server.app.get(AuditLog).settled();
     const logged = JSON.stringify(spies.flatMap(spy => spy.mock.calls));
     expect(logged).toContain('code.replayed');
     expect(logged).toContain('gone');

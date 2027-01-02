@@ -11,6 +11,7 @@ export interface User {
   name: string;
   passwordHash: string;
   isAdmin: boolean;
+  isAuditor: boolean;
   disabled: boolean;
   mustChangePassword: boolean;
   /** Until when a temporary password is good. Null: no limit, or not a temporary one. */
@@ -22,13 +23,18 @@ type NewUser = Pick<User, 'email' | 'name' | 'passwordHash' | 'isAdmin' | 'mustC
 
 /** What else a change of a user does, in its transaction and after the `users` row is written. */
 export type WithChange = (client: PoolClient) => Promise<void>;
+/** The same for a flag. `unchanged`: it had that value already. */
+export type WithFlag = (client: PoolClient, unchanged: boolean) => Promise<void>;
+/** The same for a new user. */
+export type WithNewUser = (client: PoolClient, user: User) => Promise<void>;
 
 const COLUMNS = `id, email, name, password_hash AS "passwordHash", is_admin AS "isAdmin",
-  disabled, must_change_password AS "mustChangePassword", temporary_until AS "temporaryUntil",
-  created_at AS "createdAt"`;
+  is_auditor AS "isAuditor", disabled, must_change_password AS "mustChangePassword",
+  temporary_until AS "temporaryUntil", created_at AS "createdAt"`;
 // It travels by chat or email, and stays there.
 const TEMPORARY_PASSWORD_MS = 7 * 24 * 3_600_000;
-const UNIQUE_VIOLATION = '23505';
+// The name that Postgres gave to the UNIQUE of the column.
+const EMAIL_IS_UNIQUE = 'users_email_key';
 // The id column is a uuid: anything else would be a query error instead of "no such user".
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^@\s\p{Cc}]+@[^@\s\p{Cc}]+$/u;
@@ -46,8 +52,8 @@ export function parseEmail(value: string | undefined): string | undefined {
   return email.length <= EMAIL_MAX && EMAIL.test(email) ? email : undefined;
 }
 
-async function insert(db: Pool | PoolClient, user: NewUser): Promise<User> {
-  const { rows } = await db.query<User>(
+async function insert(client: PoolClient, user: NewUser): Promise<User> {
+  const { rows } = await client.query<User>(
     `INSERT INTO users
        (id, email, name, password_hash, is_admin, must_change_password, temporary_until)
      VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${COLUMNS}`,
@@ -64,12 +70,12 @@ async function insert(db: Pool | PoolClient, user: NewUser): Promise<User> {
   return rows[0] as User;
 }
 
-/** What `write` gives, or 'duplicate' when another user has the email. */
+/** What `write` gives, or 'duplicate' when another user has the email. Only then: it may write more. */
 async function unlessTaken<T>(write: Promise<T>): Promise<T | 'duplicate'> {
   try {
     return await write;
   } catch (error) {
-    if ((error as { code?: unknown }).code === UNIQUE_VIOLATION) return 'duplicate';
+    if ((error as { constraint?: unknown }).constraint === EMAIL_IS_UNIQUE) return 'duplicate';
     throw error;
   }
 }
@@ -96,8 +102,14 @@ async function isLastActiveAdmin(client: PoolClient, id: string): Promise<boolea
 export class UsersRepository {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
-  create(input: NewUser): Promise<User | 'duplicate'> {
-    return unlessTaken(insert(this.pool, input));
+  create(input: NewUser, also?: WithNewUser): Promise<User | 'duplicate'> {
+    return unlessTaken(
+      inTransaction(this.pool, async client => {
+        const user = await insert(client, input);
+        await also?.(client, user);
+        return user;
+      }),
+    );
   }
 
   async findByEmail(value: string | undefined): Promise<User | undefined> {
@@ -180,12 +192,17 @@ export class UsersRepository {
     });
   }
 
-  setDisabled(id: string, disabled: boolean, also?: WithChange): Promise<'ok' | 'last-admin'> {
+  setDisabled(id: string, disabled: boolean, also?: WithFlag): Promise<'ok' | 'last-admin'> {
     return this.setFlag(id, 'disabled', disabled, disabled, also);
   }
 
-  setAdmin(id: string, isAdmin: boolean): Promise<'ok' | 'last-admin'> {
-    return this.setFlag(id, 'is_admin', isAdmin, !isAdmin);
+  setAdmin(id: string, isAdmin: boolean, also?: WithFlag): Promise<'ok' | 'last-admin'> {
+    return this.setFlag(id, 'is_admin', isAdmin, !isAdmin, also);
+  }
+
+  /** Never refused: an auditor does not count as an administrator. */
+  async setAuditor(id: string, isAuditor: boolean, also?: WithFlag): Promise<void> {
+    await this.setFlag(id, 'is_auditor', isAuditor, false, also);
   }
 
   hasAdmin(): Promise<boolean> {
@@ -194,29 +211,35 @@ export class UsersRepository {
 
   createFirstAdmin(
     input: Pick<NewUser, 'email' | 'name' | 'passwordHash'>,
+    also?: WithNewUser,
   ): Promise<User | 'exists' | 'duplicate'> {
     return unlessTaken(
-      this.serialized(async client =>
-        (await adminExists(client))
-          ? 'exists'
-          : insert(client, { ...input, isAdmin: true, mustChangePassword: false }),
-      ),
+      this.serialized(async client => {
+        if (await adminExists(client)) return 'exists';
+        const user = await insert(client, { ...input, isAdmin: true, mustChangePassword: false });
+        await also?.(client, user);
+        return user;
+      }),
     );
   }
 
   /** `removes`: the new value takes an active admin away. */
   private async setFlag(
     id: string,
-    column: 'disabled' | 'is_admin',
+    column: 'disabled' | 'is_admin' | 'is_auditor',
     value: boolean,
     removes: boolean,
-    also?: WithChange,
+    also?: WithFlag,
   ): Promise<'ok' | 'last-admin'> {
     if (!UUID.test(id)) return 'ok';
     return this.serialized(async client => {
       if (removes && (await isLastActiveAdmin(client, id))) return 'last-admin';
+      const { rows } = await client.query<{ differs: boolean }>(
+        `SELECT ${column} <> $2 AS differs FROM users WHERE id = $1 FOR NO KEY UPDATE`,
+        [id, value],
+      );
       await client.query(`UPDATE users SET ${column} = $2 WHERE id = $1`, [id, value]);
-      await also?.(client);
+      await also?.(client, rows[0]?.differs !== true);
       return 'ok';
     });
   }

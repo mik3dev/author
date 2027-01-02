@@ -12,11 +12,14 @@ import {
   expect,
   it,
   type MockInstance,
+  onTestFinished,
   vi,
 } from 'vitest';
+import { addEvent, eventsIn } from '../../test/audit.js';
 import { untilBlockedBy } from '../../test/locks.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { createApp } from '../create-app.js';
 import { SsoService } from '../sso/sso.service.js';
 import { PgRefreshTokenStore } from '../tokens/pg-refresh-token.store.js';
@@ -31,6 +34,7 @@ const HOUR = 60 * 60_000;
 
 let pool: Pool;
 let errors: MockInstance<Logger['error']>;
+let logs: MockInstance<Logger['log']>;
 beforeAll(async () => {
   pool = await db.freshPool();
   await pool.query(
@@ -43,6 +47,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await pool.query(`TRUNCATE ${Object.keys(TABLES).join(', ')}`);
   errors = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+  logs = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {}); // each login logs a line
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -51,8 +56,13 @@ afterEach(() => {
 
 const [USER, OTHER_USER] = [randomUUID(), randomUUID()];
 /** What `prune` needs of a connection. */
-const clientOf = (query: (statement: string | QueryConfig) => Promise<void>) => {
+const clientOf = (run: (statement: string | QueryConfig) => Promise<void>) => {
   const nothing = (): void => undefined;
+  const query = async (statement: string | QueryConfig) => {
+    await run(statement);
+    // `inTransaction` reads what COMMIT answered, and `pruneAudit` whether it got the lock.
+    return { command: 'COMMIT', rows: [{ mine: true }] };
+  };
   return { query, on: nothing, off: nothing, release: nothing };
 };
 type Row = Record<string, unknown>;
@@ -190,7 +200,7 @@ describe('prune', () => {
   });
 
   it('leaves a refresh that is under way within reach of "revoke everything"', async () => {
-    const store = new PgRefreshTokenStore(pool);
+    const store = new PgRefreshTokenStore(pool, new AuditLog(pool));
     const session = sessionOf(undefined);
     const token = { familyId: 'f', familyExpiresAt: NOW + HOUR, session };
     await store.save({ ...token, tokenHash: 'old', expiresAt: NOW });
@@ -205,7 +215,7 @@ describe('prune', () => {
 describe('prune and a session that expired', () => {
   /** A browser that is still open the next day: its session has expired, its refresh token not. */
   async function nextDay() {
-    const store = new PgRefreshTokenStore(pool);
+    const store = new PgRefreshTokenStore(pool, new AuditLog(pool));
     const sso = new SsoService(pool, testConfig('postgres://unused'), store);
     const { session, cookieValue } = await sso.start(USER, { passwordHash: 'h' });
     const expiresAt = Date.now() + HOUR;
@@ -435,7 +445,7 @@ describe('the cost of prune', () => {
 
 describe('Pruner', () => {
   const config = testConfig('postgres://unused');
-  const EVERY_TABLE = DUE.map(([table]) => table).sort();
+  const EVERY_TABLE = [...DUE.map(([table]) => table), 'audit_events'].sort();
   /** A database that answers when the test says so, and what it was asked to delete from. */
   function slowPool() {
     const asked: string[] = [];
@@ -463,7 +473,7 @@ describe('Pruner', () => {
     const { answer, pool: slow } = slowPool();
     const pruner = new Pruner(slow, config);
     pruner.onApplicationBootstrap();
-    expect(await answer(DUE.length)).toEqual(EVERY_TABLE);
+    expect(await answer(EVERY_TABLE.length)).toEqual(EVERY_TABLE);
     return { pruner, answer };
   }
 
@@ -477,7 +487,7 @@ describe('Pruner', () => {
         expect(await answer(1)).toEqual(['authorization_requests']);
       }
       vi.advanceTimersByTime(FIVE_MINUTES);
-      expect(await answer(DUE.length)).toEqual(EVERY_TABLE);
+      expect(await answer(EVERY_TABLE.length)).toEqual(EVERY_TABLE);
     }
     pruner.onModuleDestroy();
     vi.advanceTimersByTime(3 * HOUR);
@@ -491,7 +501,7 @@ describe('Pruner', () => {
     vi.advanceTimersByTime(FIVE_MINUTES); // and at the hour too
     expect(await answer(1)).toEqual(['authorization_requests']);
     vi.advanceTimersByTime(FIVE_MINUTES);
-    expect(await answer(DUE.length)).toEqual(EVERY_TABLE);
+    expect(await answer(EVERY_TABLE.length)).toEqual(EVERY_TABLE);
     vi.advanceTimersByTime(FIVE_MINUTES);
     expect(await answer(1)).toEqual(['authorization_requests']);
     pruner.onModuleDestroy();
@@ -505,6 +515,76 @@ describe('Pruner', () => {
     expect((timer.mock.results[0]!.value as NodeJS.Timeout).hasRef()).toBe(false);
     pruner.onModuleDestroy();
   });
+
+  describe('and the audit events', () => {
+    const DAY = 24 * HOUR;
+    /** On a database of its own. `tick` is the next run, and `over` when that is done. */
+    async function withEvents(...ages: number[]) {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const own = await db.freshPool();
+      const add = (days: number) => addEvent(own, { at: new Date(Date.now() - days * DAY) });
+      for (const age of ages) await add(age);
+      const pruner = new Pruner(own, config);
+      const over = async () => (pruner as unknown as { running?: Promise<void> }).running;
+      onTestFinished(() => pruner.onModuleDestroy());
+      const tick = async (): Promise<void> => {
+        vi.advanceTimersByTime(FIVE_MINUTES);
+        await over();
+      };
+      const start = async (): Promise<void> => {
+        pruner.onApplicationBootstrap();
+        await over();
+      };
+      const left = async (): Promise<number> => (await eventsIn(own)).length;
+      return { own, start, tick, add, left };
+    }
+    const lines = (): unknown[] => logs.mock.calls.map(([line]) => line);
+
+    it('deletes them in a full run only, and logs how many', async () => {
+      const { start, tick, add, left } = await withEvents(600, 551, 549);
+      await start();
+      expect(await left()).toBe(1);
+      expect(lines()).toEqual(['Pruned 2 audit events']);
+      await add(600);
+      for (let run = 1; run < 12; run++) await tick();
+      expect(await left()).toBe(2);
+      expect(lines()).toHaveLength(1);
+      await tick();
+      expect(await left()).toBe(1);
+      expect(lines()).toEqual(['Pruned 2 audit events', 'Pruned 1 audit event']);
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('logs nothing when there were none', async () => {
+      const { start, left } = await withEvents(549);
+      await start();
+      expect(await left()).toBe(1);
+      expect(lines()).toEqual([]);
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('logs the code when it fails, with the other tables done, and tries again', async () => {
+      const { own, start, tick, left } = await withEvents(600);
+      await own.query('INSERT INTO revoked_jtis VALUES ($1, 1)', ['old']);
+      await own.query('ALTER TABLE audit_events RENAME TO elsewhere');
+      await start();
+      expect(errors.mock.calls).toEqual([['Pruning audit_events failed (42P01)']]);
+      expect((await own.query('SELECT FROM revoked_jtis')).rowCount).toBe(0);
+      expect(lines()).toEqual([]);
+      await own.query('ALTER TABLE elsewhere RENAME TO audit_events');
+      for (let run = 1; run <= 12; run++) await tick();
+      expect(await left()).toBe(0);
+      expect(lines()).toEqual(['Pruned 1 audit event']);
+    });
+
+    it('goes on with them when another table fails', async () => {
+      const { own, start, left } = await withEvents(600);
+      await own.query('ALTER TABLE revoked_jtis RENAME TO elsewhere');
+      await start();
+      expect(errors.mock.calls).toEqual([['Pruning revoked_jtis failed (42P01)']]);
+      expect(await left()).toBe(0);
+    });
+  });
 });
 
 describe('a server', () => {
@@ -514,6 +594,7 @@ describe('a server', () => {
     const other = await db.freshPool(url);
     await other.query('INSERT INTO revoked_jtis VALUES ($1, 1)', ['old']);
     await other.query('INSERT INTO revoked_families VALUES ($1, 1)', ['old']);
+    await addEvent(other, { at: new Date(1) });
     const holder = await other.connect();
     try {
       await holder.query('BEGIN');
@@ -544,5 +625,6 @@ describe('a server', () => {
     expect(errors).not.toHaveBeenCalled(); // the pool was still open
     expect((await other.query('SELECT FROM revoked_jtis')).rowCount).toBe(0);
     expect((await other.query('SELECT FROM revoked_families')).rowCount).toBe(1); // the next start's
+    expect(await eventsIn(other)).toHaveLength(1);
   });
 });

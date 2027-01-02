@@ -4,9 +4,9 @@ import {
   Injectable,
   type NestInterceptor,
 } from '@nestjs/common';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import { finalize, type Observable } from 'rxjs';
-import { logEvent } from '../events.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { PageException } from '../http/error-pages.filter.js';
 
 const MAX_LOGINS = 50;
@@ -29,12 +29,13 @@ const BUSY = {
 export class LoginQueue {
   private logins = 0;
 
+  constructor(private readonly audit: AuditLog) {}
+
   /** Throws the answer for one too many. */
   refuseWhenFull(context: ExecutionContext): void {
     if (this.logins < MAX_LOGINS) return;
-    const http = context.switchToHttp();
-    logEvent('login.failed', { reason: 'busy', ip: http.getRequest<Request>().ip });
-    http.getResponse<Response>().setHeader('Retry-After', RETRY_AFTER_SEC);
+    this.audit.warn({ action: 'login.failed', reason: 'busy' });
+    context.switchToHttp().getResponse<Response>().setHeader('Retry-After', RETRY_AFTER_SEC);
     throw new PageException(503, BUSY);
   }
 

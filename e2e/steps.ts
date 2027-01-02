@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { AUTHOR, DEMO } from './stack.js';
 
@@ -71,4 +72,27 @@ export async function testLogin(page: Page, app: Credentials): Promise<void> {
 export async function expectSignedIn(page: Page): Promise<void> {
   await expect(page.getByRole('heading', { name: `Hello, ${ADA.name}` })).toBeVisible();
   await expect(page).toHaveURL(`${DEMO}/`);
+}
+
+/** What the console and one's own activity say about a login to the demo. */
+export async function expectAudited(page: Page): Promise<void> {
+  await page.goto(`${AUTHOR}/console`);
+  await page.getByRole('link', { name: 'Audit', exact: true }).click();
+  const event = (action: string): Locator =>
+    page.getByRole('row').filter({ has: page.getByText(action, { exact: true }) });
+  await expect(event('login.succeeded').first()).toContainText('Signed in');
+  await expect(event('app.create')).toContainText('Created an app');
+  await expect(event('app.create')).toContainText('Demo');
+  await expect(event('app.sign-in').first()).toContainText('Signed in to an app');
+  await expect(event('app.sign-in').first()).toContainText(ADA.name);
+
+  const started = page.waitForEvent('download');
+  await press(page, 'Export CSV');
+  const download = await started;
+  expect(download.suggestedFilename()).toMatch(/^author-audit-[\d-]+\.csv$/);
+  expect(await readFile(await download.path(), 'utf8')).toMatch(/,app\.create,ok,.*,Demo,/);
+
+  await page.getByRole('link', { name: 'My activity' }).click();
+  await expect(page.getByRole('heading', { name: 'Your activity' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Signed in to Demo' }).first()).toBeVisible();
 }

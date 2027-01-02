@@ -1,6 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
+import { changesOf } from '../audit/app-changes.js';
+import type { Actor } from '../audit/audit-event.js';
+import { recordEvent } from '../audit/record.js';
 import { changeMany, inTransaction, PG_POOL } from '../db/pool.js';
 import { PageException } from '../http/error-pages.filter.js';
 import type { ClientAuth } from '../oauth/client-auth.js';
@@ -86,18 +89,24 @@ async function dropUnusedCodes(client: PoolClient, clientId: string): Promise<vo
 
 /** Runs one write about the app. Throws the 404 page when there is no such app. */
 async function write(
-  db: Pool | PoolClient,
+  client: PoolClient,
   id: string,
   sql: string,
   values: readonly unknown[] = [],
 ): Promise<AppRecord> {
   if (!isClientId(id)) throw notFound();
-  const { rows } = await db.query<AppRecord>(`${sql} RETURNING ${APP_COLUMNS}`, [id, ...values]);
+  const { rows } = await client.query<AppRecord>(`${sql} RETURNING ${APP_COLUMNS}`, [
+    id,
+    ...values,
+  ]);
   if (rows[0] === undefined) throw notFound();
   return rows[0];
 }
 
-/** Every write to the registered apps goes through here. */
+/**
+ * Every write to the registered apps goes through here, and leaves its event in the same transaction:
+ * the last statement, after the locks that the change takes.
+ */
 @Injectable()
 export class AppsService {
   constructor(
@@ -107,24 +116,32 @@ export class AppsService {
   ) {}
 
   /** Whoever creates the app sees the secret once: only its hash is stored. */
-  async create(input: AppInput): Promise<{ app: AppRecord; secret?: string }> {
+  create(input: AppInput, actor: Actor): Promise<{ app: AppRecord; secret?: string }> {
     const secret = input.type === 'public' ? undefined : newOpaque();
-    const app = await write(
-      this.pool,
-      newClientId(),
-      `INSERT INTO apps (client_id, name, redirect_uris, post_logout_redirect_uris, cors_origins,
-         audience, extra_scopes, refresh_enabled, type, secret_hash)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [...editable(input), input.type, secret === undefined ? null : sha256Hex(secret)],
-    );
-    return secret === undefined ? { app } : { app, secret };
+    return inTransaction(this.pool, async client => {
+      const app = await write(
+        client,
+        newClientId(),
+        `INSERT INTO apps (client_id, name, redirect_uris, post_logout_redirect_uris, cors_origins,
+           audience, extra_scopes, refresh_enabled, type, secret_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [...editable(input), input.type, secret === undefined ? null : sha256Hex(secret)],
+      );
+      await recordEvent(client, {
+        ...actor,
+        action: 'app.create',
+        clientId: app.clientId,
+        details: { changes: changesOf(undefined, app) },
+      });
+      return secret === undefined ? { app } : { app, secret };
+    });
   }
 
   /**
    * `from`: the digest of the settings that the edit was made from. Throws `AppChanged`, with nothing
    * done, when they are not the stored ones: saving would undo a change that the admin never saw.
    */
-  update(id: string, input: AppInput, from: string): Promise<AppRecord> {
+  update(id: string, input: AppInput, from: string, actor: Actor): Promise<AppRecord> {
     return inTransaction(this.pool, async client => {
       const before = await this.apps.lock(client, id);
       if (before === undefined) throw notFound();
@@ -144,35 +161,56 @@ export class AppsService {
         editable(input),
       );
       await this.dropIssued(client, id, takesAway(before, app));
+      const details = { changes: changesOf(before, app) };
+      await recordEvent(client, { ...actor, action: 'app.update', clientId: id, details });
       return app;
     });
   }
 
   /** The previous secret stops working at once. */
-  async regenerateSecret(id: string): Promise<string> {
-    if ((await this.existing(id)).type === 'public') {
-      throw new PageException(400, {
-        title: 'This app has no secret',
-        text: 'A public app cannot keep one.',
-      });
-    }
-    const secret = newOpaque();
-    await write(this.pool, id, 'UPDATE apps SET secret_hash = $2 WHERE client_id = $1', [
-      sha256Hex(secret),
-    ]);
-    return secret;
+  regenerateSecret(id: string, actor: Actor): Promise<string> {
+    return inTransaction(this.pool, async client => {
+      const app = await this.apps.lock(client, id);
+      if (app === undefined) throw notFound();
+      if (app.type === 'public') {
+        throw new PageException(400, {
+          title: 'This app has no secret',
+          text: 'A public app cannot keep one.',
+        });
+      }
+      const secret = newOpaque();
+      await write(client, id, 'UPDATE apps SET secret_hash = $2 WHERE client_id = $1', [
+        sha256Hex(secret),
+      ]);
+      await recordEvent(client, { ...actor, action: 'app.secret', clientId: id });
+      return secret;
+    });
   }
 
-  setDisabled(id: string, disabled: boolean): Promise<void> {
+  setDisabled(id: string, disabled: boolean, actor: Actor): Promise<void> {
     return inTransaction(this.pool, async client => {
+      const before = await this.apps.lock(client, id);
+      if (before === undefined) throw notFound();
       await write(client, id, 'UPDATE apps SET disabled = $2 WHERE client_id = $1', [disabled]);
       if (disabled) await this.dropIssued(client, id, true);
+      const action = disabled ? 'app.disable' : 'app.enable';
+      const details = before.disabled === disabled ? { unchanged: true } : undefined;
+      await recordEvent(client, { ...actor, action, clientId: id, details });
     });
   }
 
   /** Its codes go with it. */
-  async delete(id: string): Promise<void> {
-    await write(this.pool, id, 'DELETE FROM apps WHERE client_id = $1');
+  delete(id: string, actor: Actor): Promise<void> {
+    return inTransaction(this.pool, async client => {
+      const app = await write(client, id, 'DELETE FROM apps WHERE client_id = $1');
+      await recordEvent(client, {
+        ...actor,
+        action: 'app.delete',
+        clientId: id,
+        appName: app.name, // the row is gone
+        details: { changes: changesOf(app, undefined) },
+      });
+    });
   }
 
   /** The enabled app that the credentials belong to. Every failure is the same error. */

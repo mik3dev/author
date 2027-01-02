@@ -1,17 +1,20 @@
 import { randomUUID } from 'node:crypto';
+import { Logger } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { appInput, CALLBACK, CHALLENGE } from '../../test/apps.js';
+import { ACTOR, appInput, CALLBACK, CHALLENGE } from '../../test/apps.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import { AppsRepository } from '../apps/apps.repository.js';
 import { AppsService } from '../apps/apps.service.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
 import { UsersRepository } from '../users/users.repository.js';
 import { type CodeGrant, CodeStore } from './code-store.js';
 import { PgRefreshTokenStore } from './pg-refresh-token.store.js';
 
 const db = usePgTestDb();
+Logger.overrideLogger(false); // each change of an app logs a line
 const SECOND = 1000;
 
 let pool: Pool;
@@ -20,7 +23,11 @@ let codes: CodeStore;
 let grant: CodeGrant;
 beforeAll(async () => {
   pool = await db.freshPool();
-  apps = new AppsService(pool, new AppsRepository(pool), new PgRefreshTokenStore(pool));
+  apps = new AppsService(
+    pool,
+    new AppsRepository(pool),
+    new PgRefreshTokenStore(pool, new AuditLog(pool)),
+  );
   codes = new CodeStore(pool, testConfig('postgres://unused'));
   const user = await new UsersRepository(pool).create({
     email: 'ada@example.com',
@@ -30,7 +37,7 @@ beforeAll(async () => {
     mustChangePassword: false,
   });
   grant = {
-    clientId: (await apps.create(appInput())).app.clientId,
+    clientId: (await apps.create(appInput(), ACTOR)).app.clientId,
     redirectUri: CALLBACK,
     codeChallenge: CHALLENGE,
     nonce: 'n',
@@ -126,10 +133,10 @@ describe('CodeStore', () => {
   });
 
   it('tells a code that is gone, because its app was deleted, from a replay', async () => {
-    const { app } = await apps.create(appInput());
+    const { app } = await apps.create(appInput(), ACTOR);
     const code = await codes.create({ ...grant, clientId: app.clientId });
     await codes.consume(code);
-    await apps.delete(app.clientId);
+    await apps.delete(app.clientId, ACTOR);
     expect(await codes.linkTokens(code, tokens())).toBe('gone');
   });
 });

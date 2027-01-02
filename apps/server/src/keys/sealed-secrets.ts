@@ -1,6 +1,6 @@
 import { type Envelope, EnvelopeError } from '@mik3dev/auth-envelope';
-import type { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
-import { limited, REPLY_MS } from '../db/pool.js';
+import type { Pool, PoolClient, QueryResultRow } from 'pg';
+import { limited, type Querier, REPLY_MS } from '../db/pool.js';
 
 export const signingKeyContext = (kid: string): string => `signing-key:${kid}`;
 const secretContext = (name: string): string => `secret:${name}`;
@@ -11,14 +11,7 @@ const secretContext = (name: string): string => `secret:${name}`;
 const LOCK_LIMITS = { lockMs: 30_000, idleMs: 60_000, queryMs: 5000 };
 
 /** The queries of one transaction of `withKeyLock`, each with a time limit. */
-export interface KeyClient {
-  query<R extends QueryResultRow = QueryResultRow>(
-    text: string,
-    values?: unknown[],
-  ): Promise<QueryResult<R>>;
-}
-
-const limitedClient = (client: PoolClient, limitMs: number): KeyClient => ({
+const limitedClient = (client: PoolClient, limitMs: number): Querier => ({
   query: <R extends QueryResultRow>(text: string, values?: unknown[]) =>
     client.query<R>(limited(text, limitMs, values)),
 });
@@ -31,7 +24,7 @@ const limitedClient = (client: PoolClient, limitMs: number): KeyClient => ({
  */
 export async function withKeyLock<T>(
   pool: Pool,
-  task: (client: KeyClient) => Promise<T>,
+  task: (client: Querier) => Promise<T>,
   limits: Partial<typeof LOCK_LIMITS> = {},
 ): Promise<T> {
   const { lockMs, idleMs, queryMs } = { ...LOCK_LIMITS, ...limits };
@@ -91,7 +84,7 @@ export async function openSealed(
  * Call before sealing the first value of a kind: with a wrong KEK it would be stored next to
  * values sealed with the right one, and then no KEK opens the whole database.
  */
-export async function assertKekOpensStored(client: KeyClient, envelope: Envelope): Promise<void> {
+export async function assertKekOpensStored(client: Querier, envelope: Envelope): Promise<void> {
   const keys = await client.query<{ kid: string; sealed: string }>(
     'SELECT kid, sealed_private AS sealed FROM signing_keys WHERE sealed_private IS NOT NULL',
   );

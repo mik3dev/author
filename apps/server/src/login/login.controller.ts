@@ -14,13 +14,16 @@ import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { Public } from '@mik3dev/nestjs-auth';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import type { Request, Response } from 'express';
+import { ACTIVITY, TO_ACTIVITY, toActivity } from '../account/paths.js';
+import { AuditLog } from '../audit/audit-log.js';
+import { recordEvent } from '../audit/record.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { logEvent } from '../events.js';
 import { PAGE_LIMIT, pageLimit } from '../http/page-limit.js';
 import { formField } from '../http/params.js';
 import { nextStep } from '../oauth/authorize-request.js';
 import { sha256Hex } from '../opaque.js';
 import { SetupService } from '../setup/setup.service.js';
+import { mayOpen } from '../sso/access.js';
 import { readSsoCookie, setSsoCookie } from '../sso/cookie.js';
 import {
   type RestrictedSession,
@@ -51,15 +54,31 @@ const LOGIN_PAGES = pageLimit('login', PAGE_LIMIT);
 /** The authorization request that a login belongs to. */
 type Pending = PendingRequest & { id: string };
 
+/** Administrators and auditors: `/console` leads each to their first page. */
+const opensConsole = (user: User): boolean => mayOpen(user, 'auditor');
+
+/**
+ * Whether the login is to see one's own activity. Of `to`, only the one word counts, also twice or
+ * beside others. The rest is as if it was not there, and so is all of it in a login for an app.
+ */
+const isForActivity = (params: object, pending: Pending | undefined): boolean =>
+  pending === undefined && [(params as { to?: unknown }).to].flat().includes(TO_ACTIVITY);
+
+/** Where a user goes who is signed in, when no app waits for them. */
+function homeOf(user: User, forActivity: boolean): string {
+  if (forActivity) return ACTIVITY;
+  return opensConsole(user) ? '/console' : '/login';
+}
+
+/** An address of the login that goes on with what it is for. */
+const goOn = (path: string, pending: Pending | undefined, forActivity: boolean): string =>
+  forActivity ? toActivity(path) : withRequest(path, pending?.id);
+
 function requestIdOf(params: object): string | undefined {
   if (!Object.hasOwn(params, 'request')) return undefined;
   const id = formField(params, 'request');
   if (id === undefined || !REQUEST_ID.test(id)) throw startAgain();
   return id;
-}
-
-function refuse({ ip }: Request, reason: string, userId?: string): undefined {
-  logEvent('login.failed', { reason, userId, ip });
 }
 
 @Public()
@@ -71,6 +90,7 @@ export class LoginController {
     private readonly sso: SsoService,
     private readonly flow: AuthorizationFlow,
     private readonly setup: SetupService,
+    private readonly audit: AuditLog,
     @Inject(SERVER_CONFIG) private readonly config: ServerConfig,
   ) {}
 
@@ -84,14 +104,17 @@ export class LoginController {
     // Nobody could pass the form of a server that has no account yet.
     if (session === undefined && (await this.setup.isOpen())) return res.redirect(303, '/setup');
     const user = session && (await this.users.findById(session.userId));
+    const forActivity = isForActivity(query, pending);
     if (user === undefined) {
       const notice = NOTICES.get(formField(query, 'notice') ?? '');
-      return this.formPage(res, 'login', undefined, { notice });
+      return this.formPage(res, 'login', undefined, { forActivity, notice });
     }
-    if (user.isAdmin) return res.redirect(303, '/console');
+    const home = homeOf(user, forActivity);
+    if (home !== '/login') return res.redirect(303, home);
     res.render('message', {
       title: 'You are signed in',
       text: 'You can close this page, or go back to your app.',
+      activity: ACTIVITY,
       link: { href: '/end-session', label: 'Sign out' },
     });
   }
@@ -105,17 +128,17 @@ export class LoginController {
     @Res() res: Response,
   ): Promise<void> {
     const pending = await this.pendingOf(body); // before the password: it may be no use any more
+    const forActivity = isForActivity(body, pending);
     const email = formField(body, 'email');
     const signedIn = await this.signIn(req, res, email, formField(body, 'password') ?? '');
     if (signedIn === undefined) {
-      return this.formPage(res.status(401), 'login', pending, { email, failed: true });
+      return this.formPage(res.status(401), 'login', pending, { forActivity, email, failed: true });
     }
     const { user, session } = signedIn;
-    logEvent('login.succeeded', { userId: user.id, ip: req.ip });
     if (user.mustChangePassword) {
-      return res.redirect(303, withRequest('/login/password', pending?.id));
+      return res.redirect(303, goOn('/login/password', pending, forActivity));
     }
-    await this.finish(res, pending, session, user.isAdmin);
+    await this.finish(res, pending, session, homeOf(user, forActivity));
   }
 
   /** Yes to a native app, from a user who is signed in. No password, so not the limits of a login. */
@@ -143,9 +166,10 @@ export class LoginController {
     @Res() res: Response,
   ): Promise<void> {
     const pending = await this.pendingOf(query);
+    const forActivity = isForActivity(query, pending);
     const found = await this.restricted(req);
-    if (found === undefined) return res.redirect(303, withRequest('/login', pending?.id));
-    this.formPage(res, 'change-password', pending, { email: found.user.email });
+    if (found === undefined) return res.redirect(303, goOn('/login', pending, forActivity));
+    this.formPage(res, 'change-password', pending, { forActivity, email: found.user.email });
   }
 
   @Post('password')
@@ -157,17 +181,23 @@ export class LoginController {
     @Res() res: Response,
   ): Promise<void> {
     const pending = await this.pendingOf(body);
+    const forActivity = isForActivity(body, pending);
+    const again = goOn('/login', pending, forActivity);
     const found = await this.restricted(req);
-    if (found === undefined) return this.finish(res, pending);
+    if (found === undefined) return this.finish(res, pending, undefined, again);
     const { user, session } = found;
     const password = formField(body, 'password') ?? '';
     const error = await this.newPasswordProblem(user, password);
     if (error !== undefined) {
       const { email } = user;
-      return this.formPage(res.status(400), 'change-password', pending, { email, error });
+      return this.formPage(res.status(400), 'change-password', pending, {
+        forActivity,
+        email,
+        error,
+      });
     }
     const opened = await this.replacePassword(req, res, session, password);
-    await this.finish(res, pending, opened, user.isAdmin);
+    await this.finish(res, pending, opened, opened ? homeOf(user, forActivity) : again);
   }
 
   /** The request that the page or form names. Throws the "Start again" page when it is not valid. */
@@ -205,7 +235,13 @@ export class LoginController {
     res: Response,
     view: keyof typeof TITLES,
     pending: Pending | undefined,
-    fields: { email?: string; failed?: boolean; error?: string; notice?: string },
+    fields: {
+      forActivity?: boolean;
+      email?: string;
+      failed?: boolean;
+      error?: string;
+      notice?: string;
+    },
   ): void {
     const appName = pending?.app.name;
     res.render(view, { title: TITLES[view], request: pending?.id, appName, ...fields });
@@ -218,33 +254,36 @@ export class LoginController {
     email: string | undefined,
     password: string,
   ): Promise<{ user: User; session: SsoSession } | undefined> {
-    const first = await this.authenticate(req, email, password);
+    const first = await this.authenticate(email, password);
     if (first === undefined) return undefined;
     const started = await this.startSession(req, res, first);
     if (started !== undefined) return { user: first, session: started };
     // The account changed after its password was checked. It may be harmless (another login of the
     // same user upgraded the hash), so everything is checked again, once, as it is now.
-    const second = await this.authenticate(req, email, password);
+    const second = await this.authenticate(email, password);
     if (second === undefined) return undefined;
     const session = await this.startSession(req, res, second);
-    return session ? { user: second, session } : refuse(req, 'account_changed', second.id);
+    return session ? { user: second, session } : this.refuse('account_changed', second.id);
+  }
+
+  private refuse(reason: string, userId?: string): undefined {
+    this.audit.warn({ action: 'login.failed', reason, userId });
   }
 
   /** The user, when the password is theirs. Every failure costs about the same time. */
   private async authenticate(
-    req: Request,
     email: string | undefined,
     password: string,
   ): Promise<User | undefined> {
     const user = await this.users.findByEmail(email);
     if (user === undefined) {
       await this.passwords.verifyDummy(password);
-      return refuse(req, 'unknown_user');
+      return this.refuse('unknown_user');
     }
     const result = await this.passwords.verifyAndRehash(user.passwordHash, password);
-    if (!result.ok) return refuse(req, 'wrong_password', user.id);
-    if (user.disabled) return refuse(req, 'disabled', user.id);
-    if (temporaryPasswordExpired(user)) return refuse(req, 'temporary_expired', user.id);
+    if (!result.ok) return this.refuse('wrong_password', user.id);
+    if (user.disabled) return this.refuse('disabled', user.id);
+    if (temporaryPasswordExpired(user)) return this.refuse('temporary_expired', user.id);
     const { newHash } = result;
     // Not stored: the hash that was verified is not the current one, and no session will start.
     const upgraded =
@@ -257,12 +296,14 @@ export class LoginController {
     req: Request,
     res: Response,
     user: Pick<User, 'id' | 'passwordHash' | 'mustChangePassword'>,
+    afterPasswordChange = false,
   ): Promise<SsoSession | undefined> {
     try {
       const { cookieValue, session } = await this.sso.start(user.id, {
         passwordHash: user.passwordHash,
         previous: readSsoCookie(req, this.config),
         restricted: user.mustChangePassword,
+        afterPasswordChange,
       });
       setSsoCookie(res, this.config, cookieValue);
       return session;
@@ -298,7 +339,7 @@ export class LoginController {
   private async replacePassword(
     req: Request,
     res: Response,
-    { userId, credentialHash }: RestrictedSession,
+    { userId, sid, credentialHash }: RestrictedSession,
     password: string,
   ): Promise<SsoSession | undefined> {
     const passwordHash = await this.passwords.hash(password);
@@ -306,28 +347,30 @@ export class LoginController {
       userId,
       credentialHash,
       passwordHash,
-      client => this.sso.endAllForUser(userId, client),
+      async client => {
+        await this.sso.endAllForUser(userId, client);
+        await recordEvent(client, { action: 'password.changed', actorId: userId, userId, sid });
+      },
     );
     if (!replaced) return undefined;
-    logEvent('password.changed', { userId });
-    return this.startSession(req, res, { id: userId, passwordHash, mustChangePassword: false });
+    const changed = { id: userId, passwordHash, mustChangePassword: false };
+    return this.startSession(req, res, changed, true);
   }
 
   /**
    * Where a form leads. `session` is what its user opened, or confirmed, with it; without one the
-   * form was no use any more. With a request, never a redirect to /login: that may go on to the app,
-   * and browsers hold every redirect after a form to `form-action`. A page of ours goes there
-   * instead. The request stays until then, so a form sent twice gets there too.
+   * form was no use any more. Without a request, to `home`, an address in our code. With one, never a
+   * redirect to /login: that may go on to the app, and browsers hold every redirect after a form to
+   * `form-action`. A page of ours goes there instead. The request stays until then, so a form sent
+   * twice gets there too.
    */
   private async finish(
     res: Response,
     pending: Pending | undefined,
     session?: SsoSession,
-    isAdmin = false,
+    home = '/login',
   ): Promise<void> {
-    if (pending === undefined) {
-      return res.redirect(303, session !== undefined && isAdmin ? '/console' : '/login');
-    }
+    if (pending === undefined) return res.redirect(303, home);
     if (session !== undefined) await this.flow.confirm(pending.id, session);
     const next = withRequest('/login', pending.id); // an id that `REQUEST_ID` accepted
     const words = session

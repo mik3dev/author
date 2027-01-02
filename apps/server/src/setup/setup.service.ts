@@ -1,8 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 import { Inject, Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { PasswordService } from '@mik3dev/nestjs-auth/password';
+import { recordEvent } from '../audit/record.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
-import { logEvent } from '../events.js';
 import { newOpaque, sha256Hex } from '../opaque.js';
 import { passwordProblem } from '../users/passwords.js';
 import { parseName } from '../users/parse-name.js';
@@ -81,11 +81,12 @@ export class SetupService implements OnApplicationBootstrap {
     email: string;
     passwordHash: string;
   }): Promise<SetupOutcome> {
-    const user = await this.users.createFirstAdmin(input);
+    const user = await this.users.createFirstAdmin(input, (client, { id }) =>
+      recordEvent(client, { action: 'setup.completed', userId: id }),
+    );
     if (user === 'duplicate') return { status: 'invalid', errors: { email: EMAIL_TAKEN } };
     this.code = undefined; // there is an admin now, this one or another
     if (user === 'exists') return { status: 'closed' };
-    logEvent('setup.completed', { userId: user.id });
     return { status: 'created' };
   }
 }

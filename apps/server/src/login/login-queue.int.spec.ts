@@ -16,7 +16,8 @@ import {
 } from 'vitest';
 import { addAccount, changePassword, login, openBrowser } from '../../test/browser.js';
 import { startServer, type TestServer } from '../../test/harness.js';
-import { captureEvents } from '../../test/logs.js';
+import { captureWarnings } from '../../test/logs.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { UsersRepository } from '../users/users.repository.js';
 
 let server: TestServer;
@@ -27,7 +28,10 @@ beforeAll(async () => {
   await addAccount(server, { isAdmin: true }); // without one, /login leads to /setup
 });
 afterAll(() => server.close());
-beforeEach(() => void vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {}));
+beforeEach(async () => {
+  await server.app.get(AuditLog).settled(); // the warnings of the test before
+  vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+});
 afterEach(() => vi.restoreAllMocks());
 
 const open = () => openBrowser(server);
@@ -115,7 +119,7 @@ describe('logins that wait for a password hash', () => {
     const { release } = await hold(50);
     const find = vi.spyOn(server.app.get(UsersRepository), 'findByEmail');
     const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
-    const events = captureEvents('login.failed');
+    const events = captureWarnings(server, 'login.failed');
     const ip = '10.6.0.1';
     const known = await login(open(), account).set('x-forwarded-for', ip).expect(503);
     expect(known.headers['retry-after']).toBe('5');
@@ -125,7 +129,7 @@ describe('logins that wait for a password hash', () => {
     await changePassword(browser, 'a new password of mine').expect(503);
     expect(find).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled(); // no stack for each of them
-    expect(events()[0]).toEqual({ event: 'login.failed', reason: 'busy', ip });
+    expect((await events())[0]).toEqual({ event: 'login.failed', reason: 'busy', ip });
     await open().get('/login').expect(200);
     expect(await release()).toEqual(Array.from({ length: 50 }, () => 401));
     await login(open(), account).expect(303);
@@ -152,13 +156,15 @@ describe('logins that wait for a password hash', () => {
   it('cost whoever is turned away nothing of the budget of the account', async () => {
     const [account, owner] = [await addAccount(server), open()];
     const browser = await withTemporaryPassword();
-    const events = captureEvents('login.failed');
+    const events = captureWarnings(server, 'login.failed');
     const { release } = await hold(50);
     for (let i = 0; i < 12; i++) {
       await login(owner, account).expect(503);
       await changePassword(browser, 'a new password of mine').expect(503);
     }
-    expect(events().map(({ reason }) => reason)).toEqual(Array.from({ length: 24 }, () => 'busy'));
+    expect((await events()).map(({ reason }) => reason)).toEqual(
+      Array.from({ length: 24 }, () => 'busy'),
+    );
     await release();
     await login(owner, account).expect(303);
     await changePassword(browser, 'a new password of mine').expect(303);

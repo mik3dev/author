@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import { Logger } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { appInput, CALLBACK, CHALLENGE, editApp } from '../../test/apps.js';
+import { ACTOR, appInput, CALLBACK, CHALLENGE, editApp } from '../../test/apps.js';
 import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
 import { testConfig } from '../../test/test-config.js';
 import { usePgTestDb } from '../../test/test-db.js';
 import type { AppInput } from '../apps/app-input.js';
 import { type AppRecord, AppsRepository } from '../apps/apps.repository.js';
 import { AppsService } from '../apps/apps.service.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { PageException } from '../http/error-pages.filter.js';
 import type { AuthorizationRequest } from '../oauth/authorize-request.js';
 import { newOpaque } from '../opaque.js';
@@ -18,6 +20,7 @@ import { UsersRepository } from '../users/users.repository.js';
 import { AuthorizationFlow } from './authorization-flow.js';
 
 const db = usePgTestDb();
+Logger.overrideLogger(false); // each change of an app logs a line
 const config = testConfig('postgres://unused');
 const MINUTE = 60_000;
 
@@ -30,7 +33,7 @@ let flow: AuthorizationFlow;
 beforeAll(async () => {
   pool = await db.freshPool();
   users = new UsersRepository(pool);
-  const refreshTokens = new PgRefreshTokenStore(pool);
+  const refreshTokens = new PgRefreshTokenStore(pool, new AuditLog(pool));
   sso = new SsoService(pool, config, refreshTokens);
   codes = new CodeStore(pool, config);
   const repository = new AppsRepository(pool);
@@ -56,7 +59,7 @@ interface Scene {
 /** A signed-in user with a request waiting for them. */
 async function scene(changes: Partial<AuthorizationRequest> = {}): Promise<Scene> {
   const input = appInput({ audience: 'https://api.example', extraScopes: ['notes:read'] });
-  const { app } = await apps.create(input);
+  const { app } = await apps.create(input, ACTOR);
   const user = await users.create({
     email: `${randomUUID()}@example.com`,
     name: 'Ada',
@@ -90,8 +93,8 @@ const outcomeOf = (promise: Promise<string>) =>
 const START_AGAIN = 'Start again from your app';
 
 const EDITS: [string, (s: Scene) => Promise<unknown>][] = [
-  ['was deleted', ({ app }) => apps.delete(app.clientId)],
-  ['was disabled', ({ app }) => apps.setDisabled(app.clientId, true)],
+  ['was deleted', ({ app }) => apps.delete(app.clientId, ACTOR)],
+  ['was disabled', ({ app }) => apps.setDisabled(app.clientId, true, ACTOR)],
   [
     'lost the redirect URI',
     ({ app, input }) =>

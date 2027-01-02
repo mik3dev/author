@@ -12,7 +12,7 @@ import { Public } from '@mik3dev/nestjs-auth';
 import type { Request, Response } from 'express';
 import type { AppRecord } from '../apps/apps.repository.js';
 import { AppsService } from '../apps/apps.service.js';
-import { logEvent } from '../events.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { AuthorizationFlow } from '../login/authorization-flow.js';
 import { parseClientAuth } from '../oauth/client-auth.js';
 import { OAuthError } from '../oauth/errors.js';
@@ -84,6 +84,7 @@ export class TokenController {
     private readonly codes: CodeStore,
     private readonly flow: AuthorizationFlow,
     private readonly issuer: TokenIssuer,
+    private readonly audit: AuditLog,
   ) {}
 
   @Post()
@@ -181,7 +182,7 @@ export class TokenController {
     { userId, clientId }: CodeGrant,
     tokens: Partial<LinkedTokens>,
   ): Promise<OAuthError> {
-    logEvent('code.replayed', { userId, clientId });
+    this.audit.warn({ action: 'code.replayed', reason: 'replayed', userId, clientId });
     await this.issuer.revoke(tokens);
     return invalidGrant();
   }

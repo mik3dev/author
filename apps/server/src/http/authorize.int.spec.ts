@@ -3,6 +3,7 @@ import { PasswordService } from '@mik3dev/nestjs-auth/password';
 import { Logger } from '@nestjs/common';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ACTOR,
   addApp,
   appInput,
   authorizeParams,
@@ -221,7 +222,7 @@ describe('/authorize', () => {
 
   it('shows the same page for a disabled app as for an unknown one', async () => {
     const disabled = await addApp(server);
-    await server.app.get(AppsService).setDisabled(disabled.clientId, true);
+    await server.app.get(AppsService).setDisabled(disabled.clientId, true, ACTOR);
     const service = await addApp(server, {
       type: 'service',
       redirectUris: [],
@@ -357,7 +358,7 @@ describe('a login for an app', () => {
     const service = server.app.get(AppsService);
     const edits: ((id: string) => Promise<unknown>)[] = [
       id => editApp(service, id, appInput({ redirectUris: ['https://app.example/other'] })),
-      id => service.delete(id),
+      id => service.delete(id, ACTOR),
     ];
     for (const edit of edits) {
       const edited = await addApp(server);
@@ -383,7 +384,7 @@ describe('a login for an app', () => {
       this: SsoService,
       ...args
     ) {
-      await server.app.get(AppsService).setDisabled(edited.clientId, true);
+      await server.app.get(AppsService).setDisabled(edited.clientId, true, ACTOR);
       return find.apply(this, args);
     });
     await follow(browser, page).expect(400, START_AGAIN);

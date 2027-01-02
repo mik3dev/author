@@ -13,10 +13,11 @@ import {
 import type { Envelope } from '@mik3dev/auth-envelope';
 import { Logger } from '@nestjs/common';
 import type { Pool } from 'pg';
-import { logEvent } from '../events.js';
+import type { Actor, StoredEvent } from '../audit/audit-event.js';
+import { insertEvent, logStored } from '../audit/record.js';
+import type { Querier } from '../db/pool.js';
 import {
   assertKekOpensStored,
-  type KeyClient,
   openSealed,
   signingKeyContext,
   withKeyLock,
@@ -97,31 +98,30 @@ type LoadedKey = Readonly<{
   retiredAtMs: number | null;
 }>;
 
-/** A rotation as the logs tell it. */
 type Rotation = Readonly<{
-  adminId: string;
-  /** What signs from it on. */
-  accessKid: string;
-  idKid: string;
+  /** As it was stored, with the address of the request that rotated: its line may come from another. */
+  event: StoredEvent;
   /** The next access key that it made: the database has it only if the rotation happened. */
   madeKid: string;
 }>;
 
-function rotationIn(keys: readonly LoadedKey[], adminId: string): Rotation {
+/** Writes the event of the rotation that made `keys`. */
+async function recordRotation(
+  client: Querier,
+  keys: readonly LoadedKey[],
+  actor: Actor,
+): Promise<Rotation> {
   const kid = (line: KeyLine, status: KeyStatus): string =>
     keys.find(k => k.line === line && k.key.status === status)!.key.kid; // loadKeys checked them
-  return {
-    adminId,
-    accessKid: kid('access', 'active'),
-    idKid: kid('id', 'active'),
-    madeKid: kid('access', 'next'),
-  };
+  // What signs from it on.
+  const details = { accessKid: kid('access', 'active'), idKid: kid('id', 'active') };
+  const event = await insertEvent(client, { ...actor, action: 'keys.rotated', details });
+  return { event, madeKid: kid('access', 'next') };
 }
 
 /** Every rotation that happened is logged once, here; `unconfirmed` when it was noticed late. */
-function logRotation({ adminId, accessKid, idKid }: Rotation, late?: 'unconfirmed'): void {
-  const unconfirmed = late && { unconfirmed: true };
-  logEvent('keys.rotated', { adminId, accessKid, idKid, ...unconfirmed });
+function logRotation({ event }: Rotation, late?: 'unconfirmed'): void {
+  logStored(event, late && { unconfirmed: true });
 }
 
 const generateKeys = promisify(generateKeyPair);
@@ -136,7 +136,7 @@ async function generatePem(line: KeyLine): Promise<string> {
 
 /** Generates and stores one key per line. */
 async function insertKeys(
-  client: KeyClient,
+  client: Querier,
   envelope: Envelope,
   status: 'active' | 'next',
   now: number,
@@ -174,7 +174,7 @@ async function importRow(envelope: Envelope, row: KeyRow): Promise<ManagedKey> {
 }
 
 /** Every key, in the order a key store publishes them: the access line first. */
-async function loadKeys(client: KeyClient, envelope: Envelope): Promise<readonly LoadedKey[]> {
+async function loadKeys(client: Querier, envelope: Envelope): Promise<readonly LoadedKey[]> {
   const { rows } = await client.query<KeyRow>(
     `SELECT kid, line, status, sealed_private, public_jwk, created_at_ms, retired_at_ms
        FROM signing_keys
@@ -197,7 +197,7 @@ async function loadKeys(client: KeyClient, envelope: Envelope): Promise<readonly
   return keys;
 }
 
-async function createFirstKeys(client: KeyClient, envelope: Envelope, now: number): Promise<void> {
+async function createFirstKeys(client: Querier, envelope: Envelope, now: number): Promise<void> {
   const { rowCount } = await client.query('SELECT 1 FROM signing_keys LIMIT 1');
   if (rowCount) return;
   await assertKekOpensStored(client, envelope);
@@ -207,7 +207,7 @@ async function createFirstKeys(client: KeyClient, envelope: Envelope, now: numbe
 
 /** Rotates, unless the latest activation is too recent: then nothing changes, and returns it. */
 async function rotateRows(
-  client: KeyClient,
+  client: Querier,
   envelope: Envelope,
   retireAfterMs: Record<KeyLine, number>,
   now: number,
@@ -296,9 +296,10 @@ export class DbKeyStore {
   /**
    * Promotes `next` in both lines and keeps the old keys for verification only.
    * Within 15 minutes of the previous rotation, by any server, throws RotationTooSoonError, or
-   * RotationClockError when that rotation is dated after now. Logs `keys.rotated` for `adminId`.
+   * RotationClockError when that rotation is dated after now. Leaves the event `keys.rotated` of
+   * `actor`, in the same transaction.
    */
-  async rotate(adminId: string): Promise<void> {
+  async rotate(actor: Actor): Promise<void> {
     let sent: Rotation | undefined;
     const { last, now, keys } = await withKeyLock(this.pool, async client => {
       // A rotation in doubt is settled first: this one would hide it.
@@ -308,8 +309,9 @@ export class DbKeyStore {
       const last = await rotateRows(client, this.envelope, this.retireAfterMs, now);
       // Before the commit: if the new keys cannot be loaded, nothing changes.
       const keys = await loadKeys(client, this.envelope);
+      const rotation = last === undefined ? await recordRotation(client, keys, actor) : undefined;
       // Nothing is left but COMMIT: only from here on can the outcome be unknown.
-      if (last === undefined) sent = rotationIn(keys, adminId);
+      sent = rotation;
       return { last, now, keys };
     }).catch(async (error: unknown) => {
       if (sent !== undefined) {

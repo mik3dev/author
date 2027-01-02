@@ -2,6 +2,7 @@ import { expect } from '@playwright/test';
 import { AUTHOR, test } from './stack.js';
 import {
   createAdministrator,
+  expectAudited,
   expectSignedIn,
   press,
   registerDemo,
@@ -42,6 +43,7 @@ test('from nothing to a working login', async ({ page, setupCode }) => {
   await expect(page.getByText('to continue to Demo')).toBeVisible();
   await signIn(page);
   await expectSignedIn(page);
+  await expectAudited(page);
 });
 
 test('everything survives down and up', async ({ page, context, compose, setupCode }) => {
@@ -89,6 +91,28 @@ test('the console says so when the server gives no answer', async ({
   await compose('unpause', 'author');
 });
 
+test('the audit page never searches without a date that is wrong', async ({ page, setupCode }) => {
+  await createAdministrator(page, setupCode);
+  await page.goto(`${AUTHOR}/console/audit`);
+  const searches: string[] = [];
+  page.on('request', request => searches.push(new URL(request.url()).search));
+  const from = page.getByLabel('From (UTC)');
+  await from.pressSequentially('02302027'); // a browser has no value for it
+  await press(page, 'Filter');
+  await from.fill('2027-01-31');
+  await press(page, 'Filter');
+  await expect(page).toHaveURL(/from=2027-01-31/);
+  expect(searches.filter(search => search.includes('from='))).toEqual([
+    '?user=&app=&action=&from=2027-01-31&to=',
+  ]);
+
+  await page.goto(`${AUTHOR}/console/audit?from=2027-02-30`);
+  await press(page, 'Filter');
+  await expect(page).toHaveURL(/user=&app=&action=&from=2027-02-30/);
+  await expect(page.getByText('Nothing was searched.')).toBeVisible();
+  await expect(from).toHaveValue('2027-02-30');
+});
+
 test.describe('without JavaScript', () => {
   test.use({ javaScriptEnabled: false });
 
@@ -117,5 +141,6 @@ test.describe('without JavaScript', () => {
     await expect.poll(() => wentOn, 'the page goes on by itself').toBe(true);
     await page.getByRole('link', { name: 'Continue' }).click();
     await expectSignedIn(page);
+    await expectAudited(page);
   });
 });

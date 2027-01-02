@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { editApp } from '../../test/apps.js';
+import { ACTOR, editApp } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { untilBlockedBy } from '../../test/locks.js';
 import {
@@ -47,7 +47,7 @@ const NARROWING: [string, Change][] = [
   ['change the audience', edit({ audience: 'https://other.example' })],
   ['remove the audience', edit({ audience: null })],
   ['turn refresh off', edit({ refreshEnabled: false })],
-  ['disable the app', ({ app }) => apps().setDisabled(app.clientId, true)],
+  ['disable the app', ({ app }) => apps().setDisabled(app.clientId, true, ACTOR)],
 ];
 
 describe('an edit that takes something away', () => {
@@ -60,7 +60,7 @@ describe('an edit that takes something away', () => {
     expect(await familiesOf(scene)).toEqual({ all: 2, revoked: 2 });
     // As it was before: what was revoked stays revoked.
     await editApp(apps(), scene.app.clientId, scene.input);
-    await apps().setDisabled(scene.app.clientId, false);
+    await apps().setDisabled(scene.app.clientId, false, ACTOR);
     const { body } = await refresh(server, scene, refresh_token).expect(400);
     expect(body.error).toBe('invalid_grant');
     await refresh(server, other, kept.refresh_token).expect(200);
@@ -88,7 +88,7 @@ describe('any other edit', () => {
     ],
     ['replace the redirect URI', edit({ redirectUris: ['https://app.example/other'] })],
     ['add a post-logout URI', edit({ postLogoutRedirectUris: ['https://app.example/bye'] })],
-    ['enable the app', ({ app }) => apps().setDisabled(app.clientId, false)],
+    ['enable the app', ({ app }) => apps().setDisabled(app.clientId, false, ACTOR)],
   ])('%s keeps them', async (_, change) => {
     const scene = await newSignIn();
     const { refresh_token } = await firstTokens(server, scene);
@@ -100,7 +100,7 @@ describe('any other edit', () => {
   it('a new secret keeps them', async () => {
     const scene = await newSignIn();
     const { refresh_token } = await firstTokens(server, scene);
-    const secret = await apps().regenerateSecret(scene.app.clientId);
+    const secret = await apps().regenerateSecret(scene.app.clientId, ACTOR);
     await refresh(server, { ...scene, secret }, refresh_token).expect(200);
   });
 });
@@ -108,7 +108,7 @@ describe('any other edit', () => {
 describe('a refresh at the same time', () => {
   async function expectDead(scene: Scene, token: string) {
     await editApp(apps(), scene.app.clientId, scene.input);
-    await apps().setDisabled(scene.app.clientId, false);
+    await apps().setDisabled(scene.app.clientId, false, ACTOR);
     const { body } = await refresh(server, scene, token).expect(400);
     expect(body.error).toBe('invalid_grant');
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 1 });

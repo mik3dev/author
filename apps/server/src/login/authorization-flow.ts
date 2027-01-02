@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { type AppRecord, AppsRepository } from '../apps/apps.repository.js';
+import { recordAppSignIn } from '../audit/record.js';
 import { SERVER_CONFIG, type ServerConfig } from '../config.js';
 import { inTransaction, PG_POOL } from '../db/pool.js';
 import { PageException } from '../http/error-pages.filter.js';
@@ -102,11 +103,14 @@ export class AuthorizationFlow {
       // app edit that comes at the same time either waits, and then removes the code, or is waited
       // for, and then there is none. The order is the one of every other transaction: user, session,
       // app, codes. The request goes first, because nobody else takes it together with another lock.
+      // The event goes last: see its lock.
       return await inTransaction(this.pool, async client => {
         const request = await this.take(client, id);
         if (!(await this.sso.hold(client, session))) throw new SessionGone();
         await this.holdApp(client, request);
-        const code = await this.codes.create(grantOf(request, session), client);
+        const grant = grantOf(request, session);
+        const code = await this.codes.create(grant, client);
+        await recordAppSignIn(client, grant);
         return this.answer(request, { code });
       });
     } catch (error) {

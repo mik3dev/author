@@ -4,13 +4,12 @@ import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKek } from '@mik3dev/auth-envelope';
-import { Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Pool } from 'pg';
-import { vi } from 'vitest';
 import { loadConfig, type ServerConfig } from '../src/config.js';
 import { createApp } from '../src/create-app.js';
 import { PG_POOL } from '../src/db/pool.js';
+import { captureEverything } from './logs.js';
 import { usePgTestDb } from './test-db.js';
 
 // At import time: it registers an afterAll, which Vitest only accepts outside tests and hooks.
@@ -29,6 +28,8 @@ export interface TestServer {
   pool: Pool;
   /** The code of the log line; undefined when the server printed none. */
   setupCode: string | undefined;
+  /** What it logged until it listened, at any level. */
+  startLines: string[];
   close(): Promise<void>;
 }
 
@@ -58,8 +59,8 @@ async function writeKek(): Promise<{ dir: string; file: string }> {
 async function boot(
   config: ServerConfig,
   release: () => Promise<void>,
-): Promise<{ app: NestExpressApplication; setupCode: string | undefined }> {
-  const log = vi.spyOn(Logger.prototype, 'log');
+): Promise<Pick<TestServer, 'app' | 'setupCode' | 'startLines'>> {
+  const { lines, stop } = captureEverything();
   try {
     const app = await createApp(config, { logger: false });
     await release();
@@ -67,10 +68,10 @@ async function boot(
       await app.close();
       throw error;
     });
-    const line = log.mock.calls.map(([message]) => SETUP_CODE.exec(String(message))).find(Boolean);
-    return { app, setupCode: line?.[1] };
+    const line = lines.map(message => SETUP_CODE.exec(message)).find(Boolean);
+    return { app, setupCode: line?.[1], startLines: lines };
   } finally {
-    log.mockRestore();
+    stop();
   }
 }
 
@@ -94,10 +95,10 @@ export async function startServer(
       ...env,
     });
     const booting = { ...config, ttl: { ...config.ttl, ...overrides } };
-    const { app, setupCode } = await boot(booting, release);
+    const { app, ...started } = await boot(booting, release);
     const close = (): Promise<void> => app.close().finally(removeKek);
     const address = `http://127.0.0.1:${port}`;
-    return { url, address, app, pool: app.get<Pool>(PG_POOL), setupCode, close };
+    return { url, address, app, pool: app.get<Pool>(PG_POOL), ...started, close };
   } catch (error) {
     await Promise.all([release(), removeKek()]);
     throw error;

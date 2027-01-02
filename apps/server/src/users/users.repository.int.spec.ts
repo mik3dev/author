@@ -1,7 +1,9 @@
 import type { Pool } from 'pg';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { untilBlockedBy } from '../../test/locks.js';
 import { setPassword } from '../../test/passwords.js';
 import { usePgTestDb } from '../../test/test-db.js';
+import { inTransaction } from '../db/pool.js';
 import { sha256Hex } from '../opaque.js';
 import { parseEmail, type User, UsersRepository, type WithChange } from './users.repository.js';
 
@@ -56,6 +58,7 @@ describe('UsersRepository', () => {
       name: 'Ada',
       passwordHash: 'hash',
       isAdmin: false,
+      isAuditor: false,
       disabled: false,
       mustChangePassword: false,
       temporaryUntil: null,
@@ -150,6 +153,65 @@ describe('UsersRepository', () => {
     expect(results.filter(result => result === 'exists')).toHaveLength(1);
     expect(await users.list()).toMatchObject([{ isAdmin: true, mustChangePassword: false }]);
     expect(await first('c@example.com')).toBe('exists');
+  });
+
+  it('takes only the email for a duplicate, and not what else goes wrong with it', async () => {
+    const first = users.createFirstAdmin(
+      { email: 'ada@example.com', name: 'Ada', passwordHash: 'hash' },
+      async client => {
+        await client.query(`INSERT INTO sealed_secrets VALUES ('same', 'a'), ('same', 'b')`);
+      },
+    );
+    await expect(first).rejects.toMatchObject({
+      code: '23505',
+      constraint: 'sealed_secrets_pkey',
+    });
+    expect(await users.list()).toEqual([]);
+  });
+
+  it('creates a user together with what goes with it, or not at all', async () => {
+    const gone = new Error('database gone');
+    const email = 'ada@example.com';
+    await expect(users.create(input(email), () => Promise.reject(gone))).rejects.toBe(gone);
+    expect(await users.list()).toEqual([]);
+    const also = vi.fn(async () => {});
+    const user = await users.create(input(email), also);
+    expect(also.mock.calls).toEqual([[expect.anything(), user]]);
+    expect(await users.create(input(email), also)).toBe('duplicate');
+    expect(also).toHaveBeenCalledOnce();
+  });
+
+  it('changes an administrator together with what goes with it, or not at all', async () => {
+    const { id } = await add('a@example.com', true);
+    const also = vi.fn(async () => {});
+    expect(await users.setAdmin(id, false, also)).toBe('last-admin');
+    expect(also).not.toHaveBeenCalled();
+    await add('b@example.com', true);
+    const gone = new Error('database gone');
+    await expect(users.setAdmin(id, false, () => Promise.reject(gone))).rejects.toBe(gone);
+    expect(await users.findById(id)).toMatchObject({ isAdmin: true });
+    expect(await users.setAdmin(id, false, also)).toBe('ok');
+    expect(also).toHaveBeenCalledOnce();
+  });
+
+  it('says whether a flag had the value already, as the change before it left it', async () => {
+    const { id } = await add('a@example.com');
+    const also = vi.fn(async () => {});
+    await users.setAuditor(id, true, also);
+    await users.setAuditor(id, true, also);
+    let revoked: Promise<void> | undefined;
+    await inTransaction(pool, async client => {
+      await client.query('UPDATE users SET is_auditor = false WHERE id = $1', [id]);
+      revoked = users.setAuditor(id, false, also);
+      await untilBlockedBy(pool, client);
+    });
+    await revoked;
+    const client = expect.anything();
+    expect(also.mock.calls).toEqual([
+      [client, false],
+      [client, true],
+      [client, true],
+    ]);
   });
 
   it('refuses to disable or demote the last active admin, also when two requests race', async () => {

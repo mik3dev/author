@@ -1,9 +1,10 @@
 import { Logger } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { editApp, type ParamChanges } from '../../test/apps.js';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACTOR, editApp, type ParamChanges } from '../../test/apps.js';
 import { startServer, type TestServer } from '../../test/harness.js';
 import { loginUntilWaitedFor, untilBlockedBy } from '../../test/locks.js';
+import { captureWarnings } from '../../test/logs.js';
 import {
   exchange,
   newCode,
@@ -13,6 +14,7 @@ import {
   type Scene,
 } from '../../test/token-client.js';
 import { AppsService } from '../apps/apps.service.js';
+import { AuditLog } from '../audit/audit-log.js';
 import { prune } from '../db/prune.js';
 import { newOpaque } from '../opaque.js';
 import { type KeptSession, SsoService } from '../sso/sso.service.js';
@@ -27,6 +29,9 @@ beforeAll(async () => {
   server = await startServer({ accessSec: 3600 }); // longer than any grace of the pruning
 });
 afterAll(() => server.close());
+beforeEach(async () => {
+  await server.app.get(AuditLog).settled(); // the warnings of the test before
+});
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -36,15 +41,10 @@ const isRevoked = (jti: string) =>
   server.app.get(PgTokenRevocationStore).isRevoked(jti, Date.now());
 const familiesOf = (scene: Scene) => refreshFamiliesOf(server, scene);
 /** The replays that were logged, from now on. */
-function watchReplays(): () => unknown[] {
-  const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
-  return () =>
-    log.mock.calls
-      .map(([line]) => JSON.parse(String(line)))
-      .filter(({ event }) => event === 'code.replayed');
-}
+const watchReplays = () => captureWarnings(server, 'code.replayed');
 const replayOf = ({ grant }: Scene) => ({
   event: 'code.replayed',
+  reason: 'replayed',
   userId: grant.userId,
   clientId: grant.clientId,
 });
@@ -64,7 +64,7 @@ describe('a used code', () => {
       expect(res.body.error).toBe('invalid_grant');
       expect(await isRevoked(jtiOf(body.access_token))).toBe(true);
       expect(await familiesOf(scene)).toEqual({ all: families, revoked: families });
-      expect(replays()).toEqual([replayOf(scene)]);
+      expect(await replays()).toEqual([replayOf(scene)]);
     },
   );
 
@@ -85,7 +85,7 @@ describe('a used code', () => {
     }
     expect(await isRevoked(jtiOf(body.access_token))).toBe(false);
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 0 });
-    expect(replays()).toEqual([]);
+    expect(await replays()).toEqual([]);
   });
 
   // What REFRESH_MAX_SEC says now is not what it said when the tokens were issued.
@@ -182,7 +182,7 @@ describe('a used code', () => {
     const { jti } = (await issue.mock.results[0]!.value) as IssuedTokens;
     expect(await isRevoked(jti)).toBe(true);
     expect(await familiesOf(scene)).toEqual({ all: 1, revoked: 1 });
-    expect(replays()).toEqual([replayOf(scene), replayOf(scene)]);
+    expect(await replays()).toEqual([replayOf(scene), replayOf(scene)]);
   });
 });
 
@@ -214,8 +214,8 @@ describe('a change that lands while the code is being exchanged', () => {
         return users().resetPassword(grant.userId, 'hash', 'temporary', endAll(grant, kept));
       },
     ],
-    ['a disabled app', ({ app }) => apps().setDisabled(app.clientId, true)],
-    ['a deleted app', ({ app }) => apps().delete(app.clientId)],
+    ['a disabled app', ({ app }) => apps().setDisabled(app.clientId, true, ACTOR)],
+    ['a deleted app', ({ app }) => apps().delete(app.clientId, ACTOR)],
     [
       'a deleted code',
       ({ app }) =>
@@ -256,7 +256,7 @@ describe('a change that lands while the code is being exchanged', () => {
     const res = await exchange(server, scene, code).expect(400);
     expect(res.body.error).toBe('invalid_grant');
     await expectNothingAlive(scene, issue.mock.results[0]!.value as Promise<IssuedTokens>);
-    expect(replays()).toEqual([]);
+    expect(await replays()).toEqual([]);
   });
 
   it.each(CHANGES)('%s after the save leaves no token alive', async (_, change) => {
@@ -273,7 +273,7 @@ describe('a change that lands while the code is being exchanged', () => {
     const res = await exchange(server, scene, code).expect(400);
     expect(res.body.error).toBe('invalid_grant');
     await expectNothingAlive(scene, issue.mock.results[0]!.value as Promise<IssuedTokens>);
-    expect(replays()).toEqual([]);
+    expect(await replays()).toEqual([]);
   });
 
   describe('and holds the session', () => {
