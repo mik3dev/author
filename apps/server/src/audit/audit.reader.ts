@@ -47,7 +47,12 @@ function conditionsOf(search: Search, before: string | undefined, param: Param):
 }
 
 /** The ids at one end of a search. Every value is a parameter, and the limit is the last one. */
-function idsOf(search: Search, order: 'ASC' | 'DESC', limit: number, before?: string) {
+function idsOf(
+  search: Search,
+  order: 'id DESC' | 'id ASC' | 'at ASC',
+  limit: number,
+  before?: string,
+) {
   const values: unknown[] = [];
   const param: Param = value => `$${values.push(value)}`;
   const conditions = conditionsOf(search, before, param);
@@ -55,14 +60,14 @@ function idsOf(search: Search, order: 'ASC' | 'DESC', limit: number, before?: st
   const most = param(limit);
   const found = people.map(
     who => `(SELECT id FROM audit_events WHERE ${[who, ...conditions].join(' AND ')}
-      ORDER BY id ${order} LIMIT ${most})`,
+      ORDER BY ${order} LIMIT ${most})`,
   );
   return { text: found.join(' UNION '), values };
 }
 
 /** The newest `limit` events of a search. */
 function queryOf(search: Search, limit: number, before?: string) {
-  const ids = idsOf(search, 'DESC', limit, before);
+  const ids = idsOf(search, 'id DESC', limit, before);
   const text = `SELECT ${COLUMNS}
     FROM (${ids.text}) AS found
       JOIN audit_events e USING (id)
@@ -71,6 +76,9 @@ function queryOf(search: Search, limit: number, before?: string) {
     ORDER BY e.id DESC LIMIT $${ids.values.length}`;
   return { text, values: ids.values };
 }
+
+const hasOnlyDays = (search: Search): boolean =>
+  !('ownOf' in search) && [search.user, search.app, search.action].every(one => one === undefined);
 
 const withoutNulls = (row: object): object =>
   Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
@@ -96,13 +104,23 @@ export class AuditReader {
     return (await this.page(search, 1)).rows[0]?.id;
   }
 
-  /** The id of the oldest event of a search. */
+  /**
+   * The id of the oldest event of a search, which the pruning deletes before the others. With only
+   * days, that is the earliest one: to find the lowest id, Postgres would read all that is before
+   * them, or all that is in them. The other filters have an index by id, in which the order is the
+   * same but for events of the same instant.
+   */
   async oldest(search: Search): Promise<string | undefined> {
-    const { text, values } = idsOf(search, 'ASC', 1);
+    const { text, values } = idsOf(search, hasOnlyDays(search) ? 'at ASC' : 'id ASC', 1);
     const found = await this.pool.query<{ id: string }>(
       `SELECT id FROM (${text}) AS found ORDER BY id LIMIT 1`,
       values,
     );
     return found.rows[0]?.id;
+  }
+
+  /** Whether the event is still there. */
+  async has(id: string): Promise<boolean> {
+    return (await this.pool.query('SELECT FROM audit_events WHERE id = $1', [id])).rowCount === 1;
   }
 }

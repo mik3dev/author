@@ -177,4 +177,22 @@ describe('the oldest event', () => {
     expect(await reader.oldest({ action: 'logout' })).toBe(second);
     expect(await reader.oldest({ action: 'keys.rotated' })).toBeUndefined();
   });
+
+  // The pruning goes by the time.
+  it('is the earliest one when the search has only days', async () => {
+    await add({ at: new Date('2027-01-01T23:59:59Z') });
+    await add({ at: new Date('2027-01-02T12:00:00Z') });
+    const earliest = await add({ at: new Date('2027-01-02T00:00:00Z') });
+    await add({ at: new Date('2027-01-03T00:00:00Z') });
+    const from = new Date('2027-01-02');
+    expect(await reader.oldest({ from })).toBe(earliest);
+    expect(await reader.oldest({ from, until: new Date('2027-01-03') })).toBe(earliest);
+    expect(await reader.oldest({ from: new Date('2027-01-04') })).toBeUndefined();
+  });
+
+  it('is there, or not any more', async () => {
+    const id = await add();
+    expect(await reader.has(id)).toBe(true);
+    expect(await reader.has(String(BigInt(id) + 1n))).toBe(false);
+  });
 });

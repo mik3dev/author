@@ -1,17 +1,31 @@
 import { pipeline } from 'node:stream/promises';
-import { Inject, Injectable } from '@nestjs/common';
+import { type ExecutionContext, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Response } from 'express';
 import type { Pool } from 'pg';
 import { inTransaction, PG_POOL } from '../db/pool.js';
 import { PageException } from '../http/error-pages.filter.js';
-import { pageLimit } from '../http/page-limit.js';
 import type { Viewer } from '../sso/admin.guard.js';
 import { AuditReader, type AuditRow, type Search } from './audit.reader.js';
 import { csvLine } from './csv.js';
 import { recordEvent } from './record.js';
 
-/** For all the exports together. */
-export const EXPORT_LIMIT = pageLimit('audit-export', 10);
+/**
+ * For `@Throttle`: 10 a minute and address, for all the exports together. Not `pageLimit`, which
+ * gives each address more than one budget, by headers that whoever asks can choose. That keeps other
+ * sites from using up the one of their readers, and here `CsrfGuard` refuses them before they count.
+ */
+export const EXPORT_LIMIT = {
+  default: {
+    limit: 10,
+    ttl: 60_000,
+    generateKey: (_: ExecutionContext, address: string) => `audit-export-${address}`,
+  },
+};
+
+/** How long a browser may take nothing: each one holds a part in the memory. */
+const STALLED_MS = 60_000;
+/** What it has to take in that time. As much as a response buffers, or nobody would see it taken. */
+const SLICE_BYTES = 64 * 1024;
 
 const ROWS = 1000;
 // The names of users as they are now. No emails: the ids tell two people of one name apart.
@@ -32,20 +46,24 @@ const COLUMNS: Record<string, (row: AuditRow) => string | undefined> = {
   details: row => row.details && JSON.stringify(row.details),
 };
 // With a byte order mark: without it, Excel reads no accents.
-const HEADER = `\uFEFF${csvLine(Object.keys(COLUMNS))}`;
+const HEADER = Buffer.from(`\uFEFF${csvLine(Object.keys(COLUMNS))}`);
 const lineOfRow = (row: AuditRow): string =>
   csvLine(Object.values(COLUMNS).map(cellOf => cellOf(row)));
 
 const nameOfToday = (): string => `author-audit-${new Date().toISOString().slice(0, 10)}.csv`;
 
-/** Some of the events of a search. With `older`, there are more below that id. */
-type Part = Awaited<ReturnType<AuditReader['page']>>;
+/** Some lines of the file. With `older`, there are more, of the events below that id. */
+interface Part {
+  lines: Buffer;
+  older?: string;
+}
 
-/** The first and the last id that a file must have. */
+/** Two events that a file must have: its first one, and the one that the pruning would delete first. */
 interface Ends {
   newest: string;
   oldest: string;
 }
+type View = (row: AuditRow) => AuditRow;
 
 /** What its event says that was exported. */
 const filtersOf = (search: Search) => ('ownOf' in search ? { own: true } : search);
@@ -57,6 +75,19 @@ const NEEDS_HTTP_1_1 = {
     'With HTTP/1.0, a file that was cut would look whole. Make the proxy in front of this server ' +
     'use HTTP/1.1, and try again.',
 };
+
+const logger = new Logger('Audit');
+
+/** The same in pieces. `onTaken` is called whenever it goes on: the browser has taken some. */
+async function* inSlices(parts: AsyncIterable<Buffer>, onTaken: () => void) {
+  for await (const part of parts) {
+    onTaken(); // the time to read a part is not that of the browser
+    for (let at = 0; at < part.length; at += SLICE_BYTES) {
+      yield part.subarray(at, at + SLICE_BYTES);
+      onTaken();
+    }
+  }
+}
 
 /**
  * Sends the events of a search as a CSV. The file is evidence: either it is whole, or the browser
@@ -78,9 +109,15 @@ export class AuditExport {
     res: Response,
     search: Search,
     { user, sid }: Pick<Viewer, 'user' | 'sid'>,
-    view: (row: AuditRow) => AuditRow = row => row,
+    view: View = row => row,
   ): Promise<void> {
-    if (res.req.httpVersion === '1.0') throw new PageException(505, NEEDS_HTTP_1_1);
+    if (res.req.httpVersion === '1.0') {
+      logger.warn(
+        'An export was refused: the proxy in front of this server uses HTTP/1.0. ' +
+          'Make it use HTTP/1.1, in nginx with "proxy_http_version 1.1"',
+      );
+      throw new PageException(505, NEEDS_HTTP_1_1);
+    }
     const ends = await this.endsOf(search);
     await inTransaction(this.pool, client =>
       recordEvent(client, {
@@ -89,17 +126,24 @@ export class AuditExport {
         details: { filters: filtersOf(search), last: ends?.newest ?? null },
       }),
     );
-    const first = ends === undefined ? { rows: [] } : await this.firstPart(search, ends);
+    const parts = this.partsOf(search, ends, view);
+    await parts.next(); // reads the first one
     res.writeHead(200, {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="${nameOfToday()}"`,
     });
+    const stalled = setTimeout(() => res.destroy(), STALLED_MS);
     try {
       // The iterable itself and not a stream of it, which would read one part ahead.
-      await pipeline(this.textOf(search, first, ends, view), res);
+      await pipeline(
+        inSlices(parts, () => stalled.refresh()),
+        res,
+      );
     } catch (error) {
-      // The browser left, or the server is closing: neither is a failure.
+      // The browser left or takes nothing, or the server is closing: none of them is a failure.
       if ((error as { code?: unknown }).code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error;
+    } finally {
+      clearTimeout(stalled);
     }
   }
 
@@ -110,39 +154,39 @@ export class AuditExport {
     return newest === undefined || oldest === undefined ? undefined : { newest, oldest };
   }
 
-  private firstPart(search: Search, ends: Ends): Promise<Part> {
-    return this.read(search, ends, String(BigInt(ends.newest) + 1n));
+  /**
+   * The next events below `before`. Throws when it is the last part and the pruning has deleted some
+   * meanwhile. Asked after the reading, because what is there then was there all the time.
+   */
+  private async read(search: Search, { oldest }: Ends, view: View, before: string): Promise<Part> {
+    const { rows, older } = await this.events.page(search, ROWS, before);
+    if (older === undefined && !(await this.events.has(oldest))) {
+      throw new Error('Events were deleted during their export');
+    }
+    return { lines: Buffer.from(rows.map(row => lineOfRow(view(row))).join('')), older };
   }
 
   /**
-   * The next events below `before`. Throws when it is the last part and the oldest event is not in it:
-   * the pruning deletes from that end, also during an export.
+   * The bytes of the file. First none, when the first part is read: nobody else has to hold it. Reads
+   * each of the others when the one before is on its way, with no connection in between.
    */
-  private async read(search: Search, { oldest }: Ends, before: string): Promise<Part> {
-    const part = await this.events.page(search, ROWS, before);
-    const last = part.rows.at(-1)?.id;
-    // Not "is another one": a transaction that was under way may have added one below it.
-    if (part.older === undefined && (last === undefined || BigInt(last) > BigInt(oldest))) {
-      throw new Error('Events were deleted during their export');
-    }
-    return part;
-  }
-
-  /** Reads each part when the one before is on its way, and holds no connection in between. */
-  private async *textOf(
+  private async *partsOf(
     search: Search,
-    first: Part,
     ends: Ends | undefined,
-    view: (row: AuditRow) => AuditRow,
-  ): AsyncGenerator<string> {
-    const linesOf = ({ rows }: Part): string => rows.map(row => lineOfRow(view(row))).join('');
-    yield HEADER + linesOf(first);
-    if (ends === undefined) return;
-    let { older } = first;
-    while (older !== undefined) {
-      const part = await this.read(search, ends, older);
-      yield linesOf(part);
-      ({ older } = part);
+    view: View,
+  ): AsyncGenerator<Buffer> {
+    if (ends === undefined) {
+      yield Buffer.alloc(0);
+      yield HEADER;
+      return;
+    }
+    let part = await this.read(search, ends, view, String(BigInt(ends.newest) + 1n));
+    yield Buffer.alloc(0);
+    yield HEADER;
+    yield part.lines;
+    while (part.older !== undefined) {
+      part = await this.read(search, ends, view, part.older);
+      yield part.lines;
     }
   }
 }

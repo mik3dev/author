@@ -96,6 +96,24 @@ function onParts(before: (part: number) => unknown = () => {}, of = reader) {
   });
   return () => parts;
 }
+/** The next export, on the side of the server: its response, and when `send` is over. */
+function nextExport(on = server): Promise<{ res: Response; done: Promise<void> }> {
+  const exports = on.app.get(AuditExport);
+  const send = exports.send.bind(exports);
+  const next = Promise.withResolvers<{ res: Response; done: Promise<void> }>();
+  vi.spyOn(exports, 'send').mockImplementation((res, ...rest) => {
+    const done = send(res, ...rest);
+    next.resolve({ res, done });
+    return done;
+  });
+  return next.promise;
+}
+const closed = async (res: Response): Promise<void> => {
+  if (!res.closed) await once(res, 'close');
+};
+/** Until the browser takes no more of what was sent. */
+const untilFull = (res: Response) =>
+  vi.waitFor(() => expect(res.writableNeedDrain).toBe(true), { timeout: 5000 });
 const captureErrors = () => vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
 const exportsIn = async (): Promise<EventRow[]> =>
   (
@@ -193,11 +211,11 @@ describe('the events of an export', () => {
     expect(parts()).toBe(3);
   });
 
-  it('end with a full part', async () => {
-    const app = await addMany(2000);
+  it.each([1, 2])('end with a full part: %i of them', async full => {
+    const app = await addMany(full * PART);
     const parts = onParts();
-    expect(await exportOf({ app })).toHaveLength(2000);
-    expect(parts()).toBe(2);
+    expect((await exportOf({ app })).map(({ id }) => id)).toEqual(await idsOf(app));
+    expect(parts()).toBe(full);
   });
 
   it('match each filter of the form', async () => {
@@ -259,10 +277,10 @@ describe('the events of an export', () => {
 });
 
 describe('an export that fails', () => {
-  const deleteOldest = async (app: string): Promise<void> => {
+  const remove = async (id: string): Promise<void> => {
     const client = await server.pool.connect();
     await client.query('BEGIN; ALTER TABLE audit_events DISABLE TRIGGER USER');
-    await client.query('DELETE FROM audit_events WHERE id = $1', [(await idsOf(app)).at(-1)]);
+    await client.query('DELETE FROM audit_events WHERE id = $1', [id]);
     await client.query('ALTER TABLE audit_events ENABLE TRIGGER USER; COMMIT');
     client.release();
   };
@@ -296,8 +314,9 @@ describe('an export that fails', () => {
   // The pruning deletes the oldest ones, also while somebody exports them.
   it('is one whose last events were deleted meanwhile', async () => {
     const app = await addMany(1500);
+    const ids = await idsOf(app);
     const error = captureErrors();
-    onParts(part => part === 2 && deleteOldest(app));
+    onParts(part => part === 2 && remove(ids.at(-1)!));
     const answer = await post(formOf({ app }));
     await expect(answer.text()).rejects.toThrow('terminated');
     expect(error).toHaveBeenCalledOnce();
@@ -305,9 +324,22 @@ describe('an export that fails', () => {
     expect(await exportOf({ app })).toHaveLength(1499);
   });
 
+  // The pruning goes by the time, and the file by the id: the first to go need not be the last line.
+  it('is one without its earliest event, wherever that is in the file', async () => {
+    const days = { from: '2026-02-03', to: '2026-02-03' };
+    const at = (time: string) => addEvent(server.pool, { at: new Date(`2026-02-03T${time}Z`) });
+    const all = [await at('10:00:00.002'), await at('10:00:00.001'), await at('10:00:00.003')];
+    expect((await exportOf(days)).map(({ id }) => id)).toEqual(all.map(({ id }) => id).reverse());
+    const error = captureErrors();
+    onParts(() => remove(all[1]!.id));
+    expect((await post(formOf(days))).status).toBe(500);
+    expect(error).toHaveBeenCalledOnce();
+  });
+
   // There is nothing in an HTTP/1.0 answer that says where it ends.
   it('would look whole with HTTP/1.0, so that gets none', async () => {
     const earlier = await exportsIn();
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     const body = formOf({});
     const headers = Object.entries({ ...headersFrom(server), 'content-length': body.length });
     const socket = connect(Number(new URL(server.address).port), '127.0.0.1');
@@ -316,6 +348,12 @@ describe('an export that fails', () => {
     const answer = await text(socket);
     expect(answer).toMatch(/^HTTP\/1\.1 505 /);
     expect(answer).toContain('HTTP/1.1, and try again');
+    expect(warn.mock.calls).toEqual([
+      [
+        'An export was refused: the proxy in front of this server uses HTTP/1.0. ' +
+          'Make it use HTTP/1.1, in nginx with "proxy_http_version 1.1"',
+      ],
+    ]);
     expect(await exportsIn()).toEqual(earlier);
   });
 });
@@ -326,8 +364,9 @@ describe('a browser', () => {
   it('that is slow keeps no connection, and only the part that it is taking', async () => {
     const app = await addMany(2500, BIG);
     const parts = onParts();
+    const sending = nextExport();
     const answer = await unread(server, { app });
-    await setTimeout(500);
+    await untilFull((await sending).res);
     expect(parts()).toBe(1);
     await expectIdle(server);
     expect(parseCsv(await text(answer)).map(({ id }) => id)).toEqual(await idsOf(app));
@@ -338,10 +377,13 @@ describe('a browser', () => {
     const app = await addMany(2500, BIG);
     const error = captureErrors();
     const parts = onParts();
+    const sending = nextExport();
     const answer = await unread(server, { app });
-    await setTimeout(200);
+    const { res, done } = await sending;
+    await untilFull(res);
     answer.destroy();
-    await setTimeout(300);
+    await closed(res);
+    await done;
     await expectIdle(server);
     expect(parts()).toBe(1);
     expect(error).not.toHaveBeenCalled();
@@ -351,20 +393,64 @@ describe('a browser', () => {
     const app = await addMany(2500);
     const error = captureErrors();
     const controller = new AbortController();
+    const sending = nextExport();
     const parts = onParts(async part => {
       if (part !== leaving) return;
       controller.abort();
-      await setTimeout(200); // until the server knows
+      await closed((await sending).res);
     });
     const sent = fetch(`${server.address}${PATH}`, {
       ...{ method: 'POST', headers: headersFrom(server), body: formOf({ app }) },
       signal: controller.signal,
     });
     await expect(sent.then(answer => answer.text())).rejects.toThrow('aborted');
-    await setTimeout(400);
+    await (
+      await sending
+    ).done;
     await expectIdle(server);
     expect(parts()).toBe(leaving);
     expect(error).not.toHaveBeenCalled();
+  });
+
+  /** The minute of a browser that takes nothing, in less. */
+  const shortenMinute = (toMs: number): void => {
+    const original = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) =>
+      original(run, ms === 60_000 ? toMs : ms)) as typeof original);
+  };
+
+  it('that stops reading is cut after a minute', async () => {
+    shortenMinute(300);
+    const app = await addMany(2500, BIG);
+    const error = captureErrors();
+    const parts = onParts();
+    const sending = nextExport();
+    const answer = await unread(server, { app });
+    const { res, done } = await sending;
+    await closed(res);
+    await done;
+    await expect(text(answer)).rejects.toThrow('aborted');
+    expect(parts()).toBe(1);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  // Each part takes longer than that minute, and so does the whole.
+  it('that is slow but goes on reading is not cut', async () => {
+    shortenMinute(300);
+    const app = await addMany(2500, BIG);
+    const answer = await unread(server, { app });
+    const start = Date.now();
+    let size = 0;
+    let pauseAt = 0;
+    for await (const chunk of answer as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      if (size < pauseAt) continue;
+      pauseAt = size + 2_000_000;
+      await setTimeout(100);
+    }
+    expect(Date.now() - start).toBeGreaterThan(2000);
+    expect(size).toBeGreaterThan(2500 * BIG.size);
+    expect(answer.complete).toBe(true);
   });
 
   it('is cut when the server closes, and it does not look like the end', async () => {
@@ -430,15 +516,21 @@ describe('a form', () => {
     expect(await exportsIn()).toEqual(earlier);
   });
 
-  it('is taken ten times a minute from one address', async () => {
-    const address = { 'x-forwarded-for': '10.8.0.1' };
+  // Whatever they say about who asks: that is for the pages that other sites lead to.
+  it('is taken ten times a minute from one address, also with other headers', async () => {
     const body = formOf({ app: randomUUID() });
-    const ask = async (sent: Record<string, string>) => (await post(body, sent)).status;
-    for (let i = 0; i < 10; i++) expect(await ask(address)).toBe(200);
+    const SENT = [
+      ...[{}, { 'sec-fetch-dest': 'empty' }, { 'sec-fetch-dest': 'document' }],
+      ...[{ 'sec-purpose': 'prefetch' }, { 'sec-fetch-site': 'same-origin' }],
+      ...[{ 'sec-fetch-site': 'same-site' }, { 'sec-fetch-site': 'cross-site' }],
+    ] as Record<string, string>[];
+    const ask = async (i: number): Promise<number> =>
+      (await post(body, { 'x-forwarded-for': '10.8.0.2', ...SENT[i % SENT.length] })).status;
+    for (let i = 0; i < 10; i++) expect(await ask(i), String(i)).toBe(200);
     const earlier = await exportsIn();
-    expect(await ask(address)).toBe(429);
+    for (let i = 10; i < 20; i++) expect(await ask(i), String(i)).toBe(429);
     expect(await exportsIn()).toEqual(earlier);
-    expect(await ask({})).toBe(200);
+    expect((await post(body)).status).toBe(200); // from another one
   });
 });
 
